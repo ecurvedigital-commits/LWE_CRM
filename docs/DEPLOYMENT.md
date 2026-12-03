@@ -50,10 +50,10 @@ Configure the backend app in hPanel with:
 - Root directory: `backend`
 - Node.js version: `22.x`
 - Package manager: `npm`
-- Build command: `npm run build`
+- Build command: Hostinger may leave this as `none`; `npm install` runs the backend postinstall hook to generate `dist/`
 - Entry file: `dist/server.js`
 
-The build command must run before Hostinger starts the entry file; `dist/` is generated during the build and is intentionally not committed. Add production environment variables in hPanel rather than uploading a `.env` file. Before the first start, run `npx prisma migrate deploy` from the backend directory and run `npm run db:seed` once for a new database.
+`dist/` is generated during installation and is intentionally not committed. Add production environment variables in hPanel rather than uploading a `.env` file. Before the first start, run `npx prisma migrate deploy` from the backend directory and run `npm run db:seed` once for a new database.
 
 ## 3. Frontend
 
