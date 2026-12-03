@@ -1,0 +1,27 @@
+import { graphGet, graphPost } from "./meta.js";
+import type { ChannelAdapter } from "./types.js";
+
+/** Facebook Page: Messenger conversations + Lead Ads (leadgen) submissions. */
+export const facebookAdapter: ChannelAdapter = {
+  channel: "FACEBOOK",
+  label: "Meta / Facebook (Messenger + Lead Ads)",
+  webhookPath: "/api/webhooks/facebook",
+  docsUrl: "https://developers.facebook.com/docs/marketing-api/guides/lead-ads/retrieving",
+  credentialFields: [
+    { key: "pageId", label: "Facebook Page ID", secret: false, envVar: "FACEBOOK_PAGE_ID" },
+    { key: "pageAccessToken", label: "Page access token (leads_retrieval, pages_messaging)", secret: true, envVar: "FACEBOOK_PAGE_ACCESS_TOKEN" },
+  ],
+  async verify(c) {
+    if (!c.pageId || !c.pageAccessToken) return { ok: false, error: "Page ID and page access token are required" };
+    try {
+      const r = await graphGet(`${c.pageId}?fields=name`, c.pageAccessToken);
+      return { ok: true, accountId: c.pageId, displayName: r.name };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  },
+  async send(c, to, body) {
+    const r = await graphPost(`${c.pageId}/messages`, c.pageAccessToken, { recipient: { id: to.threadId }, messaging_type: "RESPONSE", message: { text: body } });
+    return { externalId: r?.message_id };
+  },
+};

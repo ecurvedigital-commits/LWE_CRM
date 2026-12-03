@@ -1,0 +1,714 @@
+// LWE CRM – Omnichannel Medical Tourism CRM
+// PostgreSQL schema managed by Prisma.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum Channel {
+  WHATSAPP
+  INSTAGRAM
+  FACEBOOK
+  GMAIL
+  PHONE
+  WEBSITE
+  REFERRAL
+  WALK_IN
+  OTHER
+}
+
+/// Single source of truth for the patient journey. The pipeline board,
+/// status chips and reports all derive from this enum.
+enum LeadStatus {
+  NEW_LEAD
+  CONTACTED
+  REPORTS_PENDING
+  REPORTS_RECEIVED
+  TP_PENDING
+  TP_SHARED
+  VIL_PENDING
+  VIL_SHARED
+  ARRIVAL
+  TREATMENT_IN_PROGRESS
+  TREATMENT_DONE
+  DROPPED
+  INVALID
+}
+
+enum LeadPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  UNDISCLOSED
+}
+
+enum ConversationStatus {
+  OPEN
+  PENDING
+  RESOLVED
+  CLOSED
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageKind {
+  TEXT
+  MEDIA
+  EMAIL
+  CALL_LOG
+  INTERNAL_NOTE
+  SYSTEM
+}
+
+enum MessageStatus {
+  RECEIVED
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  LOGGED
+}
+
+enum FollowUpType {
+  CALL
+  WHATSAPP
+  EMAIL
+  MEETING
+  VIDEO_CALL
+  OTHER
+}
+
+enum FollowUpStatus {
+  PENDING
+  COMPLETED
+  CANCELLED
+}
+
+enum DocumentType {
+  MEDICAL_REPORT
+  PASSPORT
+  VISA
+  TREATMENT_PLAN
+  INVITATION_LETTER
+  TRAVEL
+  INVOICE
+  OTHER
+}
+
+enum TreatmentPlanStatus {
+  DRAFT
+  SHARED
+  ACCEPTED
+  REJECTED
+}
+
+enum VisaLetterStatus {
+  PENDING
+  REQUESTED
+  ISSUED
+  SHARED
+  REJECTED
+}
+
+enum ArrivalStatus {
+  EXPECTED
+  CONFIRMED
+  ARRIVED
+  ADMITTED
+  IN_TREATMENT
+  DISCHARGED
+  DEPARTED
+  CANCELLED
+}
+
+enum RecordStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CampaignStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+}
+
+enum ConnectionStatus {
+  NOT_CONFIGURED
+  PENDING
+  CONNECTED
+  ERROR
+  DISCONNECTED
+}
+
+enum ActivityType {
+  CREATED
+  UPDATED
+  STATUS_CHANGED
+  ASSIGNED
+  NOTE
+  FOLLOWUP_SCHEDULED
+  FOLLOWUP_COMPLETED
+  FOLLOWUP_RESCHEDULED
+  MESSAGE
+  CALL
+  DOCUMENT
+  TREATMENT_PLAN
+  VISA_LETTER
+  ARRIVAL
+}
+
+enum IntegrationEventStatus {
+  RECEIVED
+  PROCESSED
+  DUPLICATE
+  FAILED
+  IGNORED
+}
+
+// ───────────────────── Identity & access control ─────────────────────
+
+model Role {
+  id          String           @id @default(cuid())
+  key         String           @unique // e.g. SUPER_ADMIN
+  name        String           @unique
+  description String?
+  level       Int              @default(0) // higher = more senior
+  users       User[]
+  permissions RolePermission[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  key         String           @unique // e.g. leads.read.all
+  description String?
+  roles       RolePermission[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  phone        String?
+  passwordHash String
+  roleId       String
+  role         Role      @relation(fields: [roleId], references: [id])
+  isActive     Boolean   @default(true)
+  avatarUrl    String?
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  refreshTokens         RefreshToken[]
+  ownedLeads            Lead[]               @relation("LeadOwner")
+  createdLeads          Lead[]               @relation("LeadCreator")
+  createdPatients       Patient[]            @relation("PatientCreator")
+  assignedConversations Conversation[]       @relation("ConversationAssignee")
+  sentMessages          Message[]
+  followUps             FollowUp[]           @relation("FollowUpAssignee")
+  createdFollowUps      FollowUp[]           @relation("FollowUpCreator")
+  activities            LeadActivity[]
+  notifications         Notification[]
+  auditLogs             AuditLog[]
+  coordinatedArrivals   PatientArrival[]
+  uploadedDocuments     PatientDocument[]
+  savedFilters          SavedFilter[]
+  treatmentPlans        TreatmentPlan[]
+  visaLetters           VisaInvitationLetter[]
+
+  @@index([roleId])
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ip        String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// ───────────────────────────── Patients ─────────────────────────────
+
+/// One row per real person. Phone (E.164) and email are unique so the same
+/// patient enquiring on several channels is matched instead of duplicated.
+model Patient {
+  id             String    @id @default(cuid())
+  code           String    @unique // PT-000001
+  fullName       String
+  email          String?   @unique
+  phone          String?   @unique // normalised E.164
+  whatsappNumber String?
+  instagramHandle String?
+  facebookPsid   String?
+  country        String?
+  city           String?
+  gender         Gender?
+  dateOfBirth    DateTime?
+  passportNumber String?
+  preferredLanguage String?
+  notes          String?
+  isDemo         Boolean   @default(false)
+  createdById    String?
+  createdBy      User?     @relation("PatientCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  leads         Lead[]
+  conversations Conversation[]
+  documents     PatientDocument[]
+  arrivals      PatientArrival[]
+
+  @@index([country])
+  @@index([fullName])
+  @@index([instagramHandle])
+  @@index([facebookPsid])
+}
+
+// ───────────────────────────── Catalogues ─────────────────────────────
+
+model LeadSource {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  channel   Channel
+  isActive  Boolean  @default(true)
+  leads     Lead[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Treatment {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  category    String
+  description String?
+  avgCostInr  Decimal?  @db.Decimal(14, 2)
+  isActive    Boolean   @default(true)
+  leads       Lead[]
+  hospitals   Hospital[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([category])
+}
+
+model Campaign {
+  id         String         @id @default(cuid())
+  name       String         @unique
+  channel    Channel
+  status     CampaignStatus @default(ACTIVE)
+  budgetInr  Decimal?       @db.Decimal(14, 2)
+  startDate  DateTime?
+  endDate    DateTime?
+  externalId String?        @unique // e.g. Meta campaign / form id
+  leads      Lead[]
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+}
+
+model Hospital {
+  id            String       @id @default(cuid())
+  name          String       @unique
+  city          String
+  state         String?
+  country       String       @default("India")
+  address       String?
+  phone         String?
+  email         String?
+  website       String?
+  contactPerson String?
+  departments   String[]
+  accreditations String[]
+  status        RecordStatus @default(ACTIVE)
+  treatments    Treatment[]
+  doctors       Doctor[]
+  treatmentPlans TreatmentPlan[]
+  visaLetters   VisaInvitationLetter[]
+  arrivals      PatientArrival[]
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([city])
+  @@index([status])
+}
+
+model Doctor {
+  id              String       @id @default(cuid())
+  name            String
+  specialization  String
+  qualifications  String?
+  hospitalId      String
+  hospital        Hospital     @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  experienceYears Int?
+  imageUrl        String?
+  phone           String?
+  email           String?
+  availability    String? // e.g. "Mon–Fri, 10:00–16:00"
+  status          RecordStatus @default(ACTIVE)
+  treatmentPlans  TreatmentPlan[]
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@unique([hospitalId, name])
+  @@index([specialization])
+}
+
+// ───────────────────────────── Leads ─────────────────────────────
+
+model Lead {
+  id              String       @id @default(cuid())
+  code            String       @unique // LD-000001
+  patientId       String
+  patient         Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  /// Denormalised from LeadSource.channel so channel analytics stay a single indexed scan.
+  channel         Channel
+  sourceId        String?
+  source          LeadSource?  @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  campaignId      String?
+  campaign        Campaign?    @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  treatmentId     String?
+  treatment       Treatment?   @relation(fields: [treatmentId], references: [id], onDelete: SetNull)
+  status          LeadStatus   @default(NEW_LEAD)
+  priority        LeadPriority @default(MEDIUM)
+  ownerId         String?
+  owner           User?        @relation("LeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  createdById     String?
+  createdBy       User?        @relation("LeadCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  estimatedValueInr Decimal?   @db.Decimal(14, 2)
+  enquiry         String?
+  notes           String?
+  lostReason      String?
+  isStarred       Boolean      @default(false)
+  isDemo          Boolean      @default(false)
+  externalRef     String?      @unique // e.g. Meta leadgen_id – prevents duplicate imports
+  nextFollowUpAt  DateTime?
+  lastActivityAt  DateTime     @default(now())
+  firstResponseAt DateTime?
+  statusChangedAt DateTime     @default(now())
+  convertedAt     DateTime?
+  deletedAt       DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  activities     LeadActivity[]
+  followUps      FollowUp[]
+  conversations  Conversation[]
+  documents      PatientDocument[]
+  treatmentPlans TreatmentPlan[]
+  visaLetters    VisaInvitationLetter[]
+  arrival        PatientArrival?
+
+  @@index([status])
+  @@index([channel])
+  @@index([ownerId])
+  @@index([createdAt])
+  @@index([patientId])
+  @@index([treatmentId])
+  @@index([campaignId])
+  @@index([nextFollowUpAt])
+  @@index([deletedAt, createdAt])
+}
+
+model LeadActivity {
+  id          String       @id @default(cuid())
+  leadId      String
+  lead        Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  userId      String?
+  user        User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  type        ActivityType
+  fromStatus  LeadStatus?
+  toStatus    LeadStatus?
+  description String
+  metadata    Json?
+  createdAt   DateTime     @default(now())
+
+  @@index([leadId, createdAt])
+  @@index([type])
+}
+
+model FollowUp {
+  id              String         @id @default(cuid())
+  leadId          String
+  lead            Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  assignedToId    String?
+  assignedTo      User?          @relation("FollowUpAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdById     String?
+  createdBy       User?          @relation("FollowUpCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  type            FollowUpType   @default(CALL)
+  dueAt           DateTime
+  notes           String?
+  status          FollowUpStatus @default(PENDING)
+  outcome         String?
+  completedAt     DateTime?
+  rescheduleCount Int            @default(0)
+  reminderSentAt  DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([assignedToId, status, dueAt])
+  @@index([leadId])
+  @@index([status, dueAt])
+}
+
+// ───────────────────── Medical tourism workflow ─────────────────────
+
+model PatientDocument {
+  id           String       @id @default(cuid())
+  patientId    String
+  patient      Patient      @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  leadId       String?
+  lead         Lead?        @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  type         DocumentType
+  fileName     String
+  storageKey   String       @unique // opaque name on disk – never served directly
+  mimeType     String
+  sizeBytes    Int
+  uploadedById String?
+  uploadedBy   User?        @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  createdAt    DateTime     @default(now())
+
+  @@index([patientId])
+  @@index([leadId])
+}
+
+model TreatmentPlan {
+  id               String              @id @default(cuid())
+  leadId           String
+  lead             Lead                @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  hospitalId       String?
+  hospital         Hospital?           @relation(fields: [hospitalId], references: [id], onDelete: SetNull)
+  doctorId         String?
+  doctor           Doctor?             @relation(fields: [doctorId], references: [id], onDelete: SetNull)
+  estimatedCostInr Decimal?            @db.Decimal(14, 2)
+  durationDays     Int?
+  details          String?
+  status           TreatmentPlanStatus @default(DRAFT)
+  sharedAt         DateTime?
+  createdById      String?
+  createdBy        User?               @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@index([leadId])
+}
+
+model VisaInvitationLetter {
+  id             String           @id @default(cuid())
+  leadId         String
+  lead           Lead             @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  hospitalId     String?
+  hospital       Hospital?        @relation(fields: [hospitalId], references: [id], onDelete: SetNull)
+  status         VisaLetterStatus @default(PENDING)
+  embassy        String?
+  attendantCount Int              @default(0)
+  issuedAt       DateTime?
+  sharedAt       DateTime?
+  notes          String?
+  createdById    String?
+  createdBy      User?            @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([leadId])
+}
+
+model PatientArrival {
+  id                  String        @id @default(cuid())
+  leadId              String        @unique
+  lead                Lead          @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  patientId           String
+  patient             Patient       @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  hospitalId          String?
+  hospital            Hospital?     @relation(fields: [hospitalId], references: [id], onDelete: SetNull)
+  coordinatorId       String?
+  coordinator         User?         @relation(fields: [coordinatorId], references: [id], onDelete: SetNull)
+  status              ArrivalStatus @default(EXPECTED)
+  expectedArrivalDate DateTime
+  arrivedAt           DateTime?
+  flightDetails       String?
+  pickupArranged      Boolean       @default(false)
+  accommodation       String?
+  attendants          Int           @default(0)
+  admissionDate       DateTime?
+  treatmentProgress   Int           @default(0) // 0–100
+  departureDate       DateTime?
+  notes               String?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  @@index([status])
+  @@index([expectedArrivalDate])
+  @@index([coordinatorId])
+}
+
+// ───────────────────────────── Inbox ─────────────────────────────
+
+model Conversation {
+  id                 String             @id @default(cuid())
+  channel            Channel
+  /// Provider thread id (WA phone, IG/FB PSID, Gmail threadId…). Unique per channel.
+  externalThreadId   String
+  patientId          String?
+  patient            Patient?           @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  leadId             String?
+  lead               Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  contactName        String
+  contactHandle      String? // phone / email / username shown in UI
+  subject            String?
+  status             ConversationStatus @default(OPEN)
+  assignedToId       String?
+  assignedTo         User?              @relation("ConversationAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  unreadCount        Int                @default(0)
+  lastMessageAt      DateTime           @default(now())
+  lastMessagePreview String?
+  isDemo             Boolean            @default(false)
+  messages           Message[]
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@unique([channel, externalThreadId])
+  @@index([lastMessageAt])
+  @@index([assignedToId])
+  @@index([status])
+  @@index([leadId])
+}
+
+model Message {
+  id             String           @id @default(cuid())
+  conversationId String
+  conversation   Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  direction      MessageDirection
+  kind           MessageKind      @default(TEXT)
+  body           String
+  attachments    Json? // [{ name, mimeType, size, url|documentId }]
+  status         MessageStatus    @default(RECEIVED)
+  externalId     String? // provider message id – unique per conversation for dedupe
+  senderUserId   String?
+  senderUser     User?            @relation(fields: [senderUserId], references: [id], onDelete: SetNull)
+  errorMessage   String?
+  readAt         DateTime?
+  createdAt      DateTime         @default(now())
+
+  @@unique([conversationId, externalId])
+  @@index([conversationId, createdAt])
+}
+
+// ─────────────────── Integrations, notifications, audit ───────────────────
+
+model ChannelConnection {
+  id                   String           @id @default(cuid())
+  channel              Channel          @unique
+  status               ConnectionStatus @default(NOT_CONFIGURED)
+  displayName          String?
+  accountId            String? // phone number id / page id / IG business id / gmail address
+  config               Json? // non-secret settings
+  credentialsEncrypted String? // AES-256-GCM, never returned by the API
+  lastVerifiedAt       DateTime?
+  lastSyncAt           DateTime?
+  lastError            String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+}
+
+/// Every inbound webhook event and outbound API call is logged here.
+/// (channel, externalEventId) is unique so redelivered webhooks are ignored.
+model IntegrationLog {
+  id              String                 @id @default(cuid())
+  channel         Channel
+  direction       MessageDirection
+  eventType       String
+  externalEventId String?
+  status          IntegrationEventStatus @default(RECEIVED)
+  attempts        Int                    @default(1)
+  payload         Json?
+  error           String?
+  processedAt     DateTime?
+  createdAt       DateTime               @default(now())
+
+  @@unique([channel, externalEventId])
+  @@index([channel, createdAt])
+  @@index([status])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  title     String
+  body      String?
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action    String // e.g. lead.delete
+  entity    String
+  entityId  String?
+  changes   Json?
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([entity, entityId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+model SavedFilter {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  module    String // e.g. leads
+  name      String
+  filters   Json
+  createdAt DateTime @default(now())
+
+  @@unique([userId, module, name])
+}
+
+/// Monotonic counters for human-readable codes (LD-000123, PT-000045).
+model Sequence {
+  key   String @id
+  value Int    @default(0)
+}

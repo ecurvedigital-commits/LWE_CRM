@@ -1,0 +1,37 @@
+import { Router } from "express";
+import * as c from "../controllers/admin.controller.js";
+import { requirePermission } from "../middleware/auth.js";
+import { validate } from "../middleware/validate.js";
+import { idParam } from "../validators/common.js";
+
+export const adminRoutes = Router();
+// Team
+adminRoutes.get("/users", requirePermission("users.read", "users.manage", "leads.assign"), c.listUsers);
+adminRoutes.post("/users", requirePermission("users.manage"), validate({ body: c.createUserSchema }), c.createUser);
+adminRoutes.put("/users/:id", requirePermission("users.manage"), validate({ params: idParam, body: c.updateUserSchema }), c.updateUser);
+adminRoutes.get("/roles", requirePermission("users.manage", "users.read"), c.listRoles);
+// Catalogues – readable by any signed-in user (needed for forms & filters)
+adminRoutes.get("/lead-sources", c.catalog.sources);
+adminRoutes.post("/lead-sources", requirePermission("settings.manage"), validate({ body: c.sourceSchema }), c.catalog.createSource);
+adminRoutes.put("/lead-sources/:id", requirePermission("settings.manage"), validate({ params: idParam, body: c.sourceSchema.partial() }), c.catalog.updateSource);
+adminRoutes.get("/treatments", c.catalog.treatments);
+adminRoutes.post("/treatments", requirePermission("settings.manage"), validate({ body: c.treatmentSchema }), c.catalog.createTreatment);
+adminRoutes.put("/treatments/:id", requirePermission("settings.manage"), validate({ params: idParam, body: c.treatmentSchema.partial() }), c.catalog.updateTreatment);
+adminRoutes.get("/campaigns", c.catalog.campaigns);
+adminRoutes.post("/campaigns", requirePermission("settings.manage"), validate({ body: c.campaignSchema }), c.catalog.createCampaign);
+adminRoutes.put("/campaigns/:id", requirePermission("settings.manage"), validate({ params: idParam, body: c.campaignSchema.partial() }), c.catalog.updateCampaign);
+adminRoutes.get("/countries", c.catalog.countries);
+// Channels & integrations
+adminRoutes.get("/channels", c.listChannels);
+adminRoutes.put("/channels/:channel", requirePermission("channels.manage"), c.saveChannel);
+adminRoutes.post("/channels/:channel/verify", requirePermission("channels.manage"), c.verifyChannel);
+adminRoutes.delete("/channels/:channel", requirePermission("channels.manage"), c.disconnectChannel);
+adminRoutes.get("/integration-logs", requirePermission("channels.manage"), c.integrationLogs);
+// Personal
+adminRoutes.get("/notifications", c.notifications);
+adminRoutes.post("/notifications/read", c.markNotificationsRead);
+adminRoutes.get("/saved-filters", c.listSavedFilters);
+adminRoutes.post("/saved-filters", validate({ body: c.savedFilterSchema }), c.saveFilter);
+adminRoutes.delete("/saved-filters/:id", c.deleteSavedFilter);
+adminRoutes.get("/search", c.globalSearch);
+adminRoutes.get("/audit-logs", requirePermission("audit.read"), c.auditLogs);

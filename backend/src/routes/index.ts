@@ -1,0 +1,41 @@
+import { Router } from "express";
+import { authenticate } from "../middleware/auth.js";
+import { prisma } from "../config/prisma.js";
+import { requirePermission } from "../middleware/auth.js";
+import { retryEvent } from "../controllers/webhook.controller.js";
+import { adminRoutes } from "./admin.routes.js";
+import { authRoutes } from "./auth.routes.js";
+import { conversationRoutes } from "./conversation.routes.js";
+import { dashboardRoutes, reportRoutes } from "./dashboard.routes.js";
+import { followUpRoutes } from "./followup.routes.js";
+import { arrivalRoutes, doctorRoutes, hospitalRoutes, journeyRoutes } from "./hospital.routes.js";
+import { leadRoutes } from "./lead.routes.js";
+import { documentRoutes, patientRoutes } from "./patient.routes.js";
+import { webhookRoutes } from "./webhook.routes.js";
+
+export const apiRouter = Router();
+
+apiRouter.get("/health", async (_req, res) => {
+  let db = "ok";
+  try { await prisma.$queryRaw`SELECT 1`; } catch { db = "unreachable"; }
+  res.status(db === "ok" ? 200 : 503).json({ status: db === "ok" ? "ok" : "degraded", db, uptime: Math.round(process.uptime()), time: new Date().toISOString() });
+});
+
+apiRouter.use("/auth", authRoutes);
+apiRouter.use("/webhooks", webhookRoutes);
+
+// Everything below requires a valid access token.
+apiRouter.use(authenticate);
+apiRouter.use("/dashboard", dashboardRoutes);
+apiRouter.use("/reports", reportRoutes);
+apiRouter.use("/leads", leadRoutes);
+apiRouter.use("/conversations", conversationRoutes);
+apiRouter.use("/followups", followUpRoutes);
+apiRouter.use("/patients", patientRoutes);
+apiRouter.use("/documents", documentRoutes);
+apiRouter.use("/hospitals", hospitalRoutes);
+apiRouter.use("/doctors", doctorRoutes);
+apiRouter.use("/arrivals", arrivalRoutes);
+apiRouter.post("/integrations/logs/:id/retry", requirePermission("channels.manage"), retryEvent);
+apiRouter.use("/", journeyRoutes);
+apiRouter.use("/", adminRoutes);

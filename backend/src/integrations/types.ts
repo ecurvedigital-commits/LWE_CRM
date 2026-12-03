@@ -1,0 +1,79 @@
+import type { Channel, MessageKind } from "@prisma/client";
+
+export type Credentials = Record<string, string>;
+
+export interface CredentialField {
+  key: string;
+  label: string;
+  secret: boolean;
+  envVar: string;
+  help?: string;
+}
+
+/** A message received from any provider, normalised for the inbox. */
+export interface InboundMessage {
+  channel: Channel;
+  externalEventId: string; // provider message id – used for dedupe
+  threadId: string; // provider conversation key
+  contactName: string;
+  contactHandle?: string;
+  phone?: string;
+  email?: string;
+  instagramHandle?: string;
+  facebookPsid?: string;
+  body: string;
+  kind?: MessageKind;
+  subject?: string;
+  attachments?: { name: string; mimeType?: string; url?: string; providerMediaId?: string }[];
+  timestamp: Date;
+}
+
+/** A lead form submission (Meta Lead Ads, website forms…). */
+export interface InboundLead {
+  channel: Channel;
+  externalRef: string;
+  fullName: string;
+  email?: string;
+  phone?: string;
+  country?: string;
+  campaignExternalId?: string;
+  campaignName?: string;
+  enquiry?: string;
+}
+
+export interface StatusUpdate {
+  externalId: string;
+  status: "SENT" | "DELIVERED" | "READ" | "FAILED";
+  error?: string;
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  accountId?: string;
+  displayName?: string;
+  error?: string;
+}
+
+export interface OutboundTarget {
+  threadId: string;
+  contactHandle?: string | null;
+  subject?: string | null;
+}
+
+export interface ChannelAdapter {
+  channel: Channel;
+  label: string;
+  credentialFields: CredentialField[];
+  webhookPath: string;
+  docsUrl: string;
+  /** Calls the real provider API with the credentials. Never fakes success. */
+  verify(creds: Credentials): Promise<VerifyResult>;
+  /** Sends an outbound message. Throws IntegrationError on failure. */
+  send?(creds: Credentials, to: OutboundTarget, body: string): Promise<{ externalId: string }>;
+}
+
+export class IntegrationError extends Error {
+  constructor(message: string, public retryable = false, public status?: number) {
+    super(message);
+  }
+}

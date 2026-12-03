@@ -1,0 +1,20 @@
+import { Router } from "express";
+import * as c from "../controllers/conversation.controller.js";
+import { requirePermission } from "../middleware/auth.js";
+import { upload } from "../middleware/upload.js";
+import { validate } from "../middleware/validate.js";
+import { idParam } from "../validators/common.js";
+import { conversationAssignSchema, conversationStatusSchema, linkLeadSchema, listConversationsSchema, sendMessageSchema, startConversationSchema } from "../validators/inbox.validators.js";
+
+export const conversationRoutes = Router();
+conversationRoutes.use(requirePermission("inbox.read"));
+conversationRoutes.get("/", validate({ query: listConversationsSchema }), c.list);
+conversationRoutes.get("/counts", c.counts);
+conversationRoutes.post("/", requirePermission("inbox.reply"), validate({ body: startConversationSchema }), c.start);
+conversationRoutes.get("/:id", validate({ params: idParam }), c.getOne);
+conversationRoutes.get("/:id/messages", validate({ params: idParam }), c.messages);
+conversationRoutes.post("/:id/messages", requirePermission("inbox.reply"), upload.array("files", 5), validate({ params: idParam, body: sendMessageSchema }), c.sendMessage);
+conversationRoutes.post("/:id/messages/:messageId/retry", requirePermission("inbox.reply"), c.retryMessage);
+conversationRoutes.patch("/:id/status", requirePermission("inbox.reply"), validate({ params: idParam, body: conversationStatusSchema }), c.setStatus);
+conversationRoutes.post("/:id/assign", requirePermission("inbox.assign"), validate({ params: idParam, body: conversationAssignSchema }), c.assign);
+conversationRoutes.post("/:id/link-lead", requirePermission("inbox.reply"), validate({ params: idParam, body: linkLeadSchema }), c.linkLead);

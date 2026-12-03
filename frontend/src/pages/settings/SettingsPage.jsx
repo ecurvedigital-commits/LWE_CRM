@@ -1,0 +1,303 @@
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { Edit3, KeyRound, Plug, Plus, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
+import { Avatar, Badge, Button, Card, CardHeader, Checkbox, ConfirmDialog, EmptyState, ErrorState, Field, Input, Modal, PageHeader, Pagination, Select, Skeleton, Tabs } from "../../components/ui";
+import { ChannelIcon } from "../../components/ChannelIcon";
+import { ConnectionBadge } from "../../components/StatusBadge";
+import { CHANNELS } from "../../constants/crm";
+import { useAuth } from "../../contexts/AuthContext";
+import { useRealtime } from "../../contexts/RealtimeContext";
+import { useToast } from "../../contexts/ToastContext";
+import { useApi } from "../../hooks/useApi";
+import { invalidateLookups } from "../../hooks/useLookups";
+import { api } from "../../services/api";
+import { fmtDateTime, fmtInr, timeAgo } from "../../utils/format";
+
+function ProfileTab() {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [f, setF] = useState({ currentPassword: "", newPassword: "", confirm: "" });
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const save = async (e) => {
+    e.preventDefault();
+    setError("");
+    if (f.newPassword.length < 8 || !/\d/.test(f.newPassword) || !/[A-Za-z]/.test(f.newPassword)) return setError("New password needs at least 8 characters, including a letter and a number.");
+    if (f.newPassword !== f.confirm) return setError("Passwords do not match.");
+    setSaving(true);
+    try {
+      await api.put("/auth/password", { currentPassword: f.currentPassword, newPassword: f.newPassword });
+      toast.success("Password changed. Other sessions were signed out.");
+      setF({ currentPassword: "", newPassword: "", confirm: "" });
+    } catch (err) { setError(err.message); } finally { setSaving(false); }
+  };
+  return (
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      <Card>
+        <CardHeader title="Your profile" />
+        <div className="flex items-center gap-4 p-5">
+          <Avatar name={user?.name} className="h-16 w-16 text-lg" />
+          <div><p className="text-lg font-bold text-slate-900">{user?.name}</p><p className="text-sm text-slate-500">{user?.email}</p><Badge tone="indigo" className="mt-1">{user?.role?.name}</Badge></div>
+        </div>
+        <div className="border-t border-slate-100 p-5">
+          <p className="mb-2 text-xs font-bold uppercase text-slate-400">Your permissions</p>
+          <div className="flex flex-wrap gap-1.5">{user?.permissions?.map((p) => <Badge key={p}>{p}</Badge>)}</div>
+        </div>
+      </Card>
+      <Card>
+        <CardHeader title="Change password" />
+        <form onSubmit={save} className="space-y-3 p-5">
+          <Field label="Current password"><Input type="password" autoComplete="current-password" value={f.currentPassword} onChange={(e) => setF((s) => ({ ...s, currentPassword: e.target.value }))} /></Field>
+          <Field label="New password"><Input type="password" autoComplete="new-password" value={f.newPassword} onChange={(e) => setF((s) => ({ ...s, newPassword: e.target.value }))} /></Field>
+          <Field label="Confirm new password"><Input type="password" autoComplete="new-password" value={f.confirm} onChange={(e) => setF((s) => ({ ...s, confirm: e.target.value }))} /></Field>
+          {error && <p className="text-sm text-rose-600">{error}</p>}
+          <Button type="submit" variant="solid" loading={saving} icon={KeyRound}>Update password</Button>
+        </form>
+      </Card>
+    </div>
+  );
+}
+
+function UserModal({ open, onClose, user, roles, onSaved }) {
+  const toast = useToast();
+  const [f, setF] = useState({});
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { if (open) setF({ name: user?.name ?? "", email: user?.email ?? "", phone: user?.phone ?? "", roleKey: user?.role?.key ?? "SALES_EXECUTIVE", password: "", isActive: user?.isActive ?? true }); }, [open, user]);
+  const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+  const save = async () => {
+    setSaving(true);
+    try {
+      if (user) await api.put(`/users/${user.id}`, { name: f.name, phone: f.phone || null, roleKey: f.roleKey, isActive: f.isActive, ...(f.password ? { password: f.password } : {}) });
+      else await api.post("/users", { ...f, phone: f.phone || null });
+      invalidateLookups("users");
+      toast.success(user ? "User updated." : "User created.");
+      onSaved();
+    } catch (e) { toast.error(e); } finally { setSaving(false); }
+  };
+  return (
+    <Modal open={open} onClose={onClose} title={user ? `Edit ${user.name}` : "Add team member"} footer={<><Button onClick={onClose}>Cancel</Button><Button variant="solid" loading={saving} onClick={save}>Save</Button></>}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="Full name" required><Input value={f.name ?? ""} onChange={set("name")} /></Field>
+        <Field label="Email" required><Input type="email" value={f.email ?? ""} onChange={set("email")} disabled={!!user} /></Field>
+        <Field label="Phone"><Input value={f.phone ?? ""} onChange={set("phone")} /></Field>
+        <Field label="Role"><Select value={f.roleKey ?? ""} onChange={set("roleKey")}>{roles.map((r) => <option key={r.key} value={r.key}>{r.name}</option>)}</Select></Field>
+        <Field label={user ? "Reset password (optional)" : "Initial password"} required={!user} hint="Min 8 characters with a letter and a number"><Input type="password" autoComplete="new-password" value={f.password ?? ""} onChange={set("password")} /></Field>
+        <div className="flex items-end pb-2"><Checkbox label="Active (can sign in)" checked={!!f.isActive} onChange={set("isActive")} /></div>
+      </div>
+    </Modal>
+  );
+}
+
+function TeamTab() {
+  const [refresh, setRefresh] = useState(0);
+  const [modal, setModal] = useState(null);
+  const { data: users, loading, error, reload } = useApi("/users", { all: 1, _r: refresh });
+  const { data: roles } = useApi("/roles");
+  return (
+    <div className="space-y-5">
+      <Card>
+        <CardHeader title="Team members" subtitle="Who can sign in and what they can do" actions={<Button variant="primary" icon={Plus} onClick={() => setModal({})}>Add member</Button>} />
+        <div className="overflow-x-auto p-2">
+          {loading && !users ? <Skeleton className="m-3 h-40" /> : error ? <ErrorState error={error} onRetry={reload} /> : (
+            <table className="w-full min-w-[640px] text-sm">
+              <thead className="text-left text-xs text-slate-500"><tr>{["Name", "Role", "Status", "Last sign-in", ""].map((h) => <th key={h} className="px-3 py-2 font-semibold">{h}</th>)}</tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {users.map((u) => (
+                  <tr key={u.id}>
+                    <td className="px-3 py-2.5"><span className="flex items-center gap-2.5"><Avatar name={u.name} className="h-8 w-8" /><span><b className="block text-slate-800">{u.name}</b><span className="text-xs text-slate-400">{u.email}</span></span></span></td>
+                    <td className="px-3 py-2.5"><Badge tone="indigo">{u.role.name}</Badge></td>
+                    <td className="px-3 py-2.5"><Badge tone={u.isActive ? "emerald" : "gray"} dot>{u.isActive ? "Active" : "Disabled"}</Badge></td>
+                    <td className="px-3 py-2.5 text-xs text-slate-500">{u.lastLoginAt ? timeAgo(u.lastLoginAt) : "Never"}</td>
+                    <td className="px-3 py-2.5 text-right"><Button size="sm" variant="ghost" icon={Edit3} onClick={() => setModal({ user: u })}>Edit</Button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </Card>
+      <Card>
+        <CardHeader title="Roles & permissions" subtitle="Enforced by the API on every request" />
+        <div className="grid grid-cols-1 gap-3 p-5 md:grid-cols-2 xl:grid-cols-3">
+          {(roles ?? []).map((r) => (
+            <div key={r.id} className="rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between"><p className="flex items-center gap-2 font-bold text-slate-900"><Shield className="h-4 w-4 text-indigo-500" />{r.name}</p><span className="text-xs text-slate-400">{r._count.users} users</span></div>
+              <p className="mt-1 text-xs text-slate-500">{r.description}</p>
+              <p className="mt-2 text-xs text-slate-600">{r.permissions.length} permissions: {r.permissions.map((p) => p.permission.key).slice(0, 6).join(", ")}{r.permissions.length > 6 ? "…" : ""}</p>
+            </div>
+          ))}
+        </div>
+      </Card>
+      <UserModal open={!!modal} user={modal?.user} roles={roles ?? []} onClose={() => setModal(null)} onSaved={() => { setModal(null); setRefresh((x) => x + 1); }} />
+    </div>
+  );
+}
+
+function ChannelCard({ conn, onChanged }) {
+  const toast = useToast();
+  const [values, setValues] = useState({});
+  const [busy, setBusy] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const run = async (kind, fn) => {
+    setBusy(kind);
+    try {
+      const r = await fn();
+      if (r?.result) r.result.ok ? toast.success(`Connected: ${r.result.displayName ?? r.result.accountId ?? "verified"}`) : toast.error(r.result.error ?? "Verification failed", "Not connected");
+      setValues({});
+      onChanged();
+    } catch (e) { toast.error(e); } finally { setBusy(""); }
+  };
+  return (
+    <Card>
+      <CardHeader title={<span className="flex items-center gap-2"><ChannelIcon channel={conn.channel} className="h-5 w-5" />{CHANNELS[conn.channel]?.longLabel ?? CHANNELS[conn.channel]?.label}</span>} subtitle={conn.label} actions={<ConnectionBadge status={conn.status} />} />
+      <div className="space-y-3 p-5">
+        {conn.displayName && <p className="text-sm text-slate-600">Account: <b>{conn.displayName}</b>{conn.lastVerifiedAt ? ` · verified ${timeAgo(conn.lastVerifiedAt)}` : ""}</p>}
+        {conn.lastError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{conn.lastError}</p>}
+        {conn.warnings.map((w) => <p key={w} className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{w}</p>)}
+        {conn.fields.map((f) => (
+          <Field key={f.key} label={f.label} hint={f.hasValue ? `Saved${f.source === "env" ? ` (from ${f.envVar})` : ""}${f.secret ? " – leave blank to keep" : ""}` : `Or set ${f.envVar} on the server`}>
+            <Input type={f.secret ? "password" : "text"} autoComplete="off" placeholder={f.secret && f.hasValue ? "••••••••" : ""} value={values[f.key] ?? (f.secret ? "" : f.value ?? "")} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} />
+          </Field>
+        ))}
+        <div><p className="text-[11px] font-semibold uppercase text-slate-400">Webhook URL</p><p className="break-all font-mono text-xs text-slate-600">{conn.webhookUrl}</p></div>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button variant="solid" icon={Plug} loading={busy === "save"} onClick={() => run("save", () => api.put(`/channels/${conn.channel}`, { credentials: values }))}>Save & verify</Button>
+          <Button icon={RotateCw} loading={busy === "verify"} disabled={!conn.configured} onClick={() => run("verify", () => api.post(`/channels/${conn.channel}/verify`))}>Re-verify</Button>
+          {conn.configured && <Button variant="danger-ghost" icon={Trash2} onClick={() => setConfirm(true)}>Disconnect</Button>}
+        </div>
+        <p className="text-xs text-slate-400">Credentials are encrypted (AES-256-GCM) on the server and never sent back to the browser. A channel only shows Connected after the provider API accepts them.</p>
+      </div>
+      <ConfirmDialog open={confirm} danger title="Disconnect channel?" confirmLabel="Disconnect" onClose={() => setConfirm(false)} message="Stored credentials will be deleted. Messages will no longer be sent through this channel." onConfirm={() => { setConfirm(false); run("del", () => api.del(`/channels/${conn.channel}`)); }} />
+    </Card>
+  );
+}
+
+function ChannelsTab() {
+  const { reloadChannels } = useRealtime();
+  const toast = useToast();
+  const [refresh, setRefresh] = useState(0);
+  const [page, setPage] = useState(1);
+  const { data: conns, loading, error, reload } = useApi("/channels", { _r: refresh });
+  const logs = useApi("/integration-logs", { page, _r: refresh });
+  const changed = () => { setRefresh((r) => r + 1); reloadChannels(); };
+  return (
+    <div className="space-y-5">
+      {loading && !conns ? <Skeleton className="h-64" /> : error ? <ErrorState error={error} onRetry={reload} /> : <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">{conns.map((c) => <ChannelCard key={c.channel} conn={c} onChanged={changed} />)}</div>}
+      <Card>
+        <CardHeader title="Integration log" subtitle="Webhook events and provider API calls. Duplicate deliveries are ignored automatically; failed events can be retried." />
+        <div className="overflow-x-auto p-2">
+          {!logs.data?.length ? <EmptyState icon={ScrollText} title="No integration events yet" /> : (
+            <table className="w-full min-w-[720px] text-sm">
+              <thead className="text-left text-xs text-slate-500"><tr>{["Time", "Channel", "Direction", "Event", "Status", "Attempts", "Error", ""].map((h) => <th key={h} className="px-3 py-2 font-semibold">{h}</th>)}</tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {logs.data.map((l) => (
+                  <tr key={l.id}>
+                    <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{fmtDateTime(l.createdAt)}</td>
+                    <td className="px-3 py-2"><ChannelIcon channel={l.channel} /></td>
+                    <td className="px-3 py-2 text-xs">{l.direction.toLowerCase()}</td>
+                    <td className="px-3 py-2 text-xs">{l.eventType}</td>
+                    <td className="px-3 py-2"><Badge tone={{ PROCESSED: "emerald", FAILED: "rose", DUPLICATE: "gray", RECEIVED: "amber", IGNORED: "gray" }[l.status]}>{l.status.toLowerCase()}</Badge></td>
+                    <td className="px-3 py-2 text-xs">{l.attempts}</td>
+                    <td className="max-w-xs truncate px-3 py-2 text-xs text-rose-600" title={l.error}>{l.error}</td>
+                    <td className="px-3 py-2">{l.status === "FAILED" && l.direction === "INBOUND" && <Button size="sm" variant="ghost" icon={RotateCw} onClick={async () => { try { await api.post(`/integrations/logs/${l.id}/retry`); toast.success("Retried."); logs.reload(); } catch (e) { toast.error(e); } }}>Retry</Button>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+        <Pagination meta={logs.meta} onPage={setPage} label="events" />
+      </Card>
+    </div>
+  );
+}
+
+const CATALOGS = {
+  sources: { path: "/lead-sources", title: "Lead sources", fields: [["name", "Name"], ["channel", "Channel", "channel"]], cols: (r) => [r.name, CHANNELS[r.channel]?.label, `${r._count?.leads ?? 0} leads`] },
+  treatments: { path: "/treatments", title: "Treatments", fields: [["name", "Name"], ["category", "Category"], ["avgCostInr", "Average cost (₹)", "number"]], cols: (r) => [r.name, r.category, r.avgCostInr ? fmtInr(r.avgCostInr) : "—"] },
+  campaigns: { path: "/campaigns", title: "Campaigns", fields: [["name", "Name"], ["channel", "Channel", "channel"], ["budgetInr", "Budget (₹)", "number"], ["externalId", "Meta campaign ID"], ["status", "Status", "status"]], cols: (r) => [r.name, CHANNELS[r.channel]?.label, r.budgetInr ? fmtInr(r.budgetInr) : "—", r.status.toLowerCase(), `${r._count?.leads ?? 0} leads`] },
+};
+
+function CatalogCard({ kind }) {
+  const cfg = CATALOGS[kind];
+  const toast = useToast();
+  const [refresh, setRefresh] = useState(0);
+  const [edit, setEdit] = useState(null);
+  const { data, loading } = useApi(cfg.path, { _r: refresh });
+  const save = async () => {
+    const body = Object.fromEntries(Object.entries(edit.values).map(([k, v]) => [k, v === "" ? null : v]));
+    try {
+      edit.row ? await api.put(`${cfg.path}/${edit.row.id}`, body) : await api.post(cfg.path, body);
+      invalidateLookups(kind); toast.success("Saved."); setEdit(null); setRefresh((r) => r + 1);
+    } catch (e) { toast.error(e); }
+  };
+  const open = (row) => setEdit({ row, values: Object.fromEntries(cfg.fields.map(([k, , t]) => [k, row?.[k] ?? (t === "channel" ? "WHATSAPP" : t === "status" ? "ACTIVE" : "")])) });
+  return (
+    <Card>
+      <CardHeader title={cfg.title} actions={<Button size="sm" icon={Plus} onClick={() => open(null)}>Add</Button>} />
+      <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto px-2 py-2">
+        {loading && !data ? <Skeleton className="m-3 h-32" /> : (data ?? []).map((r) => (
+          <div key={r.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1 truncate font-semibold text-slate-800">{cfg.cols(r)[0]}</span>
+            <span className="hidden text-xs text-slate-500 sm:block">{cfg.cols(r).slice(1).join(" · ")}</span>
+            <Button size="icon-sm" variant="ghost" icon={Edit3} aria-label="Edit" onClick={() => open(r)} />
+          </div>
+        ))}
+      </div>
+      <Modal open={!!edit} onClose={() => setEdit(null)} size="sm" title={`${edit?.row ? "Edit" : "Add"} ${cfg.title.toLowerCase().replace(/s$/, "")}`} footer={<><Button onClick={() => setEdit(null)}>Cancel</Button><Button variant="solid" onClick={save}>Save</Button></>}>
+        <div className="space-y-3">
+          {edit && cfg.fields.map(([k, label, type]) => (
+            <Field key={k} label={label}>
+              {type === "channel" ? <Select value={edit.values[k]} onChange={(e) => setEdit((s) => ({ ...s, values: { ...s.values, [k]: e.target.value } }))}>{Object.entries(CHANNELS).map(([c, m]) => <option key={c} value={c}>{m.label}</option>)}</Select>
+                : type === "status" ? <Select value={edit.values[k]} onChange={(e) => setEdit((s) => ({ ...s, values: { ...s.values, [k]: e.target.value } }))}>{["DRAFT", "ACTIVE", "PAUSED", "COMPLETED"].map((x) => <option key={x}>{x}</option>)}</Select>
+                : <Input type={type === "number" ? "number" : "text"} value={edit.values[k] ?? ""} onChange={(e) => setEdit((s) => ({ ...s, values: { ...s.values, [k]: e.target.value } }))} />}
+            </Field>
+          ))}
+        </div>
+      </Modal>
+    </Card>
+  );
+}
+
+function AuditTab() {
+  const [page, setPage] = useState(1);
+  const { data, meta, loading } = useApi("/audit-logs", { page });
+  return (
+    <Card>
+      <CardHeader title="Audit log" subtitle="Security-relevant actions: sign-ins, exports, deletions, document access, permission changes" />
+      <div className="overflow-x-auto p-2">
+        {loading && !data ? <Skeleton className="m-3 h-40" /> : (
+          <table className="w-full min-w-[640px] text-sm">
+            <thead className="text-left text-xs text-slate-500"><tr>{["Time", "User", "Action", "Entity", "IP"].map((h) => <th key={h} className="px-3 py-2 font-semibold">{h}</th>)}</tr></thead>
+            <tbody className="divide-y divide-slate-100">{(data ?? []).map((a) => <tr key={a.id}><td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{fmtDateTime(a.createdAt)}</td><td className="px-3 py-2">{a.user?.name ?? "System"}</td><td className="px-3 py-2"><Badge>{a.action}</Badge></td><td className="px-3 py-2 text-xs text-slate-600">{a.entity} {a.entityId ? `· ${a.entityId.slice(0, 10)}` : ""}</td><td className="px-3 py-2 text-xs text-slate-400">{a.ip}</td></tr>)}</tbody>
+          </table>
+        )}
+      </div>
+      <Pagination meta={meta} onPage={setPage} label="entries" />
+    </Card>
+  );
+}
+
+export default function SettingsPage() {
+  const { can } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const tabs = [
+    { key: "profile", label: "Profile", icon: UserCog, show: true },
+    { key: "team", label: "Team & roles", icon: Users, show: can("users.manage") },
+    { key: "channels", label: "Channels", icon: Plug, show: can("channels.manage") },
+    { key: "catalogues", label: "Catalogues", icon: Tags, show: can("settings.manage") },
+    { key: "audit", label: "Audit log", icon: ScrollText, show: can("audit.read") },
+  ].filter((t) => t.show);
+  const tab = tabs.find((t) => t.key === params.get("tab"))?.key ?? "profile";
+  return (
+    <div>
+      <PageHeader title="Settings" subtitle="Your account, team, channel integrations and CRM catalogues." />
+      <Tabs className="mb-5" value={tab} onChange={(k) => setParams({ tab: k })} tabs={tabs} />
+      {tab === "profile" && <ProfileTab />}
+      {tab === "team" && <TeamTab />}
+      {tab === "channels" && <ChannelsTab />}
+      {tab === "catalogues" && <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">{Object.keys(CATALOGS).map((k) => <CatalogCard key={k} kind={k} />)}</div>}
+      {tab === "audit" && <AuditTab />}
+    </div>
+  );
+}

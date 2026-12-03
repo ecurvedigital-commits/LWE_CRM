@@ -1,0 +1,37 @@
+import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import compression from "compression";
+import cookieParser from "cookie-parser";
+import { pinoHttp } from "pino-http";
+import swaggerUi from "swagger-ui-express";
+import { env } from "./config/env.js";
+import { logger } from "./config/logger.js";
+import { openApiSpec } from "./docs/openapi.js";
+import { errorHandler, notFoundHandler } from "./middleware/error.js";
+import { apiLimiter } from "./middleware/rateLimit.js";
+import { apiRouter } from "./routes/index.js";
+import "./models/types.js";
+
+export function createApp() {
+  const app = express();
+  app.disable("x-powered-by");
+  if (env.TRUST_PROXY) app.set("trust proxy", env.TRUST_PROXY);
+
+  app.use(helmet({ crossOriginResourcePolicy: { policy: "same-site" } }));
+  app.use(cors({ origin: env.corsOrigins, credentials: true }));
+  app.use(compression());
+  // Keep the raw body: webhook signatures are computed over the exact bytes received.
+  app.use(express.json({ limit: "2mb", verify: (req, _res, buf) => { (req as express.Request).rawBody = buf; } }));
+  app.use(express.urlencoded({ extended: false, limit: "1mb" }));
+  app.use(cookieParser());
+  if (!env.isTest) app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === "/api/health" } }));
+
+  app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openApiSpec, { customSiteTitle: "LWE CRM API" }));
+  app.get("/api/openapi.json", (_req, res) => res.json(openApiSpec));
+  app.use("/api", apiLimiter, apiRouter);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}

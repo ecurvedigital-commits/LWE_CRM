@@ -1,0 +1,67 @@
+import crypto from "node:crypto";
+import request from "supertest";
+import { describe, expect, it } from "vitest";
+import { prisma } from "../src/config/prisma.js";
+import { app, userWithToken } from "./helpers.js";
+
+const sign = (body: string) => "sha256=" + crypto.createHmac("sha256", "test-meta-app-secret").update(body).digest("hex");
+const waPayload = (id: string, from = "258849990001", text = "Hello, I need a knee replacement") => JSON.stringify({
+  object: "whatsapp_business_account",
+  entry: [{ changes: [{ field: "messages", value: { contacts: [{ wa_id: from, profile: { name: "Webhook Patient" } }], messages: [{ id, from, timestamp: "1900000000", type: "text", text: { body: text } }] } }] }],
+});
+const post = (body: string, sig?: string) => {
+  const r = request(app).post("/api/webhooks/whatsapp").set("Content-Type", "application/json");
+  return (sig ? r.set("X-Hub-Signature-256", sig) : r).send(body);
+};
+
+describe("webhooks & integrations", () => {
+  it("answers the Meta verification handshake only with the right token", async () => {
+    expect((await request(app).get("/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=test-verify-token&hub.challenge=42")).text).toBe("42");
+    expect((await request(app).get("/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=42")).status).toBe(403);
+  });
+
+  it("rejects unsigned or badly signed payloads", async () => {
+    const body = waPayload("wamid.bad");
+    expect((await post(body)).status).toBe(401);
+    expect((await post(body, sign(body + "x"))).status).toBe(401);
+  });
+
+  it("creates patient, lead and conversation from a signed message and ignores redelivery", async () => {
+    const body = waPayload("wamid.ok1");
+    const r1 = await post(body, sign(body));
+    expect(r1.status).toBe(200);
+    expect(r1.body.data.processed).toBe(1);
+    expect((await post(body, sign(body))).body.data.processed).toBe(0);
+
+    const patient = await prisma.patient.findUniqueOrThrow({ where: { phone: "+258849990001" } });
+    expect(await prisma.lead.count({ where: { patientId: patient.id, channel: "WHATSAPP" } })).toBe(1);
+    const conv = await prisma.conversation.findUniqueOrThrow({ where: { channel_externalThreadId: { channel: "WHATSAPP", externalThreadId: "258849990001" } } });
+    expect(conv.unreadCount).toBe(1);
+    expect(await prisma.message.count({ where: { conversationId: conv.id } })).toBe(1);
+
+    // A second message from the same person reuses the lead and conversation.
+    const b2 = waPayload("wamid.ok2", "258849990001", "Here are my reports");
+    await post(b2, sign(b2)).expect(200);
+    expect(await prisma.lead.count({ where: { patientId: patient.id } })).toBe(1);
+    expect(await prisma.message.count({ where: { conversationId: conv.id } })).toBe(2);
+  });
+
+  it("refuses replies through an unconnected channel but allows internal notes", async () => {
+    const admin = await userWithToken("ADMIN");
+    const conv = await prisma.conversation.findFirstOrThrow({ where: { channel: "WHATSAPP" } });
+    const reply = await request(app).post(`/api/conversations/${conv.id}/messages`).set(admin.auth).field("body", "Hi").field("kind", "REPLY");
+    expect(reply.status).toBe(409);
+    expect(reply.body.error.code).toBe("CHANNEL_NOT_CONNECTED");
+    const note = await request(app).post(`/api/conversations/${conv.id}/messages`).set(admin.auth).field("body", "Called her brother").field("kind", "NOTE");
+    expect(note.status).toBe(201);
+    expect(note.body.data.kind).toBe("INTERNAL_NOTE");
+  });
+
+  it("never reports a channel as connected without verified credentials", async () => {
+    const admin = await userWithToken("ADMIN");
+    const res = await request(app).get("/api/channels").set(admin.auth);
+    const wa = res.body.data.find((c: { channel: string }) => c.channel === "WHATSAPP");
+    expect(wa.status).toBe("NOT_CONFIGURED");
+    expect(wa.fields.find((f: { key: string }) => f.key === "accessToken").value).toBeUndefined();
+  });
+});

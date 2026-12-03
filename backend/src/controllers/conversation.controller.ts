@@ -1,0 +1,204 @@
+import type { Request, Response } from "express";
+import type { Prisma } from "@prisma/client";
+import { prisma } from "../config/prisma.js";
+import { can } from "../middleware/auth.js";
+import { removeFile } from "../middleware/upload.js";
+import type { AuthUser } from "../models/types.js";
+import { realtime } from "../realtime/socket.js";
+import { audit } from "../services/audit.service.js";
+import { storeUploadedFiles } from "../services/document.service.js";
+import { isConnected, sendViaChannel } from "../services/integration.service.js";
+import { getLeadForUser, logActivity } from "../services/lead.service.js";
+import { notify } from "../services/notification.service.js";
+import { getAdapter } from "../integrations/registry.js";
+import { ApiError } from "../utils/errors.js";
+import { skipTake } from "../utils/pagination.js";
+import { created, ok, paginationMeta } from "../utils/response.js";
+
+/** Users without leads.read.all see conversations assigned to them, unassigned ones, and those on their leads. */
+export function conversationScope(user: AuthUser): Prisma.ConversationWhereInput {
+  if (can(user, "leads.read.all")) return {};
+  return { OR: [{ assignedToId: user.id }, { assignedToId: null }, { lead: { ownerId: user.id } }] };
+}
+
+const convInclude = {
+  assignedTo: { select: { id: true, name: true } },
+  patient: { select: { id: true, code: true, fullName: true, country: true, phone: true, email: true } },
+  lead: { select: { id: true, code: true, status: true, ownerId: true, treatment: { select: { name: true } } } },
+} satisfies Prisma.ConversationInclude;
+
+async function getConversation(user: AuthUser, id: string) {
+  const conv = await prisma.conversation.findFirst({ where: { id, ...conversationScope(user) }, include: convInclude });
+  if (!conv) throw ApiError.notFound("Conversation");
+  return conv;
+}
+
+export async function list(req: Request, res: Response) {
+  const q = res.locals.query;
+  const and: Prisma.ConversationWhereInput[] = [conversationScope(req.user!)];
+  if (q.channel) and.push({ channel: q.channel });
+  if (q.status === "ACTIVE") and.push({ status: { in: ["OPEN", "PENDING"] } });
+  else if (q.status) and.push({ status: q.status });
+  if (q.unread) and.push({ unreadCount: { gt: 0 } });
+  if (q.assigned === "me") and.push({ assignedToId: req.user!.id });
+  else if (q.assigned === "unassigned") and.push({ assignedToId: null });
+  else if (q.assigned) and.push({ assignedToId: q.assigned });
+  if (q.search) {
+    and.push({
+      OR: [
+        { contactName: { contains: q.search, mode: "insensitive" } },
+        { contactHandle: { contains: q.search, mode: "insensitive" } },
+        { subject: { contains: q.search, mode: "insensitive" } },
+        { lastMessagePreview: { contains: q.search, mode: "insensitive" } },
+        { patient: { fullName: { contains: q.search, mode: "insensitive" } } },
+      ],
+    });
+  }
+  const where = { AND: and };
+  const [total, rows] = await Promise.all([
+    prisma.conversation.count({ where }),
+    prisma.conversation.findMany({ where, orderBy: { lastMessageAt: "desc" }, include: convInclude, ...skipTake(q.page, q.pageSize) }),
+  ]);
+  ok(res, rows, paginationMeta(q.page, q.pageSize, total));
+}
+
+export async function counts(req: Request, res: Response) {
+  const scope = conversationScope(req.user!);
+  const [byChannel, unread, mine, unassigned] = await Promise.all([
+    prisma.conversation.groupBy({ by: ["channel"], where: { ...scope, status: { in: ["OPEN", "PENDING"] } }, _count: { _all: true }, _sum: { unreadCount: true } }),
+    prisma.conversation.count({ where: { ...scope, unreadCount: { gt: 0 } } }),
+    prisma.conversation.count({ where: { ...scope, assignedToId: req.user!.id, status: { in: ["OPEN", "PENDING"] } } }),
+    prisma.conversation.count({ where: { ...scope, assignedToId: null, status: { in: ["OPEN", "PENDING"] } } }),
+  ]);
+  ok(res, {
+    unreadConversations: unread, mine, unassigned,
+    channels: Object.fromEntries(byChannel.map((c) => [c.channel, { open: c._count._all, unread: c._sum.unreadCount ?? 0 }])),
+  });
+}
+
+export async function getOne(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const connected = getAdapter(conv.channel)?.send ? await isConnected(conv.channel) : conv.channel === "PHONE";
+  ok(res, { ...conv, channelConnected: connected });
+}
+
+export async function messages(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const before = req.query.before ? new Date(String(req.query.before)) : undefined;
+  const rows = await prisma.message.findMany({
+    where: { conversationId: conv.id, ...(before ? { createdAt: { lt: before } } : {}) },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+    include: { senderUser: { select: { id: true, name: true } } },
+  });
+  if (conv.unreadCount > 0) {
+    await prisma.$transaction([
+      prisma.message.updateMany({ where: { conversationId: conv.id, direction: "INBOUND", readAt: null }, data: { readAt: new Date() } }),
+      prisma.conversation.update({ where: { id: conv.id }, data: { unreadCount: 0 } }),
+    ]);
+    realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { read: true });
+  }
+  ok(res, rows.reverse());
+}
+
+export async function sendMessage(req: Request, res: Response) {
+  const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+  try {
+    const conv = await getConversation(req.user!, req.params.id as string);
+    const { body, kind } = res.locals.body as { body: string; kind: "REPLY" | "NOTE" | "CALL_LOG" };
+    if (!body && !files.length) throw ApiError.badRequest("Message cannot be empty");
+    if (kind === "REPLY" && conv.channel !== "PHONE" && files.length) {
+      throw ApiError.badRequest("Sending files through this channel is not enabled yet. Attach files to an internal note instead – they are saved to the patient's documents.");
+    }
+
+    let attachments: { name: string; mimeType: string; size: number; documentId: string }[] | undefined;
+    if (files.length) {
+      if (!conv.patientId) throw ApiError.badRequest("Link this conversation to a patient before attaching files");
+      if (!can(req.user, "documents.write")) throw ApiError.forbidden("You cannot upload documents");
+      const docs = await storeUploadedFiles(files, { patientId: conv.patientId, leadId: conv.leadId, type: "OTHER", userId: req.user!.id });
+      attachments = docs.map((d) => ({ name: d.fileName, mimeType: d.mimeType, size: d.sizeBytes, documentId: d.id }));
+    }
+
+    let message;
+    if (kind === "NOTE" || (kind === "REPLY" && conv.channel === "PHONE") || kind === "CALL_LOG") {
+      const isNote = kind === "NOTE";
+      message = await prisma.message.create({
+        data: {
+          conversationId: conv.id, direction: "OUTBOUND", kind: isNote ? "INTERNAL_NOTE" : "CALL_LOG", body: body || "(attachment)",
+          attachments: attachments as Prisma.InputJsonValue | undefined, status: "LOGGED", senderUserId: req.user!.id,
+        },
+      });
+    } else {
+      message = await sendViaChannel(req.user!, conv.id, body);
+    }
+
+    const isCustomerFacing = message.kind !== "INTERNAL_NOTE";
+    await prisma.conversation.update({
+      where: { id: conv.id },
+      data: { ...(isCustomerFacing ? { lastMessageAt: new Date(), lastMessagePreview: message.body.slice(0, 160) } : {}), ...(conv.assignedToId ? {} : { assignedToId: req.user!.id }) },
+    });
+    if (conv.leadId && isCustomerFacing && message.status !== "FAILED") {
+      const lead = await prisma.lead.findUnique({ where: { id: conv.leadId }, select: { firstResponseAt: true, status: true } });
+      await prisma.lead.update({ where: { id: conv.leadId }, data: { ...(lead && !lead.firstResponseAt ? { firstResponseAt: new Date() } : {}), ...(lead?.status === "NEW_LEAD" ? { status: "CONTACTED", statusChangedAt: new Date() } : {}) } });
+      await logActivity(prisma, conv.leadId, req.user!.id, message.kind === "CALL_LOG" ? "CALL" : "MESSAGE", message.kind === "CALL_LOG" ? `Call logged: ${message.body.slice(0, 120)}` : `Replied via ${conv.channel.toLowerCase()}`, lead?.status === "NEW_LEAD" ? { fromStatus: "NEW_LEAD", toStatus: "CONTACTED" } : {});
+    }
+    realtime.conversationEvent("message:new", { id: conv.id, assignedToId: conv.assignedToId ?? req.user!.id, leadOwnerId: conv.lead?.ownerId }, { messageId: message.id });
+    created(res, message);
+  } catch (e) {
+    // Never leave orphaned uploads on disk when the request fails.
+    for (const f of files) {
+      const kept = await prisma.patientDocument.findUnique({ where: { storageKey: f.filename } });
+      if (!kept) removeFile(f.filename);
+    }
+    throw e;
+  }
+}
+
+export async function retryMessage(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const msg = await prisma.message.findFirst({ where: { id: req.params.messageId as string, conversationId: conv.id, status: "FAILED", direction: "OUTBOUND" } });
+  if (!msg) throw ApiError.notFound("Failed message");
+  await prisma.message.delete({ where: { id: msg.id } });
+  created(res, await sendViaChannel(req.user!, conv.id, msg.body));
+}
+
+export async function setStatus(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const updated = await prisma.conversation.update({ where: { id: conv.id }, data: { status: res.locals.body.status }, include: convInclude });
+  realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { status: updated.status });
+  ok(res, updated);
+}
+
+export async function assign(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const { assignedToId } = res.locals.body;
+  if (assignedToId && !(await prisma.user.findFirst({ where: { id: assignedToId, isActive: true } }))) throw ApiError.badRequest("Selected employee does not exist");
+  const updated = await prisma.conversation.update({ where: { id: conv.id }, data: { assignedToId }, include: convInclude });
+  await prisma.message.create({ data: { conversationId: conv.id, direction: "OUTBOUND", kind: "SYSTEM", status: "LOGGED", body: `${req.user!.name} assigned this conversation to ${updated.assignedTo?.name ?? "nobody"}`, senderUserId: req.user!.id } });
+  realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: assignedToId ?? null, leadOwnerId: conv.lead?.ownerId }, { assignedToId });
+  if (assignedToId && assignedToId !== req.user!.id) await notify(assignedToId, { type: "conversation.assigned", title: "Conversation assigned to you", body: `${conv.contactName} (${conv.channel.toLowerCase()})`, link: `/inbox?c=${conv.id}` });
+  await audit(req, "conversation.assign", "Conversation", conv.id, { assignedToId });
+  ok(res, updated);
+}
+
+export async function linkLead(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const lead = await getLeadForUser(req.user!, res.locals.body.leadId);
+  const updated = await prisma.conversation.update({ where: { id: conv.id }, data: { leadId: lead.id, patientId: lead.patientId }, include: convInclude });
+  ok(res, updated);
+}
+
+/** Opens (or reuses) a conversation with a lead's patient on WhatsApp, Gmail or Phone. */
+export async function start(req: Request, res: Response) {
+  const { leadId, channel } = res.locals.body;
+  const lead = await getLeadForUser(req.user!, leadId);
+  const p = lead.patient;
+  const handle = channel === "GMAIL" ? p.email : p.whatsappNumber ?? p.phone;
+  if (!handle) throw ApiError.badRequest(channel === "GMAIL" ? "This patient has no email address" : "This patient has no phone number");
+  const threadId = channel === "WHATSAPP" ? handle.replace(/^\+/, "") : channel === "GMAIL" ? `new:${handle}` : handle;
+  const existing = await prisma.conversation.findFirst({ where: { channel, OR: [{ externalThreadId: threadId }, { leadId: lead.id }] } });
+  const conv = existing ?? (await prisma.conversation.create({
+    data: { channel, externalThreadId: threadId, patientId: p.id, leadId: lead.id, contactName: p.fullName, contactHandle: handle, assignedToId: lead.ownerId ?? req.user!.id, subject: channel === "GMAIL" ? `Your enquiry with LWE (${lead.code})` : null },
+  }));
+  ok(res, conv, undefined, existing ? 200 : 201);
+}

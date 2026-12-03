@@ -1,0 +1,22 @@
+# Netlify: builds the frontend from the frontend/ folder.
+# Set VITE_API_URL in Netlify › Site settings › Environment variables
+# (e.g. https://api.your-domain.com/api). Netlify does not host the backend.
+[build]
+  base = "frontend"
+  command = "npm ci && npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"

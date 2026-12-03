@@ -1,0 +1,206 @@
+import type { Request, Response } from "express";
+import type { Channel } from "@prisma/client";
+import { z } from "zod";
+import { prisma } from "../config/prisma.js";
+import { can } from "../middleware/auth.js";
+import { audit } from "../services/audit.service.js";
+import { hashPassword } from "../services/auth.service.js";
+import * as integrations from "../services/integration.service.js";
+import { INTEGRATED_CHANNELS } from "../integrations/registry.js";
+import { ApiError } from "../utils/errors.js";
+import { skipTake } from "../utils/pagination.js";
+import { created, ok, paginationMeta } from "../utils/response.js";
+import { passwordRule } from "../validators/auth.validators.js";
+import { channelEnum, nullableString, optionalString } from "../validators/common.js";
+import { leadScope } from "../services/lead.service.js";
+import { patientScope } from "./patient.controller.js";
+import { conversationScope } from "./conversation.controller.js";
+
+// ───────────────────────────── Users ─────────────────────────────
+export const createUserSchema = z.object({
+  name: z.string().trim().min(2), email: z.string().trim().toLowerCase().email(), phone: nullableString,
+  roleKey: z.string().min(1), password: passwordRule, isActive: z.boolean().default(true),
+});
+export const updateUserSchema = z.object({
+  name: z.string().trim().min(2).optional(), phone: nullableString, roleKey: z.string().optional(),
+  isActive: z.boolean().optional(), password: passwordRule.optional(),
+});
+
+const userSelect = { id: true, name: true, email: true, phone: true, isActive: true, lastLoginAt: true, createdAt: true, role: { select: { key: true, name: true } } };
+
+export async function listUsers(req: Request, res: Response) {
+  const full = can(req.user, "users.manage");
+  const users = await prisma.user.findMany({
+    where: full && req.query.all === "1" ? {} : { isActive: true },
+    orderBy: { name: "asc" },
+    select: full ? userSelect : { id: true, name: true, role: { select: { key: true, name: true } } },
+  });
+  ok(res, users);
+}
+
+async function assertRoleAssignable(req: Request, roleKey: string) {
+  const role = await prisma.role.findUnique({ where: { key: roleKey } });
+  if (!role) throw ApiError.badRequest("Unknown role");
+  const mine = await prisma.role.findUniqueOrThrow({ where: { key: req.user!.roleKey } });
+  if (role.level > mine.level) throw ApiError.forbidden("You cannot assign a role more senior than your own");
+  return role;
+}
+
+export async function createUser(req: Request, res: Response) {
+  const b = res.locals.body;
+  const role = await assertRoleAssignable(req, b.roleKey);
+  const user = await prisma.user.create({ data: { name: b.name, email: b.email, phone: b.phone, roleId: role.id, isActive: b.isActive, passwordHash: await hashPassword(b.password) }, select: userSelect });
+  await audit(req, "user.create", "User", user.id, { email: b.email, role: b.roleKey });
+  created(res, user);
+}
+
+export async function updateUser(req: Request, res: Response) {
+  const b = res.locals.body;
+  const target = await prisma.user.findUnique({ where: { id: req.params.id as string }, include: { role: true } });
+  if (!target) throw ApiError.notFound("User");
+  const mine = await prisma.role.findUniqueOrThrow({ where: { key: req.user!.roleKey } });
+  if (target.role.level > mine.level) throw ApiError.forbidden("You cannot edit a more senior user");
+  if (target.id === req.user!.id && b.isActive === false) throw ApiError.badRequest("You cannot deactivate your own account");
+  const role = b.roleKey ? await assertRoleAssignable(req, b.roleKey) : null;
+  const user = await prisma.user.update({
+    where: { id: target.id },
+    data: { name: b.name, phone: b.phone, isActive: b.isActive, ...(role ? { roleId: role.id } : {}), ...(b.password ? { passwordHash: await hashPassword(b.password) } : {}) },
+    select: userSelect,
+  });
+  if (b.isActive === false || b.password) await prisma.refreshToken.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+  await audit(req, "user.update", "User", user.id, { ...b, password: b.password ? "[changed]" : undefined });
+  ok(res, user);
+}
+
+export async function listRoles(_req: Request, res: Response) {
+  ok(res, await prisma.role.findMany({ orderBy: { level: "desc" }, include: { permissions: { include: { permission: { select: { key: true, description: true } } } }, _count: { select: { users: true } } } }));
+}
+
+// ─────────────── Catalogues (sources, treatments, campaigns) ───────────────
+export const sourceSchema = z.object({ name: z.string().trim().min(2), channel: channelEnum, isActive: z.boolean().default(true) });
+export const treatmentSchema = z.object({
+  name: z.string().trim().min(2), category: z.string().trim().min(2), description: nullableString,
+  avgCostInr: z.preprocess((v) => (v === "" ? null : v), z.coerce.number().min(0).nullable().optional()), isActive: z.boolean().default(true),
+});
+export const campaignSchema = z.object({
+  name: z.string().trim().min(2), channel: channelEnum, status: z.enum(["DRAFT", "ACTIVE", "PAUSED", "COMPLETED"]).default("ACTIVE"),
+  budgetInr: z.preprocess((v) => (v === "" ? null : v), z.coerce.number().min(0).nullable().optional()),
+  startDate: z.preprocess((v) => (v === "" ? null : v), z.coerce.date().nullable().optional()),
+  endDate: z.preprocess((v) => (v === "" ? null : v), z.coerce.date().nullable().optional()),
+  externalId: nullableString,
+});
+
+export const catalog = {
+  sources: async (_req: Request, res: Response) => ok(res, await prisma.leadSource.findMany({ orderBy: [{ isActive: "desc" }, { name: "asc" }], include: { _count: { select: { leads: true } } } })),
+  createSource: async (req: Request, res: Response) => { const r = await prisma.leadSource.create({ data: res.locals.body }); await audit(req, "source.create", "LeadSource", r.id); created(res, r); },
+  updateSource: async (req: Request, res: Response) => ok(res, await prisma.leadSource.update({ where: { id: req.params.id as string }, data: res.locals.body })),
+  treatments: async (_req: Request, res: Response) => ok(res, await prisma.treatment.findMany({ orderBy: [{ category: "asc" }, { name: "asc" }] })),
+  createTreatment: async (req: Request, res: Response) => { const r = await prisma.treatment.create({ data: res.locals.body }); await audit(req, "treatment.create", "Treatment", r.id); created(res, r); },
+  updateTreatment: async (req: Request, res: Response) => ok(res, await prisma.treatment.update({ where: { id: req.params.id as string }, data: res.locals.body })),
+  campaigns: async (_req: Request, res: Response) => ok(res, await prisma.campaign.findMany({ orderBy: [{ status: "asc" }, { name: "asc" }], include: { _count: { select: { leads: true } } } })),
+  createCampaign: async (req: Request, res: Response) => { const r = await prisma.campaign.create({ data: res.locals.body }); await audit(req, "campaign.create", "Campaign", r.id); created(res, r); },
+  updateCampaign: async (req: Request, res: Response) => ok(res, await prisma.campaign.update({ where: { id: req.params.id as string }, data: res.locals.body })),
+  countries: async (req: Request, res: Response) => {
+    const rows = await prisma.patient.findMany({ where: { country: { not: null }, ...patientScope(req.user!) }, distinct: ["country"], select: { country: true }, orderBy: { country: "asc" } });
+    ok(res, rows.map((r) => r.country));
+  },
+};
+
+// ───────────────────────────── Channels ─────────────────────────────
+const channelParam = (req: Request) => {
+  const c = String(req.params.channel).toUpperCase() as Channel;
+  if (!INTEGRATED_CHANNELS.includes(c)) throw ApiError.notFound("Channel");
+  return c;
+};
+
+/** Connection status is visible to everyone (sidebar indicators); credentials metadata only to channel admins. */
+export async function listChannels(req: Request, res: Response) {
+  const rows = await integrations.listConnections();
+  if (can(req.user, "channels.manage")) return ok(res, rows);
+  ok(res, rows.map(({ channel, label, status, displayName, lastSyncAt }) => ({ channel, label, status, displayName, lastSyncAt })));
+}
+export async function saveChannel(req: Request, res: Response) {
+  const channel = channelParam(req);
+  const values = z.record(z.string()).parse(req.body?.credentials ?? {});
+  const result = await integrations.saveCredentials(channel, values);
+  await audit(req, "channel.credentials_update", "ChannelConnection", channel, { fields: Object.keys(values), verified: result.ok });
+  ok(res, { result, connection: (await integrations.listConnections()).find((c) => c.channel === channel) });
+}
+export async function verifyChannel(req: Request, res: Response) {
+  const channel = channelParam(req);
+  const result = await integrations.verifyConnection(channel);
+  await audit(req, "channel.verify", "ChannelConnection", channel, { ok: result.ok });
+  ok(res, { result, connection: (await integrations.listConnections()).find((c) => c.channel === channel) });
+}
+export async function disconnectChannel(req: Request, res: Response) {
+  const channel = channelParam(req);
+  await integrations.disconnect(channel);
+  await audit(req, "channel.disconnect", "ChannelConnection", channel);
+  ok(res, { disconnected: true });
+}
+export async function integrationLogs(req: Request, res: Response) {
+  const q = z.object({ page: z.coerce.number().default(1), pageSize: z.coerce.number().max(100).default(25), channel: channelEnum.optional(), status: optionalString }).parse(req.query);
+  const where = { ...(q.channel ? { channel: q.channel } : {}), ...(q.status ? { status: q.status as never } : {}) };
+  const [total, rows] = await Promise.all([
+    prisma.integrationLog.count({ where }),
+    prisma.integrationLog.findMany({ where, orderBy: { createdAt: "desc" }, ...skipTake(q.page, q.pageSize), select: { id: true, channel: true, direction: true, eventType: true, externalEventId: true, status: true, attempts: true, error: true, createdAt: true, processedAt: true } }),
+  ]);
+  ok(res, rows, paginationMeta(q.page, q.pageSize, total));
+}
+
+// ─────────────────── Notifications, saved filters, audit, search ───────────────────
+export async function notifications(req: Request, res: Response) {
+  const [rows, unread] = await Promise.all([
+    prisma.notification.findMany({ where: { userId: req.user!.id }, orderBy: { createdAt: "desc" }, take: 30 }),
+    prisma.notification.count({ where: { userId: req.user!.id, readAt: null } }),
+  ]);
+  ok(res, rows, { unread });
+}
+export async function markNotificationsRead(req: Request, res: Response) {
+  const ids = z.object({ ids: z.array(z.string()).optional() }).parse(req.body ?? {}).ids;
+  await prisma.notification.updateMany({ where: { userId: req.user!.id, readAt: null, ...(ids ? { id: { in: ids } } : {}) }, data: { readAt: new Date() } });
+  ok(res, { read: true });
+}
+
+export const savedFilterSchema = z.object({ module: z.string().min(1).max(40), name: z.string().trim().min(1).max(60), filters: z.record(z.unknown()) });
+export async function listSavedFilters(req: Request, res: Response) {
+  ok(res, await prisma.savedFilter.findMany({ where: { userId: req.user!.id, ...(req.query.module ? { module: String(req.query.module) } : {}) }, orderBy: { name: "asc" } }));
+}
+export async function saveFilter(req: Request, res: Response) {
+  const b = res.locals.body;
+  const row = await prisma.savedFilter.upsert({ where: { userId_module_name: { userId: req.user!.id, module: b.module, name: b.name } }, update: { filters: b.filters }, create: { ...b, userId: req.user!.id } });
+  created(res, row);
+}
+export async function deleteSavedFilter(req: Request, res: Response) {
+  await prisma.savedFilter.deleteMany({ where: { id: req.params.id as string, userId: req.user!.id } });
+  ok(res, { deleted: true });
+}
+
+export async function auditLogs(req: Request, res: Response) {
+  const q = z.object({ page: z.coerce.number().default(1), pageSize: z.coerce.number().max(100).default(50), entity: optionalString, userId: optionalString }).parse(req.query);
+  const where = { ...(q.entity ? { entity: q.entity } : {}), ...(q.userId ? { userId: q.userId } : {}) };
+  const [total, rows] = await Promise.all([prisma.auditLog.count({ where }), prisma.auditLog.findMany({ where, orderBy: { createdAt: "desc" }, ...skipTake(q.page, q.pageSize), include: { user: { select: { name: true } } } })]);
+  ok(res, rows, paginationMeta(q.page, q.pageSize, total));
+}
+
+/** Header search: leads + conversations the user may see. */
+export async function globalSearch(req: Request, res: Response) {
+  const s = String(req.query.q ?? "").trim();
+  if (s.length < 2) return ok(res, { leads: [], conversations: [] });
+  const digits = s.replace(/[^\d]/g, "");
+  const [leads, conversations] = await Promise.all([
+    can(req.user, "leads.read.all") || can(req.user, "leads.read.own")
+      ? prisma.lead.findMany({
+          where: { ...leadScope(req.user!), OR: [{ code: { contains: s, mode: "insensitive" } }, { patient: { fullName: { contains: s, mode: "insensitive" } } }, { patient: { email: { contains: s, mode: "insensitive" } } }, ...(digits.length >= 4 ? [{ patient: { phone: { contains: digits } } }] : [])] },
+          take: 6, orderBy: { lastActivityAt: "desc" }, select: { id: true, code: true, status: true, channel: true, patient: { select: { fullName: true, country: true } } },
+        })
+      : [],
+    can(req.user, "inbox.read")
+      ? prisma.conversation.findMany({
+          where: { ...conversationScope(req.user!), OR: [{ contactName: { contains: s, mode: "insensitive" } }, { contactHandle: { contains: s, mode: "insensitive" } }, { lastMessagePreview: { contains: s, mode: "insensitive" } }] },
+          take: 6, orderBy: { lastMessageAt: "desc" }, select: { id: true, channel: true, contactName: true, lastMessagePreview: true },
+        })
+      : [],
+  ]);
+  ok(res, { leads, conversations });
+}
