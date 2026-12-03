@@ -11,7 +11,19 @@ Recommended layout, one domain with a reverse proxy:
 
 ## 1. Database
 
-Create a PostgreSQL 14+ database and user, then set `DATABASE_URL`. Use managed backups. The database holds patient health information.
+The backend uses Prisma with PostgreSQL, so Supabase is the database only; it does not host this Node.js API or CRM frontend. The production project is `LWE_CRM_Prod` (`ahcbraiwhlnlsbyqhggb`) in `ap-southeast-1` (Singapore). The separate `Postgres_New` project is unchanged.
+
+In Supabase, open **Connect** and copy the PostgreSQL connection URI for this project. The direct host is `db.ahcbraiwhlnlsbyqhggb.supabase.co`; prefer the direct connection when the backend host supports it, otherwise use the session-mode pooler, not transaction mode, for Prisma migrations. Keep the password URL-encoded if it contains special characters, and require SSL. Add the URI as `DATABASE_URL` in the Hostinger backend environment settings. Do not put it in a `VITE_*` variable, frontend code, or source control. The browser talks only to the CRM API; it does not need a Supabase anon or service-role key.
+
+The existing Prisma migration creates the CRM tables, relation tables, indexes, constraints, and enums. Apply it against the Supabase project from the backend directory:
+
+```bash
+cd backend
+npx prisma migrate deploy
+npm run db:seed
+```
+
+Run migrations once per release, before the API serves traffic. `db:seed` is needed once for a new database to add roles, permissions, catalogues, and the first Super Admin; set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` privately before running it. Do not run the demo seed in production. Use managed backups; the database contains patient health information. Keep database credentials backend-only and do not expose CRM tables through Supabase's Data API to browser clients.
 
 ## 2. Backend
 
@@ -29,7 +41,7 @@ Required environment (see `backend/.env.example`):
 | Variable | Notes |
 | --- | --- |
 | `NODE_ENV=production` | enables secure cookies |
-| `DATABASE_URL` | PostgreSQL connection string |
+| `DATABASE_URL` | PostgreSQL connection string (Supabase URI when using Supabase); backend secret only |
 | `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | 32+ random chars each |
 | `CREDENTIALS_ENCRYPTION_KEY` | 64 hex chars; **keep it stable**, because rotating it makes stored channel credentials unreadable |
 | `CORS_ORIGINS` | e.g. `https://your-domain.com` |
@@ -43,17 +55,19 @@ Never run `npm run db:seed:demo` in production. It refuses to run with `NODE_ENV
 
 Run the API under a process manager (systemd, PM2, Docker, Render, Railway…). Keep a **single instance**, or add a Socket.IO Redis adapter before scaling horizontally, because the reminder scheduler runs in-process.
 
-### Hostinger Node.js Web App
+### Hostinger Node.js Web App (frontend and API)
 
 Configure the app in hPanel with:
 
-- Root directory: repository root (`.`)
+- Root directory: repository root (`.`), not `backend/`
 - Node.js version: `22.x`
 - Package manager: `npm`
 - Build command: `none` (`npm install` runs the root postinstall script to build both apps)
-- Entry file: `backend/dist/server.js`
+- Entry file: `backend/dist/server.js` (if the application root is `backend/`, Hostinger will show `dist/server.js`; that skips the root install script that builds both frontend and backend)
 
-The frontend is built into `backend/public/`; Express serves it at `/` and keeps the API at `/api`. Build output is generated during installation and is intentionally not committed. Add production environment variables in hPanel rather than uploading a `.env` file. Before the first start, run `npx prisma migrate deploy` from the backend directory and run `npm run db:seed` once for a new database.
+The frontend is built into `backend/public/`; Express serves it at `/` and keeps the API at `/api`. Build output is generated during installation and is intentionally not committed. Add production environment variables in hPanel rather than uploading a `.env` file. Required at runtime: `DATABASE_URL` (Supabase), `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, and `CREDENTIALS_ENCRYPTION_KEY`; also set `NODE_ENV=production`, `CORS_ORIGINS` to the Hostinger site origin, and `PUBLIC_API_URL` to the site URL. Before the first start, run `npx prisma migrate deploy` from the backend directory and run `npm run db:seed` once for a new database.
+
+If Hostinger shows **503 Service Unavailable** for both `/` and `/api/health`, the Node process is not serving requests. Check the hPanel application/startup logs first; verify the app root, Node 22, entry file, and required environment variables above. A local `backend/.env` does not set Hostinger's runtime variables. After changing environment values or deploying a build, restart/redeploy the Node app and confirm `/api/health` returns `{"status":"ok","db":"ok"}`. If it still fails, use the first startup error in hPanel logs to identify the missing setting or database connection failure.
 
 ## 3. Frontend
 
@@ -63,7 +77,7 @@ npm ci
 VITE_API_URL=/api npm run build    # same domain; or https://api.your-domain.com/api
 ```
 
-For a separate frontend deployment, `npm run build` writes `frontend/dist/`. On Netlify, `netlify.toml` (base directory `frontend`) and `frontend/public/_redirects` already do this. For the combined Hostinger app, the root install script builds the frontend into `backend/public/` instead.
+For the Hostinger deployment described above, the built frontend and API are served on the same origin. The frontend defaults to `/api`; no Supabase browser key is needed.
 
 ## 4. nginx example (single domain)
 
@@ -95,7 +109,6 @@ After saving credentials in **Settings › Channels**, use **Save & verify**. A 
 
 | File | Purpose |
 | --- | --- |
-| `netlify.toml` | Frontend on Netlify (base directory `frontend/`: build, SPA fallback, security headers). Set `VITE_API_URL` in Netlify env vars. |
 | `backend/Dockerfile` | API image; runs `prisma migrate deploy` then starts; health check on `/api/health`; documents on `/data/uploads` |
 | `frontend/Dockerfile` + `frontend/nginx.conf` | Static frontend served by nginx, proxying `/api` and `/socket.io` to the API |
 | `docker-compose.yml` + `.env.docker.example` | Whole stack (PostgreSQL + API + frontend) on one server |

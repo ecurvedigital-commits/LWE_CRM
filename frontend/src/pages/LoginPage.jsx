@@ -59,8 +59,8 @@ export default function LoginPage() {
           <h2 className="text-2xl font-extrabold tracking-tight text-slate-900">Sign in to your workspace</h2>
           <p className="mt-1 text-sm text-slate-500">Use the account your administrator created for you.</p>
           <form onSubmit={submit} className="mt-8 space-y-4" noValidate>
-            <Field label="Work email">
-              <Input icon={Mail} type="email" autoComplete="email" placeholder="name@company.com" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
+            <Field label="Work email or username">
+              <Input icon={Mail} type="text" autoComplete="username" placeholder="admin or name@company.com" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
             </Field>
             <Field label="Password">
               <div className="relative">

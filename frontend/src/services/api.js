@@ -1,3 +1,5 @@
+import { isPreviewMode, mockApiRequest } from "./previewMock";
+
 /**
  * Central API client.
  * - Base URL from VITE_API_URL
@@ -50,6 +52,9 @@ function buildUrl(path, params) {
 }
 
 async function request(method, path, { body, params, raw = false, retry = true, signal } = {}) {
+  if (isPreviewMode() && !path.startsWith("/auth/login") && !path.startsWith("/auth/refresh")) {
+    return mockApiRequest(method, path, { body, params });
+  }
   const headers = {};
   const isForm = typeof FormData !== "undefined" && body instanceof FormData;
   if (body !== undefined && !isForm) headers["Content-Type"] = "application/json";
