@@ -3,6 +3,9 @@ import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import cookieParser from "cookie-parser";
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { pinoHttp } from "pino-http";
 import swaggerUi from "swagger-ui-express";
 import { env } from "./config/env.js";
@@ -30,6 +33,25 @@ export function createApp() {
   app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openApiSpec, { customSiteTitle: "LWE CRM API" }));
   app.get("/api/openapi.json", (_req, res) => res.json(openApiSpec));
   app.use("/api", apiLimiter, apiRouter);
+
+  const frontendDir = resolve(dirname(fileURLToPath(import.meta.url)), "../public");
+  const frontendIndex = resolve(frontendDir, "index.html");
+  if (existsSync(frontendIndex)) {
+    app.use(express.static(frontendDir));
+    app.get("/{*path}", (req, res, next) => {
+      if (
+        req.path === "/api" ||
+        req.path.startsWith("/api/") ||
+        req.path === "/socket.io" ||
+        req.path.startsWith("/socket.io/")
+      ) {
+        return next();
+      }
+      res.sendFile(frontendIndex, (err) => {
+        if (err) next(err);
+      });
+    });
+  }
 
   app.use(notFoundHandler);
   app.use(errorHandler);

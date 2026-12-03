@@ -45,15 +45,15 @@ Run the API under a process manager (systemd, PM2, Docker, Render, Railway…). 
 
 ### Hostinger Node.js Web App
 
-Configure the backend app in hPanel with:
+Configure the app in hPanel with:
 
-- Root directory: `backend`
+- Root directory: repository root (`.`)
 - Node.js version: `22.x`
 - Package manager: `npm`
-- Build command: Hostinger may leave this as `none`; `npm install` runs the backend postinstall hook to generate `dist/`
-- Entry file: `dist/server.js`
+- Build command: `none` (`npm install` runs the root postinstall script to build both apps)
+- Entry file: `backend/dist/server.js`
 
-`dist/` is generated during installation and is intentionally not committed. Add production environment variables in hPanel rather than uploading a `.env` file. Before the first start, run `npx prisma migrate deploy` from the backend directory and run `npm run db:seed` once for a new database.
+The frontend is built into `backend/public/`; Express serves it at `/` and keeps the API at `/api`. Build output is generated during installation and is intentionally not committed. Add production environment variables in hPanel rather than uploading a `.env` file. Before the first start, run `npx prisma migrate deploy` from the backend directory and run `npm run db:seed` once for a new database.
 
 ## 3. Frontend
 
@@ -63,7 +63,7 @@ npm ci
 VITE_API_URL=/api npm run build    # same domain; or https://api.your-domain.com/api
 ```
 
-Serve `frontend/dist/` with SPA fallback to `index.html`. On Netlify, `netlify.toml` (base directory `frontend`) and `frontend/public/_redirects` already do this. If the API is on a different origin, set `VITE_API_URL` to that origin, add the frontend origin to `CORS_ORIGINS`, and set `COOKIE_SAMESITE=none`.
+For a separate frontend deployment, `npm run build` writes `frontend/dist/`. On Netlify, `netlify.toml` (base directory `frontend`) and `frontend/public/_redirects` already do this. For the combined Hostinger app, the root install script builds the frontend into `backend/public/` instead.
 
 ## 4. nginx example (single domain)
 

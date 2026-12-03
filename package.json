@@ -1,0 +1,14 @@
+{
+  "name": "lwe-crm-hostinger",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "backend/dist/server.js",
+  "scripts": {
+    "postinstall": "node scripts/build-hostinger.js",
+    "start": "node backend/dist/server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

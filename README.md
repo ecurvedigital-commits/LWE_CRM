@@ -7,10 +7,12 @@ LWE CRM captures patient enquiries from **WhatsApp, Instagram, Meta Ads / Facebo
 | Frontend | React 19, Vite 8, Tailwind CSS 4, React Router 7, Recharts, Lucide, Socket.IO client | `frontend/` |
 | Backend | Node.js 22+, Express 5, TypeScript, PostgreSQL, Prisma 6, Zod, JWT, Socket.IO, Swagger | `backend/` |
 
-The React app lives in `frontend/` and the API in `backend/`. Each folder has its own `package.json` and is installed, run and deployed on its own.
+The React app lives in `frontend/` and the API in `backend/`, each with its own package. For a combined Hostinger deployment, the repository-root package builds both and serves the React app and API from one Node.js app.
 
 ```
 LWE_CRM/
+├── package.json              # combined Hostinger Node app entry/build
+├── scripts/build-hostinger.js
 ├── frontend/                # React app (Vite)
 │   ├── src/
 │   │   ├── components/          # UI kit (ui/index.jsx), ChannelIcon, StatusBadge, Brand
