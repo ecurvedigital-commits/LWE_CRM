@@ -43,6 +43,18 @@ Never run `npm run db:seed:demo` in production. It refuses to run with `NODE_ENV
 
 Run the API under a process manager (systemd, PM2, Docker, Render, Railway…). Keep a **single instance**, or add a Socket.IO Redis adapter before scaling horizontally, because the reminder scheduler runs in-process.
 
+### Hostinger Node.js Web App
+
+Configure the backend app in hPanel with:
+
+- Root directory: `backend`
+- Node.js version: `22.x`
+- Package manager: `npm`
+- Build command: `npm run build`
+- Entry file: `dist/server.js`
+
+The build command must run before Hostinger starts the entry file; `dist/` is generated during the build and is intentionally not committed. Add production environment variables in hPanel rather than uploading a `.env` file. Before the first start, run `npx prisma migrate deploy` from the backend directory and run `npm run db:seed` once for a new database.
+
 ## 3. Frontend
 
 ```bash

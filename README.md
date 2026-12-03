@@ -5,7 +5,7 @@ LWE CRM captures patient enquiries from **WhatsApp, Instagram, Meta Ads / Facebo
 | Part | Stack | Folder |
 | --- | --- | --- |
 | Frontend | React 19, Vite 8, Tailwind CSS 4, React Router 7, Recharts, Lucide, Socket.IO client | `frontend/` |
-| Backend | Node.js 20+, Express 5, TypeScript, PostgreSQL, Prisma 6, Zod, JWT, Socket.IO, Swagger | `backend/` |
+| Backend | Node.js 22+, Express 5, TypeScript, PostgreSQL, Prisma 6, Zod, JWT, Socket.IO, Swagger | `backend/` |
 
 The React app lives in `frontend/` and the API in `backend/`. Each folder has its own `package.json` and is installed, run and deployed on its own.
 
@@ -42,7 +42,7 @@ LWE_CRM/
 
 ## Run locally
 
-Requirements: Node 20+ and PostgreSQL 14+.
+Requirements: Node.js 22+ and PostgreSQL 14+.
 
 ```bash
 cd backend
