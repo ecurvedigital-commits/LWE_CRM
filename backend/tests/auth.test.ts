@@ -1,8 +1,23 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { app, login, makeUser, PASSWORD } from "./helpers.js";
 
 describe("authentication", () => {
+  it("returns API status information at the root when the frontend is hosted separately", async () => {
+    const res = await request(app).get("/");
+    expect(res.status).toBe(200);
+    if (existsSync(resolve(process.cwd(), "public", "index.html"))) {
+      expect(res.headers["content-type"]).toMatch(/text\/html/);
+    } else {
+      expect(res.body).toMatchObject({
+        success: true,
+        data: { service: "LWE CRM API", health: "/api/health", docs: "/api/docs" },
+      });
+    }
+  });
+
   it("logs in, returns permissions and sets an httpOnly refresh cookie", async () => {
     const u = await makeUser("SALES_MANAGER");
     const res = await request(app).post("/api/auth/login").send({ email: u.email.toUpperCase(), password: PASSWORD });

@@ -59,7 +59,7 @@ Run the API under a process manager (systemd, PM2, Docker, Render, Railway…). 
 
 ### Render API with Netlify frontend
 
-Set the Render service root directory to `backend`, use Node 22, configure the build command as `npm ci && npm run build`, and use `npm start` as the start command. The start command applies pending migrations before serving requests. Set `CORS_ORIGINS` to the exact Netlify site origin and set `COOKIE_SAMESITE=none` when the frontend and API are on different sites. Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` to the intended administrator account in Render's backend environment; to repair an existing account's password, use the one-time reset procedure above. Do not put these values in Netlify or frontend variables. The API root `/` is not a frontend page; use the Netlify site for the UI and `/api/health` to check the API.
+Set the Render service root directory to `backend`, use Node 22, configure the build command as `npm ci && npm run build`, and use `npm start` as the start command. The start command applies pending migrations before serving requests. Set `CORS_ORIGINS` to the exact Netlify site origin and set `COOKIE_SAMESITE=none` when the frontend and API are on different sites. Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` to the intended administrator account in Render's backend environment; to repair an existing account's password, use the one-time reset procedure above. Do not put these values in Netlify or frontend variables. When the frontend is hosted separately, `GET /` returns API information, `/api/health` checks the database, and the Netlify site serves the UI.
 
 ### Hostinger Node.js Web App (frontend and API)
 

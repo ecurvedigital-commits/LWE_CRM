@@ -14,6 +14,7 @@ import { openApiSpec } from "./docs/openapi.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
 import { apiLimiter } from "./middleware/rateLimit.js";
 import { apiRouter } from "./routes/index.js";
+import { ok } from "./utils/response.js";
 import "./models/types.js";
 
 export function createApp() {
@@ -51,6 +52,14 @@ export function createApp() {
         if (err) next(err);
       });
     });
+  }
+
+  if (!existsSync(frontendIndex)) {
+    app.get("/", (_req, res) => ok(res, {
+      service: "LWE CRM API",
+      health: "/api/health",
+      docs: "/api/docs",
+    }));
   }
 
   app.use(notFoundHandler);
