@@ -51,7 +51,7 @@ Required environment (see `backend/.env.example`):
 | `SEED_ADMIN_RESET_PASSWORD` | set to `true` only for a one-time intentional password reset |
 | `COOKIE_SAMESITE` | leave unset (`lax`) on one domain; set `none` if the API is on a different site |
 
-`npm start` applies pending Prisma migrations before starting the API. For a first production setup, set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` in the backend environment, then run `npm run db:release` once from the backend directory. This creates the Super Admin if it does not exist. To intentionally reset an existing admin password, temporarily set `SEED_ADMIN_RESET_PASSWORD=true`, run `npm run db:seed`, then remove that flag. Existing passwords are otherwise left unchanged.
+`npm start` applies pending Prisma migrations before starting the API. For a first production setup, set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` in the backend environment, then run `npm run db:release` once from the backend directory. This creates the Super Admin if it does not exist. To intentionally reset an existing admin password, temporarily set `SEED_ADMIN_RESET_PASSWORD=true` in the backend environment and redeploy; startup runs the seed after migrations. Once the deploy succeeds, remove the flag and redeploy again. Existing passwords are otherwise left unchanged.
 
 Never run `npm run db:seed:demo` in production. It refuses to run with `NODE_ENV=production` unless forced.
 
@@ -59,7 +59,7 @@ Run the API under a process manager (systemd, PM2, Docker, Render, Railway…). 
 
 ### Render API with Netlify frontend
 
-Set the Render service root directory to `backend`, use Node 22, configure the build command as `npm ci && npm run build`, and use `npm start` as the start command. The start command applies pending migrations before serving requests. Set `CORS_ORIGINS` to the exact Netlify site origin and set `COOKIE_SAMESITE=none` when the frontend and API are on different sites. Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` to the intended administrator account in Render's backend environment; to repair an existing account's password, use the one-time reset procedure above. Do not put these values in Netlify or frontend variables.
+Set the Render service root directory to `backend`, use Node 22, configure the build command as `npm ci && npm run build`, and use `npm start` as the start command. The start command applies pending migrations before serving requests. Set `CORS_ORIGINS` to the exact Netlify site origin and set `COOKIE_SAMESITE=none` when the frontend and API are on different sites. Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` to the intended administrator account in Render's backend environment; to repair an existing account's password, use the one-time reset procedure above. Do not put these values in Netlify or frontend variables. The API root `/` is not a frontend page; use the Netlify site for the UI and `/api/health` to check the API.
 
 ### Hostinger Node.js Web App (frontend and API)
 
