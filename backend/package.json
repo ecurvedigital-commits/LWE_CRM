@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "prisma generate && tsc -p tsconfig.build.json",
+    "prestart": "prisma migrate deploy",
     "postinstall": "node scripts/build-on-install.js",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
@@ -15,6 +16,7 @@
     "prisma:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
+    "db:release": "npm run db:deploy && npm run db:seed",
     "db:seed": "tsx prisma/seed.ts",
     "db:seed:demo": "tsx prisma/seed-demo.ts",
     "db:purge-demo": "tsx prisma/purge-demo.ts",

@@ -23,7 +23,7 @@ npx prisma migrate deploy
 npm run db:seed
 ```
 
-Run migrations once per release, before the API serves traffic. `db:seed` is needed once for a new database to add roles, permissions, catalogues, and the first Super Admin; set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` privately before running it. Do not run the demo seed in production. Use managed backups; the database contains patient health information. Keep database credentials backend-only and do not expose CRM tables through Supabase's Data API to browser clients.
+Apply migrations before the API serves traffic. `db:seed` is needed for a new database to add roles, permissions, catalogues, and the first Super Admin; set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` privately before running it. Do not run the demo seed in production. Use managed backups; the database contains patient health information. Keep database credentials backend-only and do not expose CRM tables through Supabase's Data API to browser clients.
 
 ## 2. Backend
 
@@ -31,8 +31,7 @@ Run migrations once per release, before the API serves traffic. `db:seed` is nee
 cd backend
 npm ci
 npm run build                 # prisma generate + tsc → dist/
-npx prisma migrate deploy     # apply migrations (run on every release)
-npm run db:seed               # idempotent: roles, permissions, catalogues, first Super Admin
+npm run db:release            # apply migrations, then seed roles/catalogues and create the first Super Admin
 NODE_ENV=production npm start # node dist/server.js
 ```
 
@@ -48,12 +47,19 @@ Required environment (see `backend/.env.example`):
 | `PUBLIC_API_URL` | e.g. `https://your-domain.com` (used to display webhook URLs) |
 | `TRUST_PROXY=1` | when behind nginx / a load balancer (correct client IPs for rate limits and audit) |
 | `UPLOAD_DIR` | persistent volume for patient documents (not web-served) |
-| `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | first Super Admin (remove after first seed) |
+| `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | bootstrap Super Admin; existing passwords are unchanged unless reset is explicitly enabled |
+| `SEED_ADMIN_RESET_PASSWORD` | set to `true` only for a one-time intentional password reset |
 | `COOKIE_SAMESITE` | leave unset (`lax`) on one domain; set `none` if the API is on a different site |
+
+`npm start` applies pending Prisma migrations before starting the API. For a first production setup, set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` in the backend environment, then run `npm run db:release` once from the backend directory. This creates the Super Admin if it does not exist. To intentionally reset an existing admin password, temporarily set `SEED_ADMIN_RESET_PASSWORD=true`, run `npm run db:seed`, then remove that flag. Existing passwords are otherwise left unchanged.
 
 Never run `npm run db:seed:demo` in production. It refuses to run with `NODE_ENV=production` unless forced.
 
 Run the API under a process manager (systemd, PM2, Docker, Render, Railway…). Keep a **single instance**, or add a Socket.IO Redis adapter before scaling horizontally, because the reminder scheduler runs in-process.
+
+### Render API with Netlify frontend
+
+Set the Render service root directory to `backend`, use Node 22, configure the build command as `npm ci && npm run build`, and use `npm start` as the start command. The start command applies pending migrations before serving requests. Set `CORS_ORIGINS` to the exact Netlify site origin and set `COOKIE_SAMESITE=none` when the frontend and API are on different sites. Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` to the intended administrator account in Render's backend environment; to repair an existing account's password, use the one-time reset procedure above. Do not put these values in Netlify or frontend variables.
 
 ### Hostinger Node.js Web App (frontend and API)
 

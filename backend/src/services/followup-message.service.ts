@@ -1,0 +1,133 @@
+import type { Channel } from "@prisma/client";
+import { logger } from "../config/logger.js";
+import { prisma } from "../config/prisma.js";
+import { realtime } from "../realtime/socket.js";
+import { ApiError } from "../utils/errors.js";
+import { sendViaChannel } from "./integration.service.js";
+import { logActivity, syncNextFollowUp } from "./lead.service.js";
+import { notify } from "./notification.service.js";
+
+/** Automatic sends are retried this many times (5, 10 min apart) before a person has to step in. */
+export const MAX_AUTO_SEND_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 5 * 60_000;
+
+type LeadForConversation = {
+  id: string;
+  code: string;
+  ownerId: string | null;
+  patient: { id: string; fullName: string; email: string | null; phone: string | null; whatsappNumber: string | null };
+};
+
+/**
+ * Opens (or reuses) the conversation used to message a lead's patient on a channel.
+ * WhatsApp / Gmail / Phone can start a new thread from the patient's phone or email;
+ * Instagram and Facebook can only reply to a patient who has messaged the page before.
+ */
+export async function conversationForLead(lead: LeadForConversation, channel: Channel, fallbackAssigneeId: string | null) {
+  const p = lead.patient;
+  if (channel === "INSTAGRAM" || channel === "FACEBOOK") {
+    const conv = await prisma.conversation.findFirst({ where: { channel, OR: [{ leadId: lead.id }, { patientId: p.id }] }, orderBy: { lastMessageAt: "desc" } });
+    if (!conv) throw ApiError.badRequest(`${p.fullName} has not messaged you on ${channel === "INSTAGRAM" ? "Instagram" : "Facebook"} yet, so a message cannot be started there. Use WhatsApp or Email instead.`);
+    return conv;
+  }
+  if (!["WHATSAPP", "GMAIL", "PHONE"].includes(channel)) throw ApiError.badRequest(`Messages cannot be sent through ${channel.toLowerCase()}`);
+  const handle = channel === "GMAIL" ? p.email : p.whatsappNumber ?? p.phone;
+  if (!handle) throw ApiError.badRequest(channel === "GMAIL" ? `${p.fullName} has no email address` : `${p.fullName} has no phone / WhatsApp number`);
+  const threadId = channel === "WHATSAPP" ? handle.replace(/^\+/, "") : channel === "GMAIL" ? `new:${handle}` : handle;
+  const existing = await prisma.conversation.findFirst({ where: { channel, OR: [{ externalThreadId: threadId }, { leadId: lead.id }] } });
+  if (existing) return existing;
+  return prisma.conversation.create({
+    data: {
+      channel, externalThreadId: threadId, patientId: p.id, leadId: lead.id, contactName: p.fullName, contactHandle: handle,
+      assignedToId: lead.ownerId ?? fallbackAssigneeId, subject: channel === "GMAIL" ? `Your enquiry with LWE (${lead.code})` : null,
+    },
+  });
+}
+
+/** Fills {name}, {firstName}, {leadCode} and {treatment} in a follow-up message. */
+export function renderMessage(text: string, lead: { code: string; patient: { fullName: string }; treatment?: { name: string } | null }) {
+  const name = lead.patient.fullName.trim();
+  const vars: Record<string, string> = {
+    name,
+    firstname: name.replace(/^(dr|mr|mrs|ms|miss)\.?\s+/i, "").split(/\s+/)[0] ?? name,
+    leadcode: lead.code,
+    treatment: lead.treatment?.name ?? "your treatment",
+  };
+  return text.replace(/\{\s*(\w+)\s*\}/g, (m, k: string) => vars[k.toLowerCase()] ?? m);
+}
+
+const CHANNEL_LABEL: Record<string, string> = { WHATSAPP: "WhatsApp", GMAIL: "Email", INSTAGRAM: "Instagram", FACEBOOK: "Facebook" };
+
+/**
+ * Sends a follow-up's message to the patient now. On success the follow-up is completed;
+ * on failure the error and attempt count are stored and the assignee is told after the last attempt.
+ */
+export async function sendFollowUpMessage(followUpId: string, actorUserId: string | null) {
+  const fu = await prisma.followUp.findUnique({
+    where: { id: followUpId },
+    include: { lead: { include: { patient: true, treatment: { select: { name: true } } } } },
+  });
+  if (!fu) throw ApiError.notFound("Follow-up");
+  if (fu.status !== "PENDING") throw ApiError.badRequest("This follow-up is already closed");
+  if (!fu.sendChannel || !fu.message?.trim()) throw ApiError.badRequest("This follow-up has no message or channel to send");
+  if (fu.lead.deletedAt) throw ApiError.badRequest("The lead has been deleted");
+
+  const sender = actorUserId ?? fu.createdById ?? fu.assignedToId;
+  const label = CHANNEL_LABEL[fu.sendChannel] ?? fu.sendChannel;
+  try {
+    const conv = await conversationForLead(fu.lead, fu.sendChannel, fu.assignedToId);
+    const body = renderMessage(fu.message, fu.lead);
+    const msg = await sendViaChannel(sender ? { id: sender } : null, conv.id, body);
+    await prisma.conversation.update({ where: { id: conv.id }, data: { lastMessageAt: new Date(), lastMessagePreview: msg.body.slice(0, 160), ...(conv.leadId ? {} : { leadId: fu.leadId, patientId: fu.lead.patientId }) } });
+    realtime.conversationEvent("message:new", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: fu.lead.ownerId }, { messageId: msg.id });
+    if (msg.status === "FAILED") throw new Error(msg.errorMessage ?? `${label} rejected the message`);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.followUp.update({
+        where: { id: fu.id },
+        data: { status: "COMPLETED", completedAt: new Date(), autoSentAt: new Date(), autoSendError: null, autoSendAttempts: { increment: 1 }, outcome: `${actorUserId ? "Message" : "Automatic message"} sent via ${label}` },
+      });
+      await logActivity(tx, fu.leadId, sender, "MESSAGE", `${actorUserId ? "Follow-up message" : "Automatic follow-up message"} sent via ${label}: ${body.slice(0, 120)}`, { metadata: { followUpId: fu.id, messageId: msg.id } });
+      await syncNextFollowUp(tx, fu.leadId);
+      return row;
+    });
+    realtime.leadEvent("lead:updated", { id: fu.leadId, ownerId: fu.lead.ownerId });
+    return { ok: true as const, followUp: updated };
+  } catch (e) {
+    const error = ((e as Error).message || "Sending failed").replace(", or add this as an internal note.", " to send follow-up messages.").slice(0, 500);
+    const row = await prisma.followUp.update({ where: { id: fu.id }, data: { autoSendError: error, autoSendAttempts: { increment: 1 } } });
+    const recipient = fu.assignedToId ?? fu.lead.ownerId;
+    if (!actorUserId && row.autoSendAttempts >= MAX_AUTO_SEND_ATTEMPTS && recipient) {
+      await notify(recipient, { type: "followup.autosend_failed", title: "Automatic follow-up not sent", body: `${fu.lead.patient.fullName} (${fu.lead.code}) – ${label}: ${error}`, link: "/follow-ups" });
+    }
+    logger.warn({ followUpId: fu.id, channel: fu.sendChannel, error }, "Follow-up message failed");
+    return { ok: false as const, error, followUp: row };
+  }
+}
+
+let running = false;
+
+/** Scheduler job: sends every automatic follow-up message whose time has come. */
+export async function sendDueAutoMessages() {
+  if (running) return 0;
+  running = true;
+  try {
+    const now = Date.now();
+    const due = await prisma.followUp.findMany({
+      where: { autoSend: true, status: "PENDING", autoSentAt: null, dueAt: { lte: new Date(now) }, autoSendAttempts: { lt: MAX_AUTO_SEND_ATTEMPTS }, lead: { deletedAt: null } },
+      orderBy: { dueAt: "asc" },
+      select: { id: true, autoSendAttempts: true, updatedAt: true },
+      take: 50,
+    });
+    let sent = 0;
+    for (const fu of due) {
+      // Back off between retries so a temporary provider problem can clear.
+      if (fu.autoSendAttempts > 0 && now - fu.updatedAt.getTime() < RETRY_DELAY_MS * fu.autoSendAttempts) continue;
+      const r = await sendFollowUpMessage(fu.id, null).catch((err) => ({ ok: false as const, error: (err as Error).message }));
+      if (r.ok) sent++;
+    }
+    return sent;
+  } finally {
+    running = false;
+  }
+}

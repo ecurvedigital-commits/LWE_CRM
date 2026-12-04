@@ -102,10 +102,10 @@ function TeamTab() {
             <table className="w-full min-w-[640px] text-sm">
               <thead className="text-left text-xs text-slate-500"><tr>{["Name", "Role", "Status", "Last sign-in", ""].map((h) => <th key={h} className="px-3 py-2 font-semibold">{h}</th>)}</tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {users.map((u) => (
+                {(users ?? []).map((u) => (
                   <tr key={u.id}>
                     <td className="px-3 py-2.5"><span className="flex items-center gap-2.5"><Avatar name={u.name} className="h-8 w-8" /><span><b className="block text-slate-800">{u.name}</b><span className="text-xs text-slate-400">{u.email}</span></span></span></td>
-                    <td className="px-3 py-2.5"><Badge tone="indigo">{u.role.name}</Badge></td>
+                    <td className="px-3 py-2.5"><Badge tone="indigo">{u.role?.name ?? "—"}</Badge></td>
                     <td className="px-3 py-2.5"><Badge tone={u.isActive ? "emerald" : "gray"} dot>{u.isActive ? "Active" : "Disabled"}</Badge></td>
                     <td className="px-3 py-2.5 text-xs text-slate-500">{u.lastLoginAt ? timeAgo(u.lastLoginAt) : "Never"}</td>
                     <td className="px-3 py-2.5 text-right"><Button size="sm" variant="ghost" icon={Edit3} onClick={() => setModal({ user: u })}>Edit</Button></td>
@@ -121,9 +121,9 @@ function TeamTab() {
         <div className="grid grid-cols-1 gap-3 p-5 md:grid-cols-2 xl:grid-cols-3">
           {(roles ?? []).map((r) => (
             <div key={r.id} className="rounded-xl border border-slate-200 p-4">
-              <div className="flex items-center justify-between"><p className="flex items-center gap-2 font-bold text-slate-900"><Shield className="h-4 w-4 text-indigo-500" />{r.name}</p><span className="text-xs text-slate-400">{r._count.users} users</span></div>
+              <div className="flex items-center justify-between"><p className="flex items-center gap-2 font-bold text-slate-900"><Shield className="h-4 w-4 text-indigo-500" />{r.name}</p><span className="text-xs text-slate-400">{r._count?.users ?? 0} users</span></div>
               <p className="mt-1 text-xs text-slate-500">{r.description}</p>
-              <p className="mt-2 text-xs text-slate-600">{r.permissions.length} permissions: {r.permissions.map((p) => p.permission.key).slice(0, 6).join(", ")}{r.permissions.length > 6 ? "…" : ""}</p>
+              <p className="mt-2 text-xs text-slate-600">{(r.permissions ?? []).length} permissions: {(r.permissions ?? []).map((p) => p.permission?.key).filter(Boolean).slice(0, 6).join(", ")}{(r.permissions ?? []).length > 6 ? "…" : ""}</p>
             </div>
           ))}
         </div>
@@ -133,11 +133,41 @@ function TeamTab() {
   );
 }
 
+function CredentialInput({ conn, f, value, onChange, onRemove }) {
+  const saved = f.hasValue
+    ? `Saved${f.secret && f.preview ? `: ${f.preview}` : ""}${f.source === "env" ? ` (from ${f.envVar} in .env)` : ""}${f.secret ? " – leave blank to keep it" : ""}`
+    : `${f.optional ? "Optional. " : ""}Not set – enter it here, or set ${f.envVar} on the server`;
+  return (
+    <Field label={f.label} hint={
+      <span className="flex flex-wrap items-center gap-x-2">
+        <span className={f.hasValue ? "text-emerald-700" : ""}>{saved}</span>
+        {f.hasValue && f.source === "db" && <button type="button" className="font-semibold text-rose-600 hover:underline" onClick={onRemove}>Remove</button>}
+      </span>
+    }>
+      <Input
+        type={f.secret ? "password" : "text"}
+        // Stop the browser from autofilling the CRM login email/password into provider credentials.
+        name={`${conn.channel.toLowerCase()}-${f.key}`}
+        autoComplete={f.secret ? "new-password" : "off"}
+        data-lpignore="true"
+        data-1p-ignore="true"
+        spellCheck={false}
+        placeholder={f.secret ? (f.hasValue ? "Enter a new value to replace the saved one" : "Paste the value") : ""}
+        value={value ?? (f.secret ? "" : f.value ?? "")}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </Field>
+  );
+}
+
 function ChannelCard({ conn, onChanged }) {
   const toast = useToast();
   const [values, setValues] = useState({});
   const [busy, setBusy] = useState("");
   const [confirm, setConfirm] = useState(false);
+  // Only send fields the admin actually typed in; blank means "keep the saved value".
+  const changed = Object.fromEntries(Object.entries(values).filter(([, v]) => typeof v === "string" && v.trim() !== "").map(([k, v]) => [k, v.trim()]));
+  const dirty = Object.keys(changed).length > 0;
   const run = async (kind, fn) => {
     setBusy(kind);
     try {
@@ -153,15 +183,21 @@ function ChannelCard({ conn, onChanged }) {
       <div className="space-y-3 p-5">
         {conn.displayName && <p className="text-sm text-slate-600">Account: <b>{conn.displayName}</b>{conn.lastVerifiedAt ? ` · verified ${timeAgo(conn.lastVerifiedAt)}` : ""}</p>}
         {conn.lastError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{conn.lastError}</p>}
-        {conn.warnings.map((w) => <p key={w} className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{w}</p>)}
-        {conn.fields.map((f) => (
-          <Field key={f.key} label={f.label} hint={f.hasValue ? `Saved${f.source === "env" ? ` (from ${f.envVar})` : ""}${f.secret ? " – leave blank to keep" : ""}` : `Or set ${f.envVar} on the server`}>
-            <Input type={f.secret ? "password" : "text"} autoComplete="off" placeholder={f.secret && f.hasValue ? "••••••••" : ""} value={values[f.key] ?? (f.secret ? "" : f.value ?? "")} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} />
-          </Field>
+        {(conn.warnings ?? []).map((w) => <p key={w} className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{w}</p>)}
+        {(conn.fields ?? []).filter((f) => !f.optional || f.key === "address").map((f) => (
+          <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />
         ))}
-        <div><p className="text-[11px] font-semibold uppercase text-slate-400">Webhook URL</p><p className="break-all font-mono text-xs text-slate-600">{conn.webhookUrl}</p></div>
+        {(conn.fields ?? []).some((f) => f.optional && f.key !== "address") && (
+          <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+            <p className="text-[11px] font-semibold uppercase text-slate-500">Webhook settings – needed to receive incoming messages</p>
+            {(conn.fields ?? []).filter((f) => f.optional && f.key !== "address").map((f) => (
+              <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />
+            ))}
+          </div>
+        )}
+        <div><p className="text-[11px] font-semibold uppercase text-slate-400">Webhook URL</p><p className="break-all font-mono text-xs text-slate-600">{conn.webhookUrl ?? "—"}</p></div>
         <div className="flex flex-wrap gap-2 pt-1">
-          <Button variant="solid" icon={Plug} loading={busy === "save"} onClick={() => run("save", () => api.put(`/channels/${conn.channel}`, { credentials: values }))}>Save & verify</Button>
+          <Button variant="solid" icon={Plug} loading={busy === "save"} disabled={!dirty} onClick={() => run("save", () => api.put(`/channels/${conn.channel}`, { credentials: changed }))}>Save & verify</Button>
           <Button icon={RotateCw} loading={busy === "verify"} disabled={!conn.configured} onClick={() => run("verify", () => api.post(`/channels/${conn.channel}/verify`))}>Re-verify</Button>
           {conn.configured && <Button variant="danger-ghost" icon={Trash2} onClick={() => setConfirm(true)}>Disconnect</Button>}
         </div>
@@ -179,12 +215,14 @@ function ChannelsTab() {
   const [page, setPage] = useState(1);
   const { data: conns, loading, error, reload } = useApi("/channels", { _r: refresh });
   const logs = useApi("/integration-logs", { page, _r: refresh });
+  const [clearLog, setClearLog] = useState(null);
   const changed = () => { setRefresh((r) => r + 1); reloadChannels(); };
   return (
     <div className="space-y-5">
-      {loading && !conns ? <Skeleton className="h-64" /> : error ? <ErrorState error={error} onRetry={reload} /> : <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">{conns.map((c) => <ChannelCard key={c.channel} conn={c} onChanged={changed} />)}</div>}
+      {loading && !conns ? <Skeleton className="h-64" /> : error ? <ErrorState error={error} onRetry={reload} /> : <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">{(conns ?? []).map((c) => <ChannelCard key={c.channel} conn={c} onChanged={changed} />)}</div>}
       <Card>
-        <CardHeader title="Integration log" subtitle="Webhook events and provider API calls. Duplicate deliveries are ignored automatically; failed events can be retried." />
+        <CardHeader title="Integration log" subtitle="Webhook events and provider API calls. Duplicate deliveries are ignored automatically; failed events can be retried."
+          actions={logs.data?.length ? <div className="flex gap-2"><Button size="sm" icon={Trash2} onClick={() => setClearLog("FAILED")}>Clear failed</Button><Button size="sm" variant="danger-ghost" icon={Trash2} onClick={() => setClearLog("ALL")}>Clear all</Button></div> : null} />
         <div className="overflow-x-auto p-2">
           {!logs.data?.length ? <EmptyState icon={ScrollText} title="No integration events yet" /> : (
             <table className="w-full min-w-[720px] text-sm">
@@ -199,7 +237,10 @@ function ChannelsTab() {
                     <td className="px-3 py-2"><Badge tone={{ PROCESSED: "emerald", FAILED: "rose", DUPLICATE: "gray", RECEIVED: "amber", IGNORED: "gray" }[l.status]}>{l.status.toLowerCase()}</Badge></td>
                     <td className="px-3 py-2 text-xs">{l.attempts}</td>
                     <td className="max-w-xs truncate px-3 py-2 text-xs text-rose-600" title={l.error}>{l.error}</td>
-                    <td className="px-3 py-2">{l.status === "FAILED" && l.direction === "INBOUND" && <Button size="sm" variant="ghost" icon={RotateCw} onClick={async () => { try { await api.post(`/integrations/logs/${l.id}/retry`); toast.success("Retried."); logs.reload(); } catch (e) { toast.error(e); } }}>Retry</Button>}</td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right">
+                      {l.status === "FAILED" && l.direction === "INBOUND" && <Button size="sm" variant="ghost" icon={RotateCw} onClick={async () => { try { await api.post(`/integrations/logs/${l.id}/retry`); toast.success("Retried."); logs.reload(); } catch (e) { toast.error(e); } }}>Retry</Button>}
+                      <Button size="sm" variant="danger-ghost" icon={Trash2} aria-label="Delete log entry" title="Delete" onClick={async () => { try { await api.del(`/integration-logs/${l.id}`); toast.success("Log entry deleted."); if (logs.data.length === 1 && page > 1) setPage((p) => p - 1); else logs.reload(); } catch (e) { toast.error(e); } }} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -208,6 +249,13 @@ function ChannelsTab() {
         </div>
         <Pagination meta={logs.meta} onPage={setPage} label="events" />
       </Card>
+      <ConfirmDialog open={!!clearLog} danger onClose={() => setClearLog(null)} confirmLabel={clearLog === "FAILED" ? "Clear failed" : "Clear all"}
+        title={clearLog === "FAILED" ? "Clear failed events?" : "Clear the whole integration log?"}
+        message={clearLog === "FAILED" ? "All failed events will be deleted. They can no longer be retried." : "Every webhook event and API call record will be deleted. Messages, leads and conversations are not affected."}
+        onConfirm={async () => {
+          const which = clearLog; setClearLog(null);
+          try { const r = await api.del(`/integration-logs${which === "FAILED" ? "?status=FAILED" : ""}`); toast.success(`${r?.deleted ?? 0} log entries deleted.`); setPage(1); logs.reload(); } catch (e) { toast.error(e); }
+        }} />
     </div>
   );
 }

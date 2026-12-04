@@ -261,12 +261,14 @@ export default function LeadDetailPage() {
                   <div key={f.id} className={cx("rounded-xl border p-3", overdue ? "border-rose-200 bg-rose-50/50" : "border-slate-200")}>
                     <div className="flex items-center justify-between gap-2">
                       <p className={cx("flex items-center gap-1.5 text-sm font-semibold", overdue ? "text-rose-700" : "text-slate-800")}><Clock className="h-3.5 w-3.5" />{fmtDateTime(f.dueAt)}</p>
-                      <Badge tone="sky">{FOLLOWUP_TYPES.find((t) => t.key === f.type)?.label}</Badge>
+                      <span className="flex gap-1">{f.autoSend && <Badge tone={f.autoSendError ? "rose" : "violet"}>Auto message{f.autoSendError ? " · failed" : ""}</Badge>}<Badge tone="sky">{FOLLOWUP_TYPES.find((t) => t.key === f.type)?.label}</Badge></span>
                     </div>
+                    {f.autoSend && f.message && <p className="mt-1 text-xs italic text-slate-600">“{f.message}”</p>}
+                    {f.autoSendError && <p className="mt-1 text-xs text-rose-600">Not sent: {f.autoSendError}</p>}
                     {f.notes && <p className="mt-1 text-xs text-slate-600">{f.notes}</p>}
                     <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
                       <span>{f.assignedTo?.name ?? "Unassigned"}</span>
-                      {can("followups.manage") && <span className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => setModal({ type: "reschedule", fu: f })}>Reschedule</Button><Button size="sm" variant="success" icon={CheckCircle2} onClick={() => setModal({ type: "complete", fu: { ...f, lead } })}>Done</Button></span>}
+                      {can("followups.manage") && <span className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => setModal({ type: "reschedule", fu: f })}>{f.autoSend ? "Edit" : "Reschedule"}</Button><Button size="sm" variant="success" icon={CheckCircle2} onClick={() => setModal({ type: "complete", fu: { ...f, lead } })}>Done</Button></span>}
                     </div>
                   </div>
                 );
@@ -337,6 +339,8 @@ export default function LeadDetailPage() {
                   <span className="font-semibold text-slate-800">{fmtDateTime(f.dueAt)}</span>
                   <span className="text-slate-500">{FOLLOWUP_TYPES.find((t) => t.key === f.type)?.label} · {f.assignedTo?.name ?? "Unassigned"}</span>
                   {f.rescheduleCount > 0 && <span className="text-xs text-slate-400">rescheduled {f.rescheduleCount}×</span>}
+                  {f.autoSentAt && <Badge tone="emerald">auto message sent</Badge>}
+                  {f.autoSend && !f.autoSentAt && f.status === "PENDING" && <Badge tone={f.autoSendError ? "rose" : "violet"}>auto message {f.autoSendError ? "failed" : "scheduled"}</Badge>}
                   {(f.outcome || f.notes) && <span className="w-full text-slate-600">{f.outcome ?? f.notes}</span>}
                 </li>
               ))}

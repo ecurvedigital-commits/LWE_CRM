@@ -36,12 +36,23 @@ export function isPreviewCredentials(email, password) {
 const nowIso = (minsAgo = 0) => new Date(Date.now() - minsAgo * 60000).toISOString();
 const dayIso = (daysOffset = 0) => new Date(Date.now() + daysOffset * 86400000).toISOString();
 
+const META_FIELDS = (idLabel, idEnv, tokenEnv) => [
+  { key: "accountId", label: idLabel, secret: false, hasValue: true, source: "db", envVar: idEnv, value: "preview-123456" },
+  { key: "accessToken", label: "Access token", secret: true, hasValue: true, source: "db", envVar: tokenEnv },
+];
 const CHANNELS = [
-  { channel: "WHATSAPP", status: "CONNECTED", configured: true, displayName: "WhatsApp Business", lastVerifiedAt: nowIso(12) },
-  { channel: "INSTAGRAM", status: "CONNECTED", configured: true, displayName: "Instagram DM", lastVerifiedAt: nowIso(18) },
-  { channel: "FACEBOOK", status: "CONNECTED", configured: true, displayName: "Meta Lead Ads", lastVerifiedAt: nowIso(25) },
-  { channel: "GMAIL", status: "NOT_CONFIGURED", configured: false, displayName: "Gmail Support", lastVerifiedAt: null },
-  { channel: "PHONE", status: "CONNECTED", configured: true, displayName: "Cloud Telephony", lastVerifiedAt: nowIso(40) },
+  { channel: "WHATSAPP", label: "WhatsApp Cloud API", status: "CONNECTED", configured: true, displayName: "WhatsApp Business", lastVerifiedAt: nowIso(12), lastError: null, webhookUrl: "https://preview.local/api/webhooks/whatsapp", warnings: [], fields: META_FIELDS("Phone number ID", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_ACCESS_TOKEN") },
+  { channel: "INSTAGRAM", label: "Instagram Messaging", status: "CONNECTED", configured: true, displayName: "Instagram DM", lastVerifiedAt: nowIso(18), lastError: null, webhookUrl: "https://preview.local/api/webhooks/instagram", warnings: [], fields: META_FIELDS("Business account ID", "INSTAGRAM_BUSINESS_ACCOUNT_ID", "INSTAGRAM_ACCESS_TOKEN") },
+  { channel: "FACEBOOK", label: "Facebook Messenger & Lead Ads", status: "CONNECTED", configured: true, displayName: "Meta Lead Ads", lastVerifiedAt: nowIso(25), lastError: null, webhookUrl: "https://preview.local/api/webhooks/facebook", warnings: [], fields: META_FIELDS("Page ID", "FACEBOOK_PAGE_ID", "FACEBOOK_PAGE_ACCESS_TOKEN") },
+  { channel: "GMAIL", label: "Gmail", status: "NOT_CONFIGURED", configured: false, displayName: "Gmail Support", lastVerifiedAt: null, lastError: null, webhookUrl: "https://preview.local/api/webhooks/gmail", warnings: ["Preview mode – connect the backend to configure Gmail."], fields: [
+    { key: "clientId", label: "OAuth client ID", secret: false, hasValue: false, envVar: "GMAIL_CLIENT_ID" },
+    { key: "clientSecret", label: "OAuth client secret", secret: true, hasValue: false, envVar: "GMAIL_CLIENT_SECRET" },
+    { key: "refreshToken", label: "Refresh token", secret: true, hasValue: false, envVar: "GMAIL_REFRESH_TOKEN" },
+    { key: "address", label: "Inbox address", secret: false, hasValue: false, envVar: "GMAIL_ADDRESS" },
+  ] },
+  { channel: "PHONE", label: "Phone / IVR", status: "CONNECTED", configured: true, displayName: "Cloud Telephony", lastVerifiedAt: nowIso(40), lastError: null, webhookUrl: "https://preview.local/api/webhooks/phone", warnings: [], fields: [
+    { key: "webhookSecret", label: "Webhook secret", secret: true, hasValue: true, source: "db", envVar: "PHONE_WEBHOOK_SECRET" },
+  ] },
 ];
 
 const USERS = [
@@ -52,7 +63,7 @@ const USERS = [
 ];
 
 const ROLES = [
-  { id: "r-1", key: "SUPER_ADMIN", name: "Super Admin", level: 100 },
+  { id: "r-1", key: "SUPER_ADMIN", name: "Super Admin", level: 100, description: "Full access", permissions: [], _count: { users: 1 } },
   { id: "r-2", key: "ADMIN", name: "Admin", level: 90 },
   { id: "r-3", key: "SALES_DIRECTOR", name: "Sales Director", level: 80 },
   { id: "r-4", key: "SALES_MANAGER", name: "Sales Manager", level: 60 },

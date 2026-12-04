@@ -121,7 +121,7 @@ export async function listChannels(req: Request, res: Response) {
 }
 export async function saveChannel(req: Request, res: Response) {
   const channel = channelParam(req);
-  const values = z.record(z.string()).parse(req.body?.credentials ?? {});
+  const values = z.record(z.string().max(4000).nullable()).parse(req.body?.credentials ?? {});
   const result = await integrations.saveCredentials(channel, values);
   await audit(req, "channel.credentials_update", "ChannelConnection", channel, { fields: Object.keys(values), verified: result.ok });
   ok(res, { result, connection: (await integrations.listConnections()).find((c) => c.channel === channel) });
@@ -146,6 +146,25 @@ export async function integrationLogs(req: Request, res: Response) {
     prisma.integrationLog.findMany({ where, orderBy: { createdAt: "desc" }, ...skipTake(q.page, q.pageSize), select: { id: true, channel: true, direction: true, eventType: true, externalEventId: true, status: true, attempts: true, error: true, createdAt: true, processedAt: true } }),
   ]);
   ok(res, rows, paginationMeta(q.page, q.pageSize, total));
+}
+
+const LOG_STATUSES = ["RECEIVED", "PROCESSED", "DUPLICATE", "FAILED", "IGNORED"] as const;
+
+export async function deleteIntegrationLog(req: Request, res: Response) {
+  const id = String(req.params.id);
+  const { count } = await prisma.integrationLog.deleteMany({ where: { id } });
+  if (!count) throw ApiError.notFound("Integration event");
+  await audit(req, "integration_log.delete", "IntegrationLog", id);
+  ok(res, { deleted: count });
+}
+
+/** Clears the log: everything, or only one status / channel (e.g. ?status=FAILED). */
+export async function clearIntegrationLogs(req: Request, res: Response) {
+  const q = z.object({ channel: channelEnum.optional(), status: z.enum(LOG_STATUSES).optional() }).parse(req.query);
+  const where = { ...(q.channel ? { channel: q.channel } : {}), ...(q.status ? { status: q.status } : {}) };
+  const { count } = await prisma.integrationLog.deleteMany({ where });
+  await audit(req, "integration_log.clear", "IntegrationLog", q.status ?? q.channel ?? "all", { ...q, deleted: count });
+  ok(res, { deleted: count });
 }
 
 // ─────────────────── Notifications, saved filters, audit, search ───────────────────

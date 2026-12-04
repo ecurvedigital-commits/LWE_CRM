@@ -8,6 +8,8 @@ export interface CredentialField {
   secret: boolean;
   envVar: string;
   help?: string;
+  /** Not needed to send/receive through the provider API (e.g. webhook secrets, Gmail address). */
+  optional?: boolean;
 }
 
 /** A message received from any provider, normalised for the inbox. */

@@ -229,13 +229,13 @@ model User {
   updatedAt    DateTime  @updatedAt
 
   refreshTokens         RefreshToken[]
-  ownedLeads            Lead[]               @relation("LeadOwner")
-  createdLeads          Lead[]               @relation("LeadCreator")
-  createdPatients       Patient[]            @relation("PatientCreator")
-  assignedConversations Conversation[]       @relation("ConversationAssignee")
+  ownedLeads            Lead[]                 @relation("LeadOwner")
+  createdLeads          Lead[]                 @relation("LeadCreator")
+  createdPatients       Patient[]              @relation("PatientCreator")
+  assignedConversations Conversation[]         @relation("ConversationAssignee")
   sentMessages          Message[]
-  followUps             FollowUp[]           @relation("FollowUpAssignee")
-  createdFollowUps      FollowUp[]           @relation("FollowUpCreator")
+  followUps             FollowUp[]             @relation("FollowUpAssignee")
+  createdFollowUps      FollowUp[]             @relation("FollowUpCreator")
   activities            LeadActivity[]
   notifications         Notification[]
   auditLogs             AuditLog[]
@@ -267,26 +267,26 @@ model RefreshToken {
 /// One row per real person. Phone (E.164) and email are unique so the same
 /// patient enquiring on several channels is matched instead of duplicated.
 model Patient {
-  id             String    @id @default(cuid())
-  code           String    @unique // PT-000001
-  fullName       String
-  email          String?   @unique
-  phone          String?   @unique // normalised E.164
-  whatsappNumber String?
-  instagramHandle String?
-  facebookPsid   String?
-  country        String?
-  city           String?
-  gender         Gender?
-  dateOfBirth    DateTime?
-  passportNumber String?
+  id                String    @id @default(cuid())
+  code              String    @unique // PT-000001
+  fullName          String
+  email             String?   @unique
+  phone             String?   @unique // normalised E.164
+  whatsappNumber    String?
+  instagramHandle   String?
+  facebookPsid      String?
+  country           String?
+  city              String?
+  gender            Gender?
+  dateOfBirth       DateTime?
+  passportNumber    String?
   preferredLanguage String?
-  notes          String?
-  isDemo         Boolean   @default(false)
-  createdById    String?
-  createdBy      User?     @relation("PatientCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  notes             String?
+  isDemo            Boolean   @default(false)
+  createdById       String?
+  createdBy         User?     @relation("PatientCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   leads         Lead[]
   conversations Conversation[]
@@ -312,16 +312,16 @@ model LeadSource {
 }
 
 model Treatment {
-  id          String    @id @default(cuid())
-  name        String    @unique
+  id          String     @id @default(cuid())
+  name        String     @unique
   category    String
   description String?
-  avgCostInr  Decimal?  @db.Decimal(14, 2)
-  isActive    Boolean   @default(true)
+  avgCostInr  Decimal?   @db.Decimal(14, 2)
+  isActive    Boolean    @default(true)
   leads       Lead[]
   hospitals   Hospital[]
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
 
   @@index([category])
 }
@@ -341,47 +341,47 @@ model Campaign {
 }
 
 model Hospital {
-  id            String       @id @default(cuid())
-  name          String       @unique
-  city          String
-  state         String?
-  country       String       @default("India")
-  address       String?
-  phone         String?
-  email         String?
-  website       String?
-  contactPerson String?
-  departments   String[]
+  id             String                 @id @default(cuid())
+  name           String                 @unique
+  city           String
+  state          String?
+  country        String                 @default("India")
+  address        String?
+  phone          String?
+  email          String?
+  website        String?
+  contactPerson  String?
+  departments    String[]
   accreditations String[]
-  status        RecordStatus @default(ACTIVE)
-  treatments    Treatment[]
-  doctors       Doctor[]
+  status         RecordStatus           @default(ACTIVE)
+  treatments     Treatment[]
+  doctors        Doctor[]
   treatmentPlans TreatmentPlan[]
-  visaLetters   VisaInvitationLetter[]
-  arrivals      PatientArrival[]
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  visaLetters    VisaInvitationLetter[]
+  arrivals       PatientArrival[]
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
 
   @@index([city])
   @@index([status])
 }
 
 model Doctor {
-  id              String       @id @default(cuid())
+  id              String          @id @default(cuid())
   name            String
   specialization  String
   qualifications  String?
   hospitalId      String
-  hospital        Hospital     @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  hospital        Hospital        @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
   experienceYears Int?
   imageUrl        String?
   phone           String?
   email           String?
   availability    String? // e.g. "Mon–Fri, 10:00–16:00"
-  status          RecordStatus @default(ACTIVE)
+  status          RecordStatus    @default(ACTIVE)
   treatmentPlans  TreatmentPlan[]
-  createdAt       DateTime     @default(now())
-  updatedAt       DateTime     @updatedAt
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
 
   @@unique([hospitalId, name])
   @@index([specialization])
@@ -390,39 +390,39 @@ model Doctor {
 // ───────────────────────────── Leads ─────────────────────────────
 
 model Lead {
-  id              String       @id @default(cuid())
-  code            String       @unique // LD-000001
-  patientId       String
-  patient         Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  id                String       @id @default(cuid())
+  code              String       @unique // LD-000001
+  patientId         String
+  patient           Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
   /// Denormalised from LeadSource.channel so channel analytics stay a single indexed scan.
-  channel         Channel
-  sourceId        String?
-  source          LeadSource?  @relation(fields: [sourceId], references: [id], onDelete: SetNull)
-  campaignId      String?
-  campaign        Campaign?    @relation(fields: [campaignId], references: [id], onDelete: SetNull)
-  treatmentId     String?
-  treatment       Treatment?   @relation(fields: [treatmentId], references: [id], onDelete: SetNull)
-  status          LeadStatus   @default(NEW_LEAD)
-  priority        LeadPriority @default(MEDIUM)
-  ownerId         String?
-  owner           User?        @relation("LeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
-  createdById     String?
-  createdBy       User?        @relation("LeadCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  estimatedValueInr Decimal?   @db.Decimal(14, 2)
-  enquiry         String?
-  notes           String?
-  lostReason      String?
-  isStarred       Boolean      @default(false)
-  isDemo          Boolean      @default(false)
-  externalRef     String?      @unique // e.g. Meta leadgen_id – prevents duplicate imports
-  nextFollowUpAt  DateTime?
-  lastActivityAt  DateTime     @default(now())
-  firstResponseAt DateTime?
-  statusChangedAt DateTime     @default(now())
-  convertedAt     DateTime?
-  deletedAt       DateTime?
-  createdAt       DateTime     @default(now())
-  updatedAt       DateTime     @updatedAt
+  channel           Channel
+  sourceId          String?
+  source            LeadSource?  @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  campaignId        String?
+  campaign          Campaign?    @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  treatmentId       String?
+  treatment         Treatment?   @relation(fields: [treatmentId], references: [id], onDelete: SetNull)
+  status            LeadStatus   @default(NEW_LEAD)
+  priority          LeadPriority @default(MEDIUM)
+  ownerId           String?
+  owner             User?        @relation("LeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  createdById       String?
+  createdBy         User?        @relation("LeadCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  estimatedValueInr Decimal?     @db.Decimal(14, 2)
+  enquiry           String?
+  notes             String?
+  lostReason        String?
+  isStarred         Boolean      @default(false)
+  isDemo            Boolean      @default(false)
+  externalRef       String?      @unique // e.g. Meta leadgen_id – prevents duplicate imports
+  nextFollowUpAt    DateTime?
+  lastActivityAt    DateTime     @default(now())
+  firstResponseAt   DateTime?
+  statusChangedAt   DateTime     @default(now())
+  convertedAt       DateTime?
+  deletedAt         DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
 
   activities     LeadActivity[]
   followUps      FollowUp[]
@@ -461,25 +461,33 @@ model LeadActivity {
 }
 
 model FollowUp {
-  id              String         @id @default(cuid())
-  leadId          String
-  lead            Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
-  assignedToId    String?
-  assignedTo      User?          @relation("FollowUpAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
-  createdById     String?
-  createdBy       User?          @relation("FollowUpCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  type            FollowUpType   @default(CALL)
-  dueAt           DateTime
-  notes           String?
-  status          FollowUpStatus @default(PENDING)
-  outcome         String?
-  completedAt     DateTime?
-  rescheduleCount Int            @default(0)
-  reminderSentAt  DateTime?
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  id               String         @id @default(cuid())
+  leadId           String
+  lead             Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  assignedToId     String?
+  assignedTo       User?          @relation("FollowUpAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdById      String?
+  createdBy        User?          @relation("FollowUpCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  type             FollowUpType   @default(CALL)
+  dueAt            DateTime
+  notes            String?
+  status           FollowUpStatus @default(PENDING)
+  outcome          String?
+  completedAt      DateTime?
+  rescheduleCount  Int            @default(0)
+  reminderSentAt   DateTime?
+  /// Automatic message to the patient, sent by the scheduler at dueAt through sendChannel.
+  autoSend         Boolean        @default(false)
+  sendChannel      Channel?
+  message          String?
+  autoSentAt       DateTime?
+  autoSendError    String?
+  autoSendAttempts Int            @default(0)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
 
   @@index([assignedToId, status, dueAt])
+  @@index([autoSend, status, dueAt])
   @@index([leadId])
   @@index([status, dueAt])
 }

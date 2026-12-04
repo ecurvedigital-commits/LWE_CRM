@@ -44,9 +44,24 @@ if (!parsed.success) {
 
 const blank = (v?: string) => (v && v.trim() ? v.trim() : undefined);
 
+const corsOrigins = parsed.data.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean);
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
+/**
+ * CORS origin check shared by Express and Socket.IO. Allows the configured origins;
+ * outside production also any localhost port (Vite moves to 5174, 5175… when 5173 is busy).
+ */
+const corsOrigin = (origin: string | undefined, cb: (err: Error | null, allow?: boolean) => void) => {
+  if (!origin) return cb(null, true); // same-origin, curl, server-to-server
+  if (corsOrigins.includes(origin)) return cb(null, true);
+  if (parsed.data.NODE_ENV !== "production" && LOCAL_ORIGIN.test(origin)) return cb(null, true);
+  return cb(null, false);
+};
+
 export const env = {
   ...parsed.data,
-  corsOrigins: parsed.data.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean),
+  corsOrigins,
+  corsOrigin,
   isProd: parsed.data.NODE_ENV === "production",
   isTest: parsed.data.NODE_ENV === "test",
   blank,

@@ -1,13 +1,14 @@
 import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { realtime } from "../realtime/socket.js";
+import { sendDueAutoMessages } from "./followup-message.service.js";
 import { notify } from "./notification.service.js";
 
 /** Sends one reminder per pending follow-up, 15 minutes before it is due (or immediately if overdue and never reminded). */
 export async function sendDueReminders() {
   const soon = new Date(Date.now() + 15 * 60_000);
   const due = await prisma.followUp.findMany({
-    where: { status: "PENDING", reminderSentAt: null, dueAt: { lte: soon }, assignedToId: { not: null }, lead: { deletedAt: null } },
+    where: { status: "PENDING", reminderSentAt: null, autoSend: false, dueAt: { lte: soon }, assignedToId: { not: null }, lead: { deletedAt: null } },
     include: { lead: { select: { id: true, code: true, patient: { select: { fullName: true } } } } },
     take: 200,
   });
@@ -26,7 +27,10 @@ export async function sendDueReminders() {
 }
 
 export function startReminderScheduler(intervalMs = 60_000) {
-  const tick = () => sendDueReminders().catch((err) => logger.error({ err }, "Reminder job failed"));
+  const tick = () => {
+    sendDueReminders().catch((err) => logger.error({ err }, "Reminder job failed"));
+    sendDueAutoMessages().catch((err) => logger.error({ err }, "Automatic follow-up job failed"));
+  };
   tick();
   return setInterval(tick, intervalMs);
 }

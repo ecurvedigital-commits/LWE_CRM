@@ -13,3 +13,4 @@ followUpRoutes.post("/", validate({ body: createFollowUpSchema }), c.create);
 followUpRoutes.put("/:id", validate({ params: idParam, body: updateFollowUpSchema }), c.update);
 followUpRoutes.patch("/:id/complete", validate({ params: idParam, body: completeFollowUpSchema }), c.complete);
 followUpRoutes.patch("/:id/cancel", validate({ params: idParam }), c.cancel);
+followUpRoutes.post("/:id/send-now", validate({ params: idParam }), c.sendNow);

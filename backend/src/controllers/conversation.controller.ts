@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import type { Prisma } from "@prisma/client";
+import { conversationForLead } from "../services/followup-message.service.js";
 import { prisma } from "../config/prisma.js";
 import { can } from "../middleware/auth.js";
 import { removeFile } from "../middleware/upload.js";
@@ -192,13 +193,7 @@ export async function linkLead(req: Request, res: Response) {
 export async function start(req: Request, res: Response) {
   const { leadId, channel } = res.locals.body;
   const lead = await getLeadForUser(req.user!, leadId);
-  const p = lead.patient;
-  const handle = channel === "GMAIL" ? p.email : p.whatsappNumber ?? p.phone;
-  if (!handle) throw ApiError.badRequest(channel === "GMAIL" ? "This patient has no email address" : "This patient has no phone number");
-  const threadId = channel === "WHATSAPP" ? handle.replace(/^\+/, "") : channel === "GMAIL" ? `new:${handle}` : handle;
-  const existing = await prisma.conversation.findFirst({ where: { channel, OR: [{ externalThreadId: threadId }, { leadId: lead.id }] } });
-  const conv = existing ?? (await prisma.conversation.create({
-    data: { channel, externalThreadId: threadId, patientId: p.id, leadId: lead.id, contactName: p.fullName, contactHandle: handle, assignedToId: lead.ownerId ?? req.user!.id, subject: channel === "GMAIL" ? `Your enquiry with LWE (${lead.code})` : null },
-  }));
-  ok(res, conv, undefined, existing ? 200 : 201);
+  const before = await prisma.conversation.count({ where: { channel, leadId: lead.id } });
+  const conv = await conversationForLead(lead, channel, req.user!.id);
+  ok(res, conv, undefined, before ? 200 : 201);
 }

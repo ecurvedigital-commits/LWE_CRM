@@ -27,6 +27,8 @@ adminRoutes.put("/channels/:channel", requirePermission("channels.manage"), c.sa
 adminRoutes.post("/channels/:channel/verify", requirePermission("channels.manage"), c.verifyChannel);
 adminRoutes.delete("/channels/:channel", requirePermission("channels.manage"), c.disconnectChannel);
 adminRoutes.get("/integration-logs", requirePermission("channels.manage"), c.integrationLogs);
+adminRoutes.delete("/integration-logs", requirePermission("channels.manage"), c.clearIntegrationLogs);
+adminRoutes.delete("/integration-logs/:id", requirePermission("channels.manage"), c.deleteIntegrationLog);
 // Personal
 adminRoutes.get("/notifications", c.notifications);
 adminRoutes.post("/notifications/read", c.markNotificationsRead);

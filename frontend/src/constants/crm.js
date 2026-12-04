@@ -50,6 +50,13 @@ export const FOLLOWUP_TYPES = [
   { key: "CALL", label: "Call" }, { key: "WHATSAPP", label: "WhatsApp" }, { key: "EMAIL", label: "Email" },
   { key: "MEETING", label: "Meeting" }, { key: "VIDEO_CALL", label: "Video call" }, { key: "OTHER", label: "Other" },
 ];
+/** Channels a follow-up message can be sent through automatically (matches the API). */
+export const AUTO_SEND_CHANNELS = [
+  { key: "WHATSAPP", label: "WhatsApp" },
+  { key: "GMAIL", label: "Email (Gmail)" },
+  { key: "INSTAGRAM", label: "Instagram (patient must have messaged you)" },
+  { key: "FACEBOOK", label: "Facebook Messenger (patient must have messaged you)" },
+];
 export const PRIORITIES = [
   { key: "LOW", label: "Low", tone: "slate" }, { key: "MEDIUM", label: "Medium", tone: "sky" },
   { key: "HIGH", label: "High", tone: "orange" }, { key: "URGENT", label: "Urgent", tone: "rose" },

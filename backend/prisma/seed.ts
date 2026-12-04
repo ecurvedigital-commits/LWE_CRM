@@ -64,14 +64,17 @@ async function main() {
   if (email && password) {
     if (password.length < 6) throw new Error("SEED_ADMIN_PASSWORD must be at least 6 characters");
     const role = await prisma.role.findUniqueOrThrow({ where: { key: "SUPER_ADMIN" } });
-    const passwordHash = await bcrypt.hash(password, 12);
     const existing = await prisma.user.findUnique({ where: { email } });
     if (!existing) {
+      const passwordHash = await bcrypt.hash(password, 12);
       await prisma.user.create({ data: { email, name: process.env.SEED_ADMIN_NAME ?? "Admin User", roleId: role.id, passwordHash } });
       console.log(`✔ Super Admin created: ${email}`);
-    } else {
+    } else if (process.env.SEED_ADMIN_RESET_PASSWORD === "true") {
+      const passwordHash = await bcrypt.hash(password, 12);
       await prisma.user.update({ where: { email }, data: { passwordHash } });
-      console.log(`✔ Super Admin password updated: ${email}`);
+      console.log(`✔ Super Admin password reset: ${email}`);
+    } else {
+      console.log(`• Super Admin already exists: ${email} (password unchanged; set SEED_ADMIN_RESET_PASSWORD=true to reset)`);
     }
   } else {
     console.log("• SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD not set – no admin user created");

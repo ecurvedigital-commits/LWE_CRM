@@ -1,8 +1,7 @@
 import type { Request, Response } from "express";
 import type { Channel } from "@prisma/client";
-import { env } from "../config/env.js";
 import { prisma } from "../config/prisma.js";
-import { getCredentials, handleGmailPush, handleLeadgen, applyStatusUpdates, processInboundMessage, recordInbound, runLogged } from "../services/integration.service.js";
+import { getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, applyStatusUpdates, processInboundMessage, recordInbound, runLogged } from "../services/integration.service.js";
 import { parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../integrations/meta.js";
 import { parsePhoneEvent, verifyPhoneSignature } from "../integrations/phone.js";
 import type { InboundMessage } from "../integrations/types.js";
@@ -10,18 +9,24 @@ import { safeEqual } from "../utils/crypto.js";
 import { ApiError } from "../utils/errors.js";
 import { ok } from "../utils/response.js";
 
-/** GET handshake used by Meta when the webhook URL is registered. */
-export function metaVerify(req: Request, res: Response) {
-  const token = env.blank(env.META_WEBHOOK_VERIFY_TOKEN);
+type MetaChannel = "WHATSAPP" | "INSTAGRAM" | "FACEBOOK";
+const META_CHANNELS: MetaChannel[] = ["WHATSAPP", "INSTAGRAM", "FACEBOOK"];
+const META_PATH: Record<string, MetaChannel> = { "/whatsapp": "WHATSAPP", "/instagram": "INSTAGRAM", "/facebook": "FACEBOOK" };
+
+/** GET handshake used by Meta when the webhook URL is registered. /meta accepts the token of any Meta channel. */
+export async function metaVerify(req: Request, res: Response) {
+  const channel = META_PATH[req.path];
+  const tokens = (await Promise.all((channel ? [channel] : META_CHANNELS).map(async (c) => (await getWebhookSecrets(c)).verifyToken))).filter((t): t is string => !!t);
   const mode = req.query["hub.mode"];
   const given = String(req.query["hub.verify_token"] ?? "");
-  if (mode === "subscribe" && token && safeEqual(given, token)) return res.status(200).type("text/plain").send(String(req.query["hub.challenge"] ?? ""));
+  if (mode === "subscribe" && tokens.some((t) => safeEqual(given, t))) return res.status(200).type("text/plain").send(String(req.query["hub.challenge"] ?? ""));
   res.sendStatus(403);
 }
 
-function requireMetaSignature(req: Request) {
-  if (!env.blank(env.META_APP_SECRET)) throw new ApiError(503, "Webhook not configured: META_APP_SECRET missing", "NOT_CONFIGURED");
-  if (!verifyMetaSignature(req.rawBody, req.get("x-hub-signature-256"), env.META_APP_SECRET)) throw new ApiError(401, "Invalid webhook signature", "BAD_SIGNATURE");
+async function requireMetaSignature(req: Request, channel: MetaChannel) {
+  const { appSecret } = await getWebhookSecrets(channel);
+  if (!appSecret) throw new ApiError(503, "Webhook not configured: Meta App Secret missing (Settings › Channels or META_APP_SECRET)", "NOT_CONFIGURED");
+  if (!verifyMetaSignature(req.rawBody, req.get("x-hub-signature-256"), appSecret)) throw new ApiError(401, "Invalid webhook signature", "BAD_SIGNATURE");
 }
 
 async function ingestMessages(messages: InboundMessage[]) {
@@ -36,7 +41,7 @@ async function ingestMessages(messages: InboundMessage[]) {
 }
 
 export async function whatsapp(req: Request, res: Response) {
-  requireMetaSignature(req);
+  await requireMetaSignature(req, "WHATSAPP");
   const { messages, statuses } = parseWhatsAppWebhook(req.body);
   const processed = await ingestMessages(messages);
   await applyStatusUpdates(statuses);
@@ -45,7 +50,7 @@ export async function whatsapp(req: Request, res: Response) {
 
 export function messaging(channel: "INSTAGRAM" | "FACEBOOK") {
   return async (req: Request, res: Response) => {
-    requireMetaSignature(req);
+    await requireMetaSignature(req, channel);
     const messages = parseMessagingWebhook(req.body, channel);
     const processed = await ingestMessages(messages);
     let leads = 0;
@@ -63,8 +68,8 @@ export function messaging(channel: "INSTAGRAM" | "FACEBOOK") {
 
 /** Gmail push via Google Cloud Pub/Sub. Configure the push subscription URL with ?token=<GMAIL_PUBSUB_VERIFY_TOKEN>. */
 export async function gmail(req: Request, res: Response) {
-  const token = env.blank(env.GMAIL_PUBSUB_VERIFY_TOKEN);
-  if (!token) throw new ApiError(503, "Webhook not configured: GMAIL_PUBSUB_VERIFY_TOKEN missing", "NOT_CONFIGURED");
+  const token = (await getWebhookSecrets("GMAIL")).pubsubToken;
+  if (!token) throw new ApiError(503, "Webhook not configured: Pub/Sub verify token missing (Settings › Channels or GMAIL_PUBSUB_VERIFY_TOKEN)", "NOT_CONFIGURED");
   if (!safeEqual(String(req.query.token ?? ""), token)) throw new ApiError(401, "Invalid token", "BAD_SIGNATURE");
   const msg = req.body?.message;
   if (!msg?.data) throw ApiError.badRequest("Missing Pub/Sub message");

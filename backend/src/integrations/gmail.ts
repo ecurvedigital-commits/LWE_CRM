@@ -63,10 +63,11 @@ export const gmailAdapter: ChannelAdapter = {
   webhookPath: "/api/webhooks/gmail",
   docsUrl: "https://developers.google.com/gmail/api/guides/push",
   credentialFields: [
-    { key: "address", label: "Shared inbox address", secret: false, envVar: "GMAIL_ADDRESS" },
+    { key: "address", label: "Shared inbox address", secret: false, envVar: "GMAIL_ADDRESS", optional: true },
     { key: "clientId", label: "OAuth client ID", secret: false, envVar: "GMAIL_CLIENT_ID" },
     { key: "clientSecret", label: "OAuth client secret", secret: true, envVar: "GMAIL_CLIENT_SECRET" },
     { key: "refreshToken", label: "OAuth refresh token (gmail.modify scope)", secret: true, envVar: "GMAIL_REFRESH_TOKEN" },
+    { key: "pubsubToken", label: "Pub/Sub push verify token (any text, added to the push URL)", secret: true, envVar: "GMAIL_PUBSUB_VERIFY_TOKEN", optional: true },
   ],
   async verify(c) {
     if (!c.clientId || !c.clientSecret || !c.refreshToken) return { ok: false, error: "Client ID, client secret and refresh token are required" };

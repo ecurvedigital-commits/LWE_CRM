@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, CalendarCheck, CalendarClock, CalendarDays, CheckCircle2, Clock, Plus, Search, XCircle } from "lucide-react";
+import { AlertTriangle, CalendarCheck, CalendarClock, CalendarDays, CheckCircle2, Clock, Plus, Search, Send, XCircle } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, cx, EmptyState, ErrorState, Field, Input, Modal, PageHeader, Pagination, Select, Skeleton, StatCard } from "../../components/ui";
 import { LeadStatusBadge } from "../../components/StatusBadge";
-import { FOLLOWUP_TYPES } from "../../constants/crm";
+import { AUTO_SEND_CHANNELS, FOLLOWUP_TYPES } from "../../constants/crm";
 import { useAuth } from "../../contexts/AuthContext";
 import { useRealtimeEvent } from "../../contexts/RealtimeContext";
 import { useToast } from "../../contexts/ToastContext";
@@ -33,6 +33,14 @@ export function LeadPickerModal({ open, onClose, onPick, title = "Choose a lead"
   );
 }
 
+function AutoSendBadge({ f }) {
+  const channel = AUTO_SEND_CHANNELS.find((c) => c.key === f.sendChannel)?.label.split(" (")[0] ?? f.sendChannel;
+  if (f.autoSentAt) return <Badge tone="emerald">Sent via {channel}</Badge>;
+  if (f.status !== "PENDING") return <Badge tone="gray">Auto {channel}</Badge>;
+  if (f.autoSendError) return <Badge tone="rose">Auto {channel} · failed</Badge>;
+  return <Badge tone="violet">Auto {channel} · scheduled</Badge>;
+}
+
 export default function FollowUpsPage() {
   const { can } = useAuth();
   const toast = useToast();
@@ -48,7 +56,14 @@ export default function FollowUpsPage() {
   const { data: counts } = useApi("/followups/counts", { assignedToId: assigned === "me" ? "me" : undefined, _r: refresh });
   const { data, meta, loading, error, reload } = useApi("/followups", { bucket, assignedToId: assigned, type, search, page, pageSize: 25, _r: refresh });
   useRealtimeEvent(["followup:reminder", "lead:updated"], () => setRefresh((r) => r + 1));
+  const [sending, setSending] = useState("");
   const done = () => { setModal(null); setRefresh((r) => r + 1); };
+  const sendNow = async (f) => {
+    setSending(f.id);
+    try { await api.post(`/followups/${f.id}/send-now`); toast.success(`Message sent to ${f.lead.patient.fullName}.`); }
+    catch (e) { toast.error(e, "Message not sent"); }
+    finally { setSending(""); setRefresh((r) => r + 1); }
+  };
   const pick = (b) => { setBucket(b); setPage(1); };
 
   return (
@@ -86,14 +101,17 @@ export default function FollowUpsPage() {
                       <LeadStatusBadge status={f.lead.status} />
                       <Badge tone="sky">{FOLLOWUP_TYPES.find((t) => t.key === f.type)?.label}</Badge>
                       {f.rescheduleCount > 0 && <Badge tone="amber">Rescheduled {f.rescheduleCount}×</Badge>}
+                      {f.autoSend && <AutoSendBadge f={f} />}
                     </div>
-                    <p className="mt-0.5 truncate text-sm text-slate-600">{f.outcome ?? f.notes ?? "No notes"}</p>
+                    <p className="mt-0.5 truncate text-sm text-slate-600">{f.outcome ?? f.notes ?? (f.message ? `“${f.message}”` : "No notes")}</p>
+                    {f.status === "PENDING" && f.autoSendError && <p className="mt-0.5 text-xs text-rose-600">Not sent{f.autoSendAttempts ? ` (attempt ${f.autoSendAttempts})` : ""}: {f.autoSendError}</p>}
                     <p className="text-xs text-slate-400">{f.assignedTo?.name ?? "Unassigned"}{f.lead.treatment ? ` · ${f.lead.treatment.name}` : ""}{f.lead.patient.phone ? ` · ${f.lead.patient.phone}` : ""}</p>
                   </div>
                   {f.status === "PENDING" && (
                     <div className="flex shrink-0 gap-1.5">
+                      {f.sendChannel && f.message && <Button size="sm" variant="solid" icon={Send} loading={sending === f.id} onClick={() => sendNow(f)}>Send now</Button>}
                       <Button size="sm" variant="success" icon={CheckCircle2} onClick={() => setModal({ type: "complete", fu: f })}>Complete</Button>
-                      <Button size="sm" onClick={() => setModal({ type: "edit", fu: f })}>Reschedule</Button>
+                      <Button size="sm" onClick={() => setModal({ type: "edit", fu: f })}>{f.autoSend ? "Edit" : "Reschedule"}</Button>
                       <Button size="sm" variant="danger-ghost" icon={XCircle} aria-label="Cancel follow-up" onClick={() => setModal({ type: "cancel", fu: f })} />
                     </div>
                   )}

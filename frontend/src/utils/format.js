@@ -36,6 +36,14 @@ export const fmtTime = (d) => (d ? new Date(d).toLocaleTimeString("en-US", { hou
 export function timeAgo(d) {
   if (!d) return "";
   const s = Math.round((Date.now() - new Date(d).getTime()) / 1000);
+  if (s < -45) {
+    // Future time (e.g. an upcoming follow-up).
+    const f = -s;
+    if (f < 3600) return `in ${Math.round(f / 60)}m`;
+    if (f < 86400) return `in ${Math.round(f / 3600)}h`;
+    if (f < 604800) return `in ${Math.round(f / 86400)}d`;
+    return fmtDate(d);
+  }
   if (s < 45) return "Just now";
   if (s < 3600) return `${Math.round(s / 60)}m ago`;
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;

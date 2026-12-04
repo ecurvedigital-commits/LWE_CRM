@@ -17,7 +17,7 @@ let io: Server | null = null;
 export function initSocket(server: HttpServer) {
   io = new Server(server, {
     path: "/socket.io",
-    cors: { origin: env.corsOrigins, credentials: true },
+    cors: { origin: env.corsOrigin, credentials: true },
   });
 
   io.use(async (socket, next) => {

@@ -59,10 +59,11 @@ const endpoints: E[] = [
 
   ["get", "/followups", "Follow-ups", "List follow-ups by bucket (today, upcoming, overdue, completed…)", { perm: "followups.manage", params: [...page, { name: "bucket", in: "query" }, { name: "assignedToId", in: "query" }, { name: "leadId", in: "query" }, { name: "search", in: "query" }] }],
   ["get", "/followups/counts", "Follow-ups", "Bucket counts", { perm: "followups.manage" }],
-  ["post", "/followups", "Follow-ups", "Schedule follow-up", { perm: "followups.manage", body: obj({ leadId: "string", dueAt: "string", type: "string", notes: "string", assignedToId: "string" }, ["leadId", "dueAt"]) }],
+  ["post", "/followups", "Follow-ups", "Schedule one follow-up (dueAt) or several (schedule[]); optionally auto-send a message to the patient at each time", { perm: "followups.manage", body: obj({ leadId: "string", dueAt: "string", schedule: "object[]", type: "string", notes: "string", assignedToId: "string", autoSend: "boolean", sendChannel: "string", message: "string" }, ["leadId"]) }],
   ["put", "/followups/{id}", "Follow-ups", "Update / reschedule follow-up", { perm: "followups.manage", params: id }],
   ["patch", "/followups/{id}/complete", "Follow-ups", "Complete follow-up (optionally schedule the next one)", { perm: "followups.manage", params: id }],
   ["patch", "/followups/{id}/cancel", "Follow-ups", "Cancel follow-up", { perm: "followups.manage", params: id }],
+  ["post", "/followups/{id}/send-now", "Follow-ups", "Send the follow-up's message to the patient now", { perm: "followups.manage", params: id }],
 
   ["get", "/patients", "Patients", "List patients", { perm: "patients.read", params: [...page, { name: "search", in: "query" }, { name: "country", in: "query" }] }],
   ["get", "/patients/check-duplicate", "Patients", "Find an existing patient by phone / email", { perm: "patients.read", params: [{ name: "phone", in: "query" }, { name: "email", in: "query" }] }],
@@ -107,6 +108,8 @@ const endpoints: E[] = [
   ["post", "/channels/{channel}/verify", "Integrations", "Re-verify credentials with the provider", { perm: "channels.manage", params: [{ name: "channel", in: "path" }] }],
   ["delete", "/channels/{channel}", "Integrations", "Remove stored credentials", { perm: "channels.manage", params: [{ name: "channel", in: "path" }] }],
   ["get", "/integration-logs", "Integrations", "Webhook / API call log", { perm: "channels.manage" }],
+  ["delete", "/integration-logs", "Integrations", "Clear the log (optionally ?status=FAILED or ?channel=WHATSAPP)", { perm: "channels.manage" }],
+  ["delete", "/integration-logs/{id}", "Integrations", "Delete one log entry", { perm: "channels.manage", params: id }],
   ["post", "/integrations/logs/{id}/retry", "Integrations", "Retry a failed inbound event", { perm: "channels.manage", params: id }],
   ["get", "/webhooks/meta", "Webhooks", "Meta verification handshake (hub.challenge)", { public: true }],
   ["post", "/webhooks/whatsapp", "Webhooks", "WhatsApp Cloud API events (X-Hub-Signature-256)", { public: true }],

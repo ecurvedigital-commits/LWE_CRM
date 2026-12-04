@@ -9,6 +9,8 @@ export const whatsappAdapter: ChannelAdapter = {
   credentialFields: [
     { key: "phoneNumberId", label: "Phone number ID", secret: false, envVar: "WHATSAPP_PHONE_NUMBER_ID" },
     { key: "accessToken", label: "Permanent access token (System User)", secret: true, envVar: "WHATSAPP_ACCESS_TOKEN" },
+    { key: "appSecret", label: "Meta App Secret (verifies incoming webhooks)", secret: true, envVar: "META_APP_SECRET", optional: true },
+    { key: "verifyToken", label: "Webhook verify token (any text, also entered in Meta)", secret: true, envVar: "META_WEBHOOK_VERIFY_TOKEN", optional: true },
   ],
   async verify(c) {
     if (!c.phoneNumberId || !c.accessToken) return { ok: false, error: "Phone number ID and access token are required" };

@@ -34,7 +34,10 @@ export async function getCredentials(channel: Channel): Promise<{ creds: Credent
 }
 
 const isComplete = (channel: Channel, creds: Credentials) =>
-  (getAdapter(channel)?.credentialFields ?? []).filter((f) => f.key !== "address").every((f) => !!creds[f.key]);
+  (getAdapter(channel)?.credentialFields ?? []).filter((f) => !f.optional).every((f) => !!creds[f.key]);
+
+/** Shows only the last 4 characters of a saved secret so admins can recognise which value is stored. */
+const maskSecret = (v?: string) => (!v ? null : v.length >= 12 ? `••••••••${v.slice(-4)}` : "••••••••");
 
 export async function ensureConnectionRows() {
   for (const channel of INTEGRATED_CHANNELS) {
@@ -42,14 +45,20 @@ export async function ensureConnectionRows() {
   }
 }
 
-function webhookWarnings(channel: Channel): string[] {
+function webhookWarnings(channel: Channel, creds: Credentials): string[] {
   const w: string[] = [];
   if (["WHATSAPP", "INSTAGRAM", "FACEBOOK"].includes(channel)) {
-    if (!env.blank(env.META_APP_SECRET)) w.push("META_APP_SECRET is not set – incoming webhooks will be rejected (signature cannot be verified).");
-    if (!env.blank(env.META_WEBHOOK_VERIFY_TOKEN)) w.push("META_WEBHOOK_VERIFY_TOKEN is not set – Meta cannot verify the webhook URL.");
+    if (!creds.appSecret) w.push("Meta App Secret is not set – incoming messages will be rejected (webhook signature cannot be verified).");
+    if (!creds.verifyToken) w.push("Webhook verify token is not set – Meta cannot verify the webhook URL.");
   }
-  if (channel === "GMAIL" && !env.blank(env.GMAIL_PUBSUB_VERIFY_TOKEN)) w.push("GMAIL_PUBSUB_VERIFY_TOKEN is not set – Pub/Sub push requests will be rejected.");
+  if (channel === "GMAIL" && !creds.pubsubToken) w.push("Pub/Sub verify token is not set – incoming Gmail push requests will be rejected.");
   return w;
+}
+
+/** Meta webhook secrets for one channel (DB value first, then env). */
+export async function getWebhookSecrets(channel: Channel) {
+  const { creds } = await getCredentials(channel);
+  return { appSecret: creds.appSecret, verifyToken: creds.verifyToken, pubsubToken: creds.pubsubToken, webhookSecret: creds.webhookSecret };
 }
 
 export async function listConnections() {
@@ -73,15 +82,17 @@ export async function listConnections() {
         configured,
         webhookUrl: `${env.PUBLIC_API_URL.replace(/\/$/, "")}${adapter.webhookPath}`,
         docsUrl: adapter.docsUrl,
-        warnings: webhookWarnings(channel),
+        warnings: webhookWarnings(channel, creds),
         fields: adapter.credentialFields.map((f) => ({
           key: f.key,
           label: f.label,
           secret: f.secret,
           envVar: f.envVar,
+          optional: !!f.optional,
           hasValue: !!creds[f.key],
           source: source[f.key] ?? null,
           value: f.secret ? undefined : creds[f.key] ?? "",
+          preview: f.secret ? maskSecret(creds[f.key]) : null,
         })),
       };
     }),
@@ -107,7 +118,8 @@ export async function verifyConnection(channel: Channel) {
   return result;
 }
 
-export async function saveCredentials(channel: Channel, values: Record<string, string>) {
+/** values: string = set, "" / missing = keep the saved value, null = remove the saved value. */
+export async function saveCredentials(channel: Channel, values: Record<string, string | null>) {
   const adapter = getAdapter(channel);
   if (!adapter) throw ApiError.badRequest("This channel has no integration");
   await ensureConnectionRows();
@@ -115,7 +127,8 @@ export async function saveCredentials(channel: Channel, values: Record<string, s
   const stored = decryptJson<Credentials>(conn.credentialsEncrypted) ?? {};
   for (const f of adapter.credentialFields) {
     const v = values[f.key];
-    if (typeof v === "string" && v.trim()) stored[f.key] = v.trim(); // blank secret = keep existing
+    if (v === null) delete stored[f.key];
+    else if (typeof v === "string" && v.trim()) stored[f.key] = v.trim(); // blank = keep existing
   }
   await prisma.channelConnection.update({ where: { channel }, data: { credentialsEncrypted: encryptJson(stored), status: "PENDING" } });
   return verifyConnection(channel);
@@ -284,7 +297,8 @@ export async function handleGmailPush(historyId: string) {
 
 // ───────────────────────── Outbound ─────────────────────────
 
-export async function sendViaChannel(user: AuthUser, conversationId: string, body: string) {
+/** user: the employee sending, or null for automatic (scheduled) messages. */
+export async function sendViaChannel(user: Pick<AuthUser, "id"> | null, conversationId: string, body: string) {
   const conv = await prisma.conversation.findUniqueOrThrow({ where: { id: conversationId } });
   const adapter = getAdapter(conv.channel);
   if (!adapter?.send) throw ApiError.badRequest(`Sending messages is not supported for ${conv.channel.toLowerCase()}`);
@@ -292,7 +306,7 @@ export async function sendViaChannel(user: AuthUser, conversationId: string, bod
     throw new ApiError(409, `${adapter.label} is not connected. Configure it in Settings › Channels, or add this as an internal note.`, "CHANNEL_NOT_CONNECTED");
   }
   const { creds } = await getCredentials(conv.channel);
-  const msg = await prisma.message.create({ data: { conversationId, direction: "OUTBOUND", kind: conv.channel === "GMAIL" ? "EMAIL" : "TEXT", body, status: "QUEUED", senderUserId: user.id } });
+  const msg = await prisma.message.create({ data: { conversationId, direction: "OUTBOUND", kind: conv.channel === "GMAIL" ? "EMAIL" : "TEXT", body, status: "QUEUED", senderUserId: user?.id ?? null } });
   const log = await prisma.integrationLog.create({ data: { channel: conv.channel, direction: "OUTBOUND", eventType: "message.send", payload: { messageId: msg.id, conversationId } } });
   try {
     const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: conv.contactHandle, subject: conv.subject }, body);

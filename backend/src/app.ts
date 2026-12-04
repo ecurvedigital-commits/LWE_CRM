@@ -22,7 +22,7 @@ export function createApp() {
   if (env.TRUST_PROXY) app.set("trust proxy", env.TRUST_PROXY);
 
   app.use(helmet({ crossOriginResourcePolicy: { policy: "same-site" } }));
-  app.use(cors({ origin: env.corsOrigins, credentials: true }));
+  app.use(cors({ origin: env.corsOrigin, credentials: true }));
   app.use(compression());
   // Keep the raw body: webhook signatures are computed over the exact bytes received.
   app.use(express.json({ limit: "2mb", verify: (req, _res, buf) => { (req as express.Request).rawBody = buf; } }));
