@@ -8,7 +8,7 @@ import type { AuthUser } from "../models/types.js";
 import { realtime } from "../realtime/socket.js";
 import { audit } from "../services/audit.service.js";
 import { storeUploadedFiles } from "../services/document.service.js";
-import { isConnected, sendViaChannel } from "../services/integration.service.js";
+import { isConnected, placeTwilioCall, sendViaChannel } from "../services/integration.service.js";
 import { getLeadForUser, logActivity } from "../services/lead.service.js";
 import { notify } from "../services/notification.service.js";
 import { getAdapter } from "../integrations/registry.js";
@@ -80,7 +80,7 @@ export async function counts(req: Request, res: Response) {
 export async function getOne(req: Request, res: Response) {
   const conv = await getConversation(req.user!, req.params.id as string);
   const connected = getAdapter(conv.channel)?.send ? await isConnected(conv.channel) : conv.channel === "PHONE";
-  ok(res, { ...conv, channelConnected: connected });
+  ok(res, { ...conv, channelConnected: connected, ...(conv.channel === "PHONE" ? { callEnabled: await isConnected("PHONE") } : {}) });
 }
 
 export async function messages(req: Request, res: Response) {
@@ -108,9 +108,10 @@ export async function sendMessage(req: Request, res: Response) {
     const conv = await getConversation(req.user!, req.params.id as string);
     const { body, kind } = res.locals.body as { body: string; kind: "REPLY" | "NOTE" | "CALL_LOG" };
     if (!body && !files.length) throw ApiError.badRequest("Message cannot be empty");
-    if (kind === "REPLY" && conv.channel !== "PHONE" && files.length) {
-      throw ApiError.badRequest("Sending files through this channel is not enabled yet. Attach files to an internal note instead – they are saved to the patient's documents.");
+    if (kind === "REPLY" && files.length && !["WHATSAPP", "GMAIL", "PHONE"].includes(conv.channel)) {
+      throw ApiError.badRequest("Attachments can be sent only through WhatsApp or Gmail. Attach files to an internal note instead – they are saved to the patient's documents.");
     }
+    if (kind === "REPLY" && conv.channel === "WHATSAPP" && files.length > 1) throw ApiError.badRequest("WhatsApp supports one media attachment per message");
 
     let attachments: { name: string; mimeType: string; size: number; documentId: string }[] | undefined;
     if (files.length) {
@@ -130,7 +131,13 @@ export async function sendMessage(req: Request, res: Response) {
         },
       });
     } else {
-      message = await sendViaChannel(req.user!, conv.id, body);
+      message = await sendViaChannel(
+        req.user!,
+        conv.id,
+        body,
+        files.map((f) => ({ path: f.path, name: f.originalname, mimeType: f.mimetype, size: f.size })),
+        attachments as Prisma.InputJsonValue | undefined,
+      );
     }
 
     const isCustomerFacing = message.kind !== "INTERNAL_NOTE";
@@ -161,6 +168,23 @@ export async function retryMessage(req: Request, res: Response) {
   if (!msg) throw ApiError.notFound("Failed message");
   await prisma.message.delete({ where: { id: msg.id } });
   created(res, await sendViaChannel(req.user!, conv.id, msg.body));
+}
+
+export async function call(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const message = await placeTwilioCall(req.user!, conv.id);
+  if (conv.leadId && message.status !== "FAILED") {
+    await logActivity(prisma, conv.leadId, req.user!.id, "CALL", `Started a Twilio call with ${conv.contactName}`, { metadata: { conversationId: conv.id } });
+  }
+  realtime.conversationEvent("message:new", { id: conv.id, assignedToId: conv.assignedToId ?? req.user!.id, leadOwnerId: conv.lead?.ownerId }, { messageId: message.id });
+  created(res, message);
+}
+
+export async function retryCall(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const message = await placeTwilioCall(req.user!, conv.id, req.params.messageId as string);
+  realtime.conversationEvent("message:new", { id: conv.id, assignedToId: conv.assignedToId ?? req.user!.id, leadOwnerId: conv.lead?.ownerId }, { messageId: message.id });
+  created(res, message);
 }
 
 export async function setStatus(req: Request, res: Response) {

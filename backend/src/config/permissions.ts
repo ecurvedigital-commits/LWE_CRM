@@ -30,6 +30,7 @@ export const PERMISSIONS = {
   "channels.manage": "Configure channel integrations",
   "settings.manage": "Manage catalogues (sources, treatments, campaigns)",
   "audit.read": "View audit logs",
+  "audit.delete": "Delete selected audit log entries",
 } as const;
 
 export type PermissionKey = keyof typeof PERMISSIONS;

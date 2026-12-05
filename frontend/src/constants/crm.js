@@ -75,7 +75,7 @@ export const DOCUMENT_TYPES = [
 export const CONNECTION_STATUS = {
   CONNECTED: { label: "Connected", tone: "emerald" },
   PENDING: { label: "Verifying", tone: "amber" },
-  ERROR: { label: "Error", tone: "rose" },
+  ERROR: { label: "Connection failed", tone: "rose" },
   DISCONNECTED: { label: "Disconnected", tone: "gray" },
   NOT_CONFIGURED: { label: "Not connected", tone: "gray" },
 };

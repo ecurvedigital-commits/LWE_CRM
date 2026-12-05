@@ -40,6 +40,7 @@ export const leadInclude = {
   source: { select: { id: true, name: true, channel: true } },
   campaign: { select: { id: true, name: true } },
   treatment: { select: { id: true, name: true, category: true } },
+  hospital: { select: { id: true, name: true, city: true } },
 } satisfies Prisma.LeadInclude;
 
 export async function getLeadForUser(user: AuthUser, id: string, tx: Tx | typeof prisma = prisma) {
@@ -55,6 +56,7 @@ export function buildLeadWhere(user: AuthUser, q: Partial<ListLeadsQuery>, opts:
   if (q.sourceId) and.push({ sourceId: q.sourceId });
   if (q.ownerId) and.push({ ownerId: q.ownerId === "unassigned" ? null : q.ownerId });
   if (q.treatmentId) and.push({ treatmentId: q.treatmentId });
+  if (q.hospitalId) and.push({ hospitalId: q.hospitalId });
   if (q.category) and.push({ treatment: { category: q.category } });
   if (q.campaignId) and.push({ campaignId: q.campaignId });
   if (q.country) and.push({ patient: { country: { equals: q.country, mode: "insensitive" } } });
@@ -183,6 +185,10 @@ export async function createLead(user: AuthUser | null, input: z.infer<typeof cr
     }
 
     const { sourceId, channel } = await resolveChannel(tx, input.sourceId, input.channel);
+    if (input.hospitalId) {
+      const hospital = await tx.hospital.findFirst({ where: { id: input.hospitalId, status: "ACTIVE" }, select: { id: true } });
+      if (!hospital) throw ApiError.badRequest("Selected hospital is unavailable");
+    }
     const ownerId = input.ownerId === undefined ? (user && !can(user, "leads.read.all") ? user.id : null) : input.ownerId;
     const status = input.status ?? "NEW_LEAD";
     const lead = await tx.lead.create({
@@ -193,6 +199,7 @@ export async function createLead(user: AuthUser | null, input: z.infer<typeof cr
         sourceId,
         campaignId: input.campaignId || null,
         treatmentId: input.treatmentId || null,
+        hospitalId: input.hospitalId || null,
         ownerId,
         createdById: user?.id,
         status,
@@ -229,6 +236,18 @@ export async function updateLead(user: AuthUser, id: string, input: z.infer<type
       await tx.patient.update({ where: { id: current.patientId }, data: pd });
     }
     const data: Prisma.LeadUncheckedUpdateInput = {};
+    let assignedHospitalName: string | undefined;
+    if (input.hospitalId !== undefined) {
+      if (input.hospitalId) {
+        const hospital = await tx.hospital.findFirst({
+          where: { id: input.hospitalId, ...(input.hospitalId === current.hospitalId ? {} : { status: "ACTIVE" }) },
+          select: { id: true, name: true },
+        });
+        if (!hospital) throw ApiError.badRequest("Selected hospital is unavailable");
+        assignedHospitalName = hospital.name;
+      }
+      data.hospitalId = input.hospitalId;
+    }
     if (input.sourceId !== undefined || input.channel) {
       const r = await resolveChannel(tx, input.sourceId, input.channel ?? current.channel);
       data.sourceId = r.sourceId;
@@ -238,8 +257,16 @@ export async function updateLead(user: AuthUser, id: string, input: z.infer<type
       if (input[k] !== undefined) (data as Record<string, unknown>)[k] = input[k];
     }
     await tx.lead.update({ where: { id }, data });
-    const changed = Object.keys(input).filter((k) => k !== "isStarred");
-    if (changed.length) await logActivity(tx, id, user.id, "UPDATED", `Updated ${changed.join(", ")}`);
+    const changed = Object.keys(input).filter((k) => k !== "isStarred" && k !== "hospitalId");
+    const descriptions = [
+      input.hospitalId === undefined ? undefined : assignedHospitalName ? `Assigned hospital: ${assignedHospitalName}` : "Removed assigned hospital",
+      changed.length ? `Updated ${changed.join(", ")}` : undefined,
+    ].filter(Boolean);
+    if (descriptions.length) {
+      await logActivity(tx, id, user.id, "UPDATED", descriptions.join("; "), {
+        ...(input.hospitalId !== undefined ? { metadata: { hospitalId: input.hospitalId, hospitalName: assignedHospitalName ?? null } } : {}),
+      });
+    }
     return tx.lead.findUniqueOrThrow({ where: { id }, include: leadInclude });
   });
   realtime.leadEvent("lead:updated", updated);

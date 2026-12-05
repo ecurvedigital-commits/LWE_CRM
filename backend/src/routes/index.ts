@@ -3,6 +3,8 @@ import { authenticate } from "../middleware/auth.js";
 import { prisma } from "../config/prisma.js";
 import { requirePermission } from "../middleware/auth.js";
 import { retryEvent } from "../controllers/webhook.controller.js";
+import * as gmailOAuth from "../controllers/gmail-oauth.controller.js";
+import * as channelMedia from "../controllers/channel-media.controller.js";
 import { adminRoutes } from "./admin.routes.js";
 import { authRoutes } from "./auth.routes.js";
 import { conversationRoutes } from "./conversation.routes.js";
@@ -23,6 +25,7 @@ apiRouter.get("/health", async (_req, res) => {
 
 apiRouter.use("/auth", authRoutes);
 apiRouter.use("/webhooks", webhookRoutes);
+apiRouter.get("/channels/gmail/oauth/callback", gmailOAuth.callback);
 
 // Everything below requires a valid access token.
 apiRouter.use(authenticate);
@@ -37,5 +40,8 @@ apiRouter.use("/hospitals", hospitalRoutes);
 apiRouter.use("/doctors", doctorRoutes);
 apiRouter.use("/arrivals", arrivalRoutes);
 apiRouter.post("/integrations/logs/:id/retry", requirePermission("channels.manage"), retryEvent);
+apiRouter.get("/channels/gmail/oauth/start", requirePermission("channels.manage"), gmailOAuth.start);
+apiRouter.get("/channels/gmail/messages/:messageId/attachments/:attachmentId", requirePermission("inbox.read"), channelMedia.gmailAttachment);
+apiRouter.get("/channels/whatsapp/messages/:messageId/media/:mediaId", requirePermission("inbox.read"), channelMedia.whatsAppAttachment);
 apiRouter.use("/", journeyRoutes);
 apiRouter.use("/", adminRoutes);

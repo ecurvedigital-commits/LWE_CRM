@@ -21,8 +21,13 @@ export const createFollowUpSchema = z.object({
   leadId: z.string().min(1, "Lead is required"),
   /** One follow-up… */
   dueAt: dueAt.optional(),
-  /** …or several at once, each optionally with its own message (max 30). */
-  schedule: z.array(z.object({ dueAt, message: message.optional() })).min(1).max(30).optional(),
+  /** …or several at once, each with its own follow-up type, channel, and message (max 30). */
+  schedule: z.array(z.object({
+    dueAt,
+    type: type.optional(),
+    sendChannel: sendChannel.optional(),
+    message: message.optional(),
+  })).min(1).max(30).optional(),
   type: type.default("CALL"),
   notes: z.string().trim().max(2000).optional(),
   assignedToId: z.string().nullable().optional(),
@@ -32,17 +37,26 @@ export const createFollowUpSchema = z.object({
   message: message.optional(),
 })
   .refine((d) => d.dueAt || d.schedule?.length, { message: "Choose at least one date and time", path: ["dueAt"] })
-  .refine((d) => !d.autoSend || d.sendChannel, { message: "Choose the channel to send the message through", path: ["sendChannel"] })
-  .refine((d) => !d.autoSend || (d.schedule ?? [{ message: undefined }]).every((s) => (s.message || d.message)?.trim()), { message: "Write the message to send", path: ["message"] });
+  .refine((d) => !d.autoSend || (d.schedule ?? [{ sendChannel: d.sendChannel }]).every((s) => s.sendChannel || d.sendChannel), { message: "Choose a message channel for every date", path: ["sendChannel"] })
+  .refine((d) => !d.autoSend || (d.schedule ?? [{ message: d.message }]).every((s) => (s.message || d.message)?.trim()), { message: "Write a message for every date", path: ["message"] });
 
 export const updateFollowUpSchema = z.object({
   dueAt: z.coerce.date().optional(),
+  schedule: z.array(z.object({
+    dueAt,
+    type: type.optional(),
+    sendChannel: sendChannel.optional(),
+    message: message.optional(),
+  })).min(1).max(30).optional(),
   type: type.optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
   assignedToId: z.string().nullable().optional(),
   autoSend: z.boolean().optional(),
   sendChannel: sendChannel.nullable().optional(),
   message: message.nullable().optional(),
+}).refine((d) => !d.autoSend || !d.schedule || d.schedule.every((entry) => entry.sendChannel && entry.message?.trim()), {
+  message: "Choose a message channel and write a message for every date",
+  path: ["schedule"],
 });
 export const completeFollowUpSchema = z.object({
   outcome: z.string().trim().max(2000).optional(),

@@ -11,7 +11,7 @@ import { isoDate, toLocalInput } from "../../utils/format";
 
 const EMPTY = {
   fullName: "", phone: "", email: "", country: "", city: "", gender: "", dateOfBirth: "", passportNumber: "", preferredLanguage: "",
-  sourceId: "", treatmentId: "", campaignId: "", ownerId: "", priority: "MEDIUM", estimatedValueInr: "", enquiry: "", notes: "", nextFollowUpAt: "",
+  sourceId: "", treatmentId: "", hospitalId: "", campaignId: "", ownerId: "", priority: "MEDIUM", estimatedValueInr: "", enquiry: "", notes: "", nextFollowUpAt: "",
 };
 
 function validate(f, isEdit) {
@@ -30,7 +30,7 @@ export default function LeadFormModal({ open, onClose, onSaved, lead, defaultCha
   const isEdit = !!lead;
   const { can, user } = useAuth();
   const toast = useToast();
-  const { sources = [], treatments = [], campaigns = [], users = [] } = useLookups("sources", "treatments", "campaigns", "users");
+  const { sources = [], treatments = [], hospitals = [], campaigns = [], users = [] } = useLookups("sources", "treatments", "hospitals", "campaigns", "users");
   const [f, setF] = useState(EMPTY);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
@@ -45,7 +45,7 @@ export default function LeadFormModal({ open, onClose, onSaved, lead, defaultCha
       setF({
         ...EMPTY, fullName: p.fullName ?? "", phone: p.phone ?? "", email: p.email ?? "", country: p.country ?? "", city: p.city ?? "", gender: p.gender ?? "",
         dateOfBirth: p.dateOfBirth ? isoDate(p.dateOfBirth) : "", passportNumber: p.passportNumber ?? "", preferredLanguage: p.preferredLanguage ?? "",
-        sourceId: lead.sourceId ?? "", treatmentId: lead.treatmentId ?? "", campaignId: lead.campaignId ?? "", ownerId: lead.ownerId ?? "",
+        sourceId: lead.sourceId ?? "", treatmentId: lead.treatmentId ?? "", hospitalId: lead.hospitalId ?? "", campaignId: lead.campaignId ?? "", ownerId: lead.ownerId ?? "",
         priority: lead.priority, estimatedValueInr: lead.estimatedValueInr ?? "", enquiry: lead.enquiry ?? "", notes: lead.notes ?? "",
       });
     } else setF({ ...EMPTY, ownerId: can("leads.assign") ? "" : user?.id ?? "", sourceId: defaultChannel ? sources.find((s) => s.channel === defaultChannel)?.id ?? "" : "" });
@@ -72,7 +72,7 @@ export default function LeadFormModal({ open, onClose, onSaved, lead, defaultCha
       gender: f.gender || null, dateOfBirth: f.dateOfBirth || null, passportNumber: f.passportNumber.trim() || null, preferredLanguage: f.preferredLanguage.trim() || null,
     };
     const leadData = {
-      sourceId: f.sourceId || undefined, treatmentId: f.treatmentId || null, campaignId: f.campaignId || null, priority: f.priority,
+      sourceId: f.sourceId || undefined, treatmentId: f.treatmentId || null, hospitalId: f.hospitalId || null, campaignId: f.campaignId || null, priority: f.priority,
       estimatedValueInr: f.estimatedValueInr === "" ? null : Number(f.estimatedValueInr), enquiry: f.enquiry || null, notes: f.notes || null,
     };
     try {
@@ -131,6 +131,12 @@ export default function LeadFormModal({ open, onClose, onSaved, lead, defaultCha
             </Field>
             <Field label="Treatment">
               <Select value={f.treatmentId} onChange={set("treatmentId")}><option value="">Not decided</option>{treatments.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.category}</option>)}</Select>
+            </Field>
+            <Field label="Primary hospital">
+              <Select value={f.hospitalId} onChange={set("hospitalId")}><option value="">Not assigned</option>
+                {lead?.hospitalId && !hospitals.some((hospital) => hospital.id === lead.hospitalId) && <option value={lead.hospitalId}>{lead.hospital?.name ?? "Current hospital"} · inactive</option>}
+                {hospitals.map((hospital) => <option key={hospital.id} value={hospital.id}>{hospital.name} · {hospital.city}</option>)}
+              </Select>
             </Field>
             <Field label="Campaign"><Select value={f.campaignId} onChange={set("campaignId")}><option value="">None</option>{campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
             <Field label="Priority"><Select value={f.priority} onChange={set("priority")}>{PRIORITIES.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}</Select></Field>

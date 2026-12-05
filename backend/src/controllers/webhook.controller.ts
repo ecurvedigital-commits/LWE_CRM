@@ -1,9 +1,12 @@
 import type { Request, Response } from "express";
 import type { Channel } from "@prisma/client";
 import { prisma } from "../config/prisma.js";
-import { getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, applyStatusUpdates, processInboundMessage, recordInbound, runLogged } from "../services/integration.service.js";
+import { getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, applyStatusUpdates, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
 import { parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../integrations/meta.js";
-import { parsePhoneEvent, verifyPhoneSignature } from "../integrations/phone.js";
+import twilio from "twilio";
+import { parsePhoneEvent, twilioPublicUrl, verifyPhoneSignature, verifyTwilioSignature } from "../integrations/phone.js";
+import { verifyGooglePubSubToken } from "../integrations/google-pubsub.js";
+import { env } from "../config/env.js";
 import type { InboundMessage } from "../integrations/types.js";
 import { safeEqual } from "../utils/crypto.js";
 import { ApiError } from "../utils/errors.js";
@@ -40,19 +43,28 @@ async function ingestMessages(messages: InboundMessage[]) {
   return processed;
 }
 
+async function ingestStatuses(channel: MetaChannel, statuses: Awaited<ReturnType<typeof parseWhatsAppWebhook>>["statuses"]) {
+  for (const status of statuses) {
+    const identity = status.externalId ?? `${status.threadId}:${status.timestamp?.getTime() ?? "latest"}`;
+    const log = await recordInbound(channel, "message.status", `${identity}:${status.status}`, status);
+    if (log) await runLogged(log.id, () => applyStatusUpdates([status]));
+  }
+}
+
 export async function whatsapp(req: Request, res: Response) {
   await requireMetaSignature(req, "WHATSAPP");
   const { messages, statuses } = parseWhatsAppWebhook(req.body);
   const processed = await ingestMessages(messages);
-  await applyStatusUpdates(statuses);
+  await ingestStatuses("WHATSAPP", statuses);
   ok(res, { received: messages.length, processed, statuses: statuses.length });
 }
 
 export function messaging(channel: "INSTAGRAM" | "FACEBOOK") {
   return async (req: Request, res: Response) => {
     await requireMetaSignature(req, channel);
-    const messages = parseMessagingWebhook(req.body, channel);
+    const { messages, statuses } = parseMessagingWebhook(req.body, channel);
     const processed = await ingestMessages(messages);
+    await ingestStatuses(channel, statuses);
     let leads = 0;
     if (channel === "FACEBOOK") {
       for (const item of parseLeadgenWebhook(req.body)) {
@@ -62,18 +74,26 @@ export function messaging(channel: "INSTAGRAM" | "FACEBOOK") {
         leads++;
       }
     }
-    ok(res, { received: messages.length, processed, leads });
+    ok(res, { received: messages.length, processed, statuses: statuses.length, leads });
   };
 }
 
-/** Gmail push via Google Cloud Pub/Sub. Configure the push subscription URL with ?token=<GMAIL_PUBSUB_VERIFY_TOKEN>. */
+/** Gmail push via Google Cloud Pub/Sub. The subscription must use an authenticated OIDC push identity. */
 export async function gmail(req: Request, res: Response) {
-  const token = (await getWebhookSecrets("GMAIL")).pubsubToken;
-  if (!token) throw new ApiError(503, "Webhook not configured: Pub/Sub verify token missing (Settings › Channels or GMAIL_PUBSUB_VERIFY_TOKEN)", "NOT_CONFIGURED");
-  if (!safeEqual(String(req.query.token ?? ""), token)) throw new ApiError(401, "Invalid token", "BAD_SIGNATURE");
+  const { creds } = await getCredentials("GMAIL");
+  if (!creds.pubsubServiceAccountEmail) {
+    throw new ApiError(503, "Webhook not configured: set the Pub/Sub push service-account email in Settings › Channels", "NOT_CONFIGURED");
+  }
+  const bearer = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+  if (!bearer) throw new ApiError(401, "Authenticated Pub/Sub push token required", "BAD_SIGNATURE");
+  const audience = `${env.PUBLIC_API_URL.replace(/\/$/, "")}/api/webhooks/gmail`;
+  if (!(await verifyGooglePubSubToken(bearer, audience, creds.pubsubServiceAccountEmail))) {
+    throw new ApiError(401, "Invalid Pub/Sub identity token", "BAD_SIGNATURE");
+  }
   const msg = req.body?.message;
   if (!msg?.data) throw ApiError.badRequest("Missing Pub/Sub message");
   const data = JSON.parse(Buffer.from(msg.data, "base64").toString("utf8"));
+  if (!data?.historyId) throw ApiError.badRequest("Missing Gmail history ID");
   const log = await recordInbound("GMAIL", "history", msg.messageId ?? msg.message_id, data);
   if (log) await runLogged(log.id, () => handleGmailPush(String(data.historyId)));
   ok(res, { accepted: true });
@@ -89,6 +109,120 @@ export async function phone(req: Request, res: Response) {
   ok(res, { processed });
 }
 
+async function verifyTwilioWebhook(req: Request) {
+  const { creds } = await getCredentials("PHONE");
+  const requestUrl = new URL(req.originalUrl, `${env.PUBLIC_API_URL.replace(/\/$/, "")}/`).toString();
+  if (!verifyTwilioSignature(creds.authToken, req.get("x-twilio-signature"), requestUrl, req.body ?? {})) {
+    throw new ApiError(401, "Invalid Twilio signature", "BAD_SIGNATURE");
+  }
+  return creds;
+}
+
+function twimlResponse(res: Response, voice: twilio.twiml.VoiceResponse) {
+  res.status(200).type("text/xml").send(voice.toString());
+}
+
+export async function twilioVoice(req: Request, res: Response) {
+  const creds = await verifyTwilioWebhook(req);
+  const callSid = String(req.body?.CallSid ?? "");
+  const from = String(req.body?.From ?? "");
+  if (!callSid || !from) throw ApiError.badRequest("Twilio voice request is missing CallSid or From");
+  const event: InboundMessage = {
+    channel: "PHONE",
+    externalEventId: callSid,
+    threadId: from,
+    contactName: from,
+    contactHandle: from,
+    phone: from,
+    body: "Incoming call · received",
+    kind: "CALL_LOG",
+    timestamp: new Date(),
+  };
+  const log = await recordInbound("PHONE", "call.inbound", callSid, event);
+  if (log) await runLogged(log.id, () => processInboundMessage(event));
+  const message = await prisma.message.findFirst({ where: { externalId: callSid, conversation: { channel: "PHONE" } }, select: { id: true } });
+  const action = twilioPublicUrl(`/api/webhooks/phone/twilio/ivr${message ? `?messageId=${encodeURIComponent(message.id)}` : ""}`);
+  const voice = new twilio.twiml.VoiceResponse();
+  const greeting = creds.ivrGreeting || "Thank you for contacting LWE. Press 1 to speak with our team.";
+  const gather = voice.gather({ numDigits: 1, action, method: "POST", timeout: 7 });
+  gather.say(greeting);
+  voice.say("We did not receive a selection. Please call again later.");
+  voice.hangup();
+  return twimlResponse(res, voice);
+}
+
+export async function twilioIvr(req: Request, res: Response) {
+  const creds = await verifyTwilioWebhook(req);
+  const messageId = typeof req.query.messageId === "string" ? req.query.messageId : "";
+  const callSid = String(req.body?.CallSid ?? "");
+  const digit = String(req.body?.Digits ?? "");
+  if (!messageId || !callSid) throw ApiError.badRequest("Twilio IVR request is missing call context");
+  const eventId = `${callSid}:ivr:${digit || "timeout"}`;
+  const log = await recordInbound("PHONE", "call.ivr", eventId, { messageId, callSid, digit: digit || "no input" });
+  if (log) await runLogged(log.id, () => updateTwilioCallMessage(messageId, { note: digit || "no input" }));
+  const voice = new twilio.twiml.VoiceResponse();
+  if (digit === "1" && creds.forwardToNumber) {
+    const dial = voice.dial({
+      callerId: creds.businessNumber,
+      ...(creds.recordCalls === "true" ? {
+        record: "record-from-answer",
+        recordingStatusCallback: twilioPublicUrl(`/api/webhooks/phone/twilio/recording?messageId=${encodeURIComponent(messageId)}`),
+        recordingStatusCallbackMethod: "POST",
+      } : {}),
+    });
+    dial.number(creds.forwardToNumber);
+  } else {
+    voice.say(digit === "1" ? "Thank you. Our team will call you back shortly." : "Thank you. Goodbye.");
+    voice.hangup();
+  }
+  return twimlResponse(res, voice);
+}
+
+export async function twilioStatus(req: Request, res: Response) {
+  await verifyTwilioWebhook(req);
+  const callSid = String(req.body?.CallSid ?? "");
+  const status = String(req.body?.CallStatus ?? "");
+  const messageId = typeof req.query.messageId === "string" ? req.query.messageId : "";
+  if (!callSid || !status || !messageId) throw ApiError.badRequest("Twilio status request is missing call context");
+  const seconds = Number(req.body?.CallDuration);
+  const duration = Number.isFinite(seconds) && seconds > 0 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : undefined;
+  const log = await recordInbound("PHONE", "call.status", `${callSid}:${status}`, {
+    messageId,
+    callSid,
+    status,
+    ...(duration ? { duration } : {}),
+    ...(req.body?.ErrorMessage ? { error: String(req.body.ErrorMessage).slice(0, 300) } : {}),
+  });
+  if (log) {
+    await runLogged(log.id, () => updateTwilioCallMessage(messageId, {
+      status,
+      duration,
+      error: req.body?.ErrorMessage ? String(req.body.ErrorMessage) : undefined,
+    }));
+  }
+  return res.sendStatus(204);
+}
+
+export async function twilioRecording(req: Request, res: Response) {
+  await verifyTwilioWebhook(req);
+  const callSid = String(req.body?.CallSid ?? "");
+  const recordingSid = String(req.body?.RecordingSid ?? "");
+  const messageId = typeof req.query.messageId === "string" ? req.query.messageId : "";
+  if (!callSid || !recordingSid || !messageId) throw ApiError.badRequest("Twilio recording callback is missing call context");
+  const url = typeof req.body?.RecordingUrl === "string" ? req.body.RecordingUrl : undefined;
+  const seconds = Number(req.body?.RecordingDuration);
+  const duration = Number.isFinite(seconds) && seconds > 0 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : undefined;
+  const log = await recordInbound("PHONE", "call.recording", `${callSid}:${recordingSid}`, {
+    messageId,
+    callSid,
+    recordingSid,
+    ...(url ? { recordingUrl: url } : {}),
+    ...(duration ? { duration } : {}),
+  });
+  if (log) await runLogged(log.id, () => updateTwilioCallMessage(messageId, { recordingUrl: url, duration }));
+  return res.sendStatus(204);
+}
+
 /** Re-runs a FAILED inbound event from its stored payload. */
 export async function retryEvent(req: Request, res: Response) {
   const log = await prisma.integrationLog.findUnique({ where: { id: req.params.id as string } });
@@ -100,6 +234,11 @@ export async function retryEvent(req: Request, res: Response) {
     if (log.eventType === "message") await processInboundMessage({ ...p, channel: log.channel as Channel, timestamp: new Date(p.timestamp) });
     else if (log.eventType === "leadgen") await handleLeadgen([p]);
     else if (log.eventType === "history") await handleGmailPush(String(p.historyId));
+    else if (log.eventType === "message.status") await applyStatusUpdates([p]);
+    else if (log.eventType === "call.inbound") await processInboundMessage({ ...p, channel: "PHONE", timestamp: new Date(p.timestamp) });
+    else if (log.eventType === "call.ivr") await updateTwilioCallMessage(String(p.messageId), { note: String(p.digit) });
+    else if (log.eventType === "call.status") await updateTwilioCallMessage(String(p.messageId), { status: String(p.status), duration: p.duration, error: p.error });
+    else if (log.eventType === "call.recording") await updateTwilioCallMessage(String(p.messageId), { recordingUrl: p.recordingUrl, duration: p.duration });
   });
   ok(res, await prisma.integrationLog.findUnique({ where: { id: log.id }, select: { id: true, status: true, error: true, attempts: true } }));
 }

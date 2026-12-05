@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Edit3, KeyRound, Plug, Plus, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
+import { Building2, Edit3, KeyRound, Plug, Plus, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
 import { Avatar, Badge, Button, Card, CardHeader, Checkbox, ConfirmDialog, EmptyState, ErrorState, Field, Input, Modal, PageHeader, Pagination, Select, Skeleton, Tabs } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
 import { ConnectionBadge } from "../../components/StatusBadge";
@@ -12,6 +12,7 @@ import { useApi } from "../../hooks/useApi";
 import { invalidateLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
 import { fmtDateTime, fmtInr, timeAgo } from "../../utils/format";
+import { HospitalModal } from "../hospitals/HospitalModal";
 
 function ProfileTab() {
   const { user } = useAuth();
@@ -141,10 +142,13 @@ function CredentialInput({ conn, f, value, onChange, onRemove }) {
     <Field label={f.label} hint={
       <span className="flex flex-wrap items-center gap-x-2">
         <span className={f.hasValue ? "text-emerald-700" : ""}>{saved}</span>
+        {f.help && <span>{f.help}</span>}
         {f.hasValue && f.source === "db" && <button type="button" className="font-semibold text-rose-600 hover:underline" onClick={onRemove}>Remove</button>}
       </span>
     }>
-      <Input
+      {f.type === "boolean" ? (
+        <Checkbox label={f.label} checked={(value ?? f.value ?? f.defaultValue) === "true"} onChange={(e) => onChange(e.target.checked ? "true" : "false")} />
+      ) : <Input
         type={f.secret ? "password" : "text"}
         // Stop the browser from autofilling the CRM login email/password into provider credentials.
         name={`${conn.channel.toLowerCase()}-${f.key}`}
@@ -155,7 +159,7 @@ function CredentialInput({ conn, f, value, onChange, onRemove }) {
         placeholder={f.secret ? (f.hasValue ? "Enter a new value to replace the saved one" : "Paste the value") : ""}
         value={value ?? (f.secret ? "" : f.value ?? "")}
         onChange={(e) => onChange(e.target.value)}
-      />
+      />}
     </Field>
   );
 }
@@ -173,31 +177,47 @@ function ChannelCard({ conn, onChanged }) {
     try {
       const r = await fn();
       if (r?.result) r.result.ok ? toast.success(`Connected: ${r.result.displayName ?? r.result.accountId ?? "verified"}`) : toast.error(r.result.error ?? "Verification failed", "Not connected");
+      if (kind === "del") r?.warning ? toast.error(r.warning, "Disconnected with warning") : toast.success("Channel disconnected.");
       setValues({});
       onChanged();
     } catch (e) { toast.error(e); } finally { setBusy(""); }
   };
+  const connectGmail = async () => {
+    setBusy("oauth");
+    try {
+      const { url } = await api.get("/channels/gmail/oauth/start");
+      window.location.assign(url);
+    } catch (e) { toast.error(e); setBusy(""); }
+  };
+  const canConnectGmail = conn.fields?.filter((f) => ["clientId", "clientSecret"].includes(f.key)).every((f) => f.hasValue);
   return (
     <Card>
       <CardHeader title={<span className="flex items-center gap-2"><ChannelIcon channel={conn.channel} className="h-5 w-5" />{CHANNELS[conn.channel]?.longLabel ?? CHANNELS[conn.channel]?.label}</span>} subtitle={conn.label} actions={<ConnectionBadge status={conn.status} />} />
       <div className="space-y-3 p-5">
-        {conn.displayName && <p className="text-sm text-slate-600">Account: <b>{conn.displayName}</b>{conn.lastVerifiedAt ? ` · verified ${timeAgo(conn.lastVerifiedAt)}` : ""}</p>}
+        {conn.displayName && <p className="text-sm text-slate-600">Account: <b>{conn.displayName}</b></p>}
+        {conn.lastVerifiedAt && <p className="text-xs text-slate-500">Last successful verification: {timeAgo(conn.lastVerifiedAt)}</p>}
         {conn.lastError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{conn.lastError}</p>}
         {(conn.warnings ?? []).map((w) => <p key={w} className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{w}</p>)}
-        {(conn.fields ?? []).filter((f) => !f.optional || f.key === "address").map((f) => (
+        {(conn.fields ?? []).filter((f) => (!f.optional || f.key === "address") && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
           <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />
         ))}
         {(conn.fields ?? []).some((f) => f.optional && f.key !== "address") && (
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
             <p className="text-[11px] font-semibold uppercase text-slate-500">Webhook settings – needed to receive incoming messages</p>
-            {(conn.fields ?? []).filter((f) => f.optional && f.key !== "address").map((f) => (
+            {(conn.fields ?? []).filter((f) => f.optional && f.key !== "address" && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
               <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />
             ))}
           </div>
         )}
         <div><p className="text-[11px] font-semibold uppercase text-slate-400">Webhook URL</p><p className="break-all font-mono text-xs text-slate-600">{conn.webhookUrl ?? "—"}</p></div>
+        {conn.channel === "GMAIL" && <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          <p>OAuth redirect URI: <span className="break-all font-mono">{conn.oauthCallbackUrl}</span></p>
+          <p className="mt-1">For incoming email, configure the Pub/Sub topic above, grant the Gmail API service agent publisher access, and set up authenticated push to the webhook URL above using that exact URL as its OIDC audience.</p>
+        </div>}
+        {conn.channel === "PHONE" && <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">Set the Twilio phone number Voice URL to the endpoint above using HTTP POST. Team members must add their E.164 phone numbers to their CRM profiles before placing calls. Call recording is opt-in; obtain the legally required consent.</p>}
         <div className="flex flex-wrap gap-2 pt-1">
           <Button variant="solid" icon={Plug} loading={busy === "save"} disabled={!dirty} onClick={() => run("save", () => api.put(`/channels/${conn.channel}`, { credentials: changed }))}>Save & verify</Button>
+          {conn.channel === "GMAIL" && <Button icon={Plug} loading={busy === "oauth"} disabled={!canConnectGmail || busy !== ""} onClick={connectGmail}>Connect Gmail</Button>}
           <Button icon={RotateCw} loading={busy === "verify"} disabled={!conn.configured} onClick={() => run("verify", () => api.post(`/channels/${conn.channel}/verify`))}>Re-verify</Button>
           {conn.configured && <Button variant="danger-ghost" icon={Trash2} onClick={() => setConfirm(true)}>Disconnect</Button>}
         </div>
@@ -307,28 +327,111 @@ function CatalogCard({ kind }) {
   );
 }
 
-function AuditTab() {
-  const [page, setPage] = useState(1);
-  const { data, meta, loading } = useApi("/audit-logs", { page });
+function HospitalCatalogCard() {
+  const { can } = useAuth();
+  const [refresh, setRefresh] = useState(0);
+  const [modal, setModal] = useState(null);
+  const { data, loading, error, reload } = useApi("/hospitals", { page: 1, pageSize: 200, _r: refresh });
+  const onSaved = () => { setModal(null); setRefresh((value) => value + 1); };
   return (
     <Card>
-      <CardHeader title="Audit log" subtitle="Security-relevant actions: sign-ins, exports, deletions, document access, permission changes" />
+      <CardHeader title={<span className="flex items-center gap-2"><Building2 className="h-4 w-4 text-indigo-500" />Hospitals</span>} actions={can("hospitals.write") && <Button size="sm" icon={Plus} onClick={() => setModal({})}>Add</Button>} />
+      <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto px-2 py-2">
+        {loading && !data ? <Skeleton className="m-3 h-32" />
+          : error ? <ErrorState error={error} onRetry={reload} />
+          : !data?.length ? <p className="px-3 py-4 text-sm text-slate-500">No hospitals yet.</p>
+          : data.map((hospital) => (
+            <div key={hospital.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+              <span className="min-w-0 flex-1 truncate font-semibold text-slate-800">{hospital.name}</span>
+              <span className="hidden text-xs text-slate-500 sm:block">{hospital.city} · {hospital.status.toLowerCase()} · {hospital.treatments.length} treatments</span>
+              {can("hospitals.write") && <Button size="icon-sm" variant="ghost" icon={Edit3} aria-label={`Edit ${hospital.name}`} onClick={() => setModal({ hospital })} />}
+            </div>
+          ))}
+      </div>
+      <HospitalModal open={!!modal} hospital={modal?.hospital} onClose={() => setModal(null)} onSaved={onSaved} />
+    </Card>
+  );
+}
+
+function AuditTab() {
+  const { can } = useAuth();
+  const toast = useToast();
+  const [page, setPage] = useState(1);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const { data, meta, loading, error, reload } = useApi("/audit-logs", { page });
+  const deletableRows = (data ?? []).filter((entry) => entry.action !== "audit_log.delete");
+  const allSelected = deletableRows.length > 0 && deletableRows.every((entry) => selectedIds.includes(entry.id));
+  const toggleAll = (checked) => setSelectedIds(checked ? deletableRows.map((entry) => entry.id) : []);
+  const toggleSelected = (id, checked) => setSelectedIds((ids) => checked ? [...ids, id] : ids.filter((value) => value !== id));
+  const removeSelected = async () => {
+    setDeleting(true);
+    try {
+      const result = await api.del("/audit-logs", { body: { ids: selectedIds } });
+      toast.success(`${result?.deleted ?? 0} audit entr${result?.deleted === 1 ? "y" : "ies"} deleted.`);
+      setSelectedIds([]);
+      setConfirmDelete(false);
+      if (selectedIds.length === (data ?? []).length && page > 1) setPage((value) => value - 1);
+      else reload();
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setDeleting(false);
+    }
+  };
+  return (
+    <Card>
+      <CardHeader
+        title="Audit log"
+        subtitle="Security-relevant actions: sign-ins, exports, deletions, document access, permission changes. Audit-log deletion events are retained."
+        actions={can("audit.delete")
+          ? <Button variant="danger" size="sm" icon={Trash2} disabled={!selectedIds.length} onClick={() => setConfirmDelete(true)}>Delete selected ({selectedIds.length})</Button>
+          : <p className="text-xs text-amber-700">Your role can view audit logs but does not have permission to delete them.</p>}
+      />
       <div className="overflow-x-auto p-2">
-        {loading && !data ? <Skeleton className="m-3 h-40" /> : (
+        {loading && !data ? <Skeleton className="m-3 h-40" /> : error ? <ErrorState error={error} onRetry={reload} /> : (
           <table className="w-full min-w-[640px] text-sm">
-            <thead className="text-left text-xs text-slate-500"><tr>{["Time", "User", "Action", "Entity", "IP"].map((h) => <th key={h} className="px-3 py-2 font-semibold">{h}</th>)}</tr></thead>
-            <tbody className="divide-y divide-slate-100">{(data ?? []).map((a) => <tr key={a.id}><td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{fmtDateTime(a.createdAt)}</td><td className="px-3 py-2">{a.user?.name ?? "System"}</td><td className="px-3 py-2"><Badge>{a.action}</Badge></td><td className="px-3 py-2 text-xs text-slate-600">{a.entity} {a.entityId ? `· ${a.entityId.slice(0, 10)}` : ""}</td><td className="px-3 py-2 text-xs text-slate-400">{a.ip}</td></tr>)}</tbody>
+            <thead className="text-left text-xs text-slate-500"><tr>
+              {can("audit.delete") && <th className="w-10 px-3 py-2"><Checkbox aria-label="Select all deletable audit entries on this page" checked={allSelected} onChange={(e) => toggleAll(e.target.checked)} /></th>}
+              {["Time", "User", "Action", "Entity", "IP"].map((h) => <th key={h} className="px-3 py-2 font-semibold">{h}</th>)}
+            </tr></thead>
+            <tbody className="divide-y divide-slate-100">{(data ?? []).map((a) => <tr key={a.id}>
+              {can("audit.delete") && <td className="px-3 py-2">{a.action !== "audit_log.delete" && <Checkbox aria-label={`Select audit entry ${a.action}`} checked={selectedIds.includes(a.id)} onChange={(e) => toggleSelected(a.id, e.target.checked)} />}</td>}
+              <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{fmtDateTime(a.createdAt)}</td><td className="px-3 py-2">{a.user?.name ?? "System"}</td><td className="px-3 py-2"><Badge>{a.action}</Badge></td><td className="px-3 py-2 text-xs text-slate-600">{a.entity} {a.entityId ? `· ${a.entityId.slice(0, 10)}` : ""}</td><td className="px-3 py-2 text-xs text-slate-400">{a.ip}</td>
+            </tr>)}</tbody>
           </table>
         )}
       </div>
-      <Pagination meta={meta} onPage={setPage} label="entries" />
+      <Pagination meta={meta} onPage={(nextPage) => { setSelectedIds([]); setPage(nextPage); }} label="entries" />
+      <ConfirmDialog
+        open={confirmDelete}
+        danger
+        title="Delete selected audit entries?"
+        confirmLabel={`Delete ${selectedIds.length} entr${selectedIds.length === 1 ? "y" : "ies"}`}
+        loading={deleting}
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={removeSelected}
+        message={`${selectedIds.length} selected entr${selectedIds.length === 1 ? "y will" : "ies will"} be permanently deleted. This cannot be undone. The deletion itself will be retained in the audit log.`}
+      />
     </Card>
   );
 }
 
 export default function SettingsPage() {
   const { can } = useAuth();
+  const toast = useToast();
   const [params, setParams] = useSearchParams();
+  const gmailResult = params.get("gmail");
+  useEffect(() => {
+    if (!gmailResult) return;
+    if (gmailResult === "connected") toast.success("Gmail connected and verified.");
+    else toast.error(params.get("reason") === "access_denied" ? "Gmail access was cancelled." : "Gmail could not be connected. Check the OAuth callback URL, scopes, and integration status.");
+    const next = new URLSearchParams(params);
+    next.delete("gmail");
+    next.delete("reason");
+    setParams(next, { replace: true });
+  }, [gmailResult, params, setParams, toast]);
   const tabs = [
     { key: "profile", label: "Profile", icon: UserCog, show: true },
     { key: "team", label: "Team & roles", icon: Users, show: can("users.manage") },
@@ -344,7 +447,7 @@ export default function SettingsPage() {
       {tab === "profile" && <ProfileTab />}
       {tab === "team" && <TeamTab />}
       {tab === "channels" && <ChannelsTab />}
-      {tab === "catalogues" && <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">{Object.keys(CATALOGS).map((k) => <CatalogCard key={k} kind={k} />)}</div>}
+      {tab === "catalogues" && <div className="grid grid-cols-1 gap-5 xl:grid-cols-4">{Object.keys(CATALOGS).map((k) => <CatalogCard key={k} kind={k} />)}<HospitalCatalogCard /></div>}
       {tab === "audit" && <AuditTab />}
     </div>
   );

@@ -27,13 +27,13 @@ export async function list(req: Request, res: Response) {
     return sendTable(res, q.format, `lwe-leads-${new Date().toISOString().slice(0, 10)}`, [
       { header: "Lead ID", key: "code" }, { header: "Patient", key: "patient", width: 26 }, { header: "Phone", key: "phone" },
       { header: "Email", key: "email", width: 26 }, { header: "Country", key: "country" }, { header: "Source", key: "source" },
-      { header: "Status", key: "status" }, { header: "Treatment", key: "treatment", width: 22 }, { header: "Owner", key: "owner" },
+      { header: "Status", key: "status" }, { header: "Treatment", key: "treatment", width: 22 }, { header: "Hospital", key: "hospital", width: 24 }, { header: "Owner", key: "owner" },
       { header: "Campaign", key: "campaign" }, { header: "Est. Value (INR)", key: "value" }, { header: "Created", key: "createdAt", width: 22 },
       { header: "Next Follow-up", key: "nextFollowUpAt", width: 22 },
     ], rows.map((l) => ({
       code: l.code, patient: l.patient.fullName, phone: l.patient.phone, email: l.patient.email, country: l.patient.country,
       source: l.source?.name ?? l.channel, status: leads.STATUS_LABEL[l.status], treatment: l.treatment?.name, owner: l.owner?.name,
-      campaign: l.campaign?.name, value: l.estimatedValueInr?.toString(), createdAt: l.createdAt, nextFollowUpAt: l.nextFollowUpAt,
+      hospital: l.hospital?.name, campaign: l.campaign?.name, value: l.estimatedValueInr?.toString(), createdAt: l.createdAt, nextFollowUpAt: l.nextFollowUpAt,
     })));
   }
 

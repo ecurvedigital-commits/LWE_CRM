@@ -1,7 +1,10 @@
+import crypto from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { providerFetch } from "./http.js";
-import type { ChannelAdapter, Credentials, InboundMessage } from "./types.js";
+import type { ChannelAdapter, Credentials, InboundMessage, OutboundAttachment } from "./types.js";
 
 async function accessToken(c: Credentials) {
+  if (!c.clientId || !c.clientSecret || !c.refreshToken) throw new Error("Connect Gmail with OAuth before verifying or sending");
   const r = await providerFetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -10,8 +13,8 @@ async function accessToken(c: Credentials) {
   return r.access_token as string;
 }
 
-const gapi = (path: string, token: string, init: RequestInit = {}) =>
-  providerFetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init.headers ?? {}) } });
+const gapi = (path: string, token: string, init: RequestInit = {}, opts: { retries?: number; timeoutMs?: number } = {}) =>
+  providerFetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init.headers ?? {}) } }, opts);
 
 const header = (msg: any, name: string) => msg.payload?.headers?.find((h: any) => h.name.toLowerCase() === name.toLowerCase())?.value as string | undefined;
 
@@ -23,6 +26,33 @@ function textBody(part: any): string {
     if (t) return t;
   }
   return "";
+}
+
+function attachments(part: any, messageId: string): NonNullable<InboundMessage["attachments"]> {
+  const found: NonNullable<InboundMessage["attachments"]> = [];
+  if (part?.body?.attachmentId && part.filename) {
+    found.push({
+      name: part.filename,
+      mimeType: part.mimeType,
+      providerMediaId: part.body.attachmentId,
+      providerMessageId: messageId,
+    });
+  }
+  for (const child of part?.parts ?? []) found.push(...attachments(child, messageId));
+  return found;
+}
+
+function safeFilename(filename: string) {
+  return filename.replace(/[\x00-\x1f\x7f"\\/]/g, "_").slice(0, 180) || "attachment";
+}
+
+function safeHeaderValue(value: string, label: string) {
+  if (/[\x00-\x1f\x7f]/.test(value)) throw new Error(`Email ${label} contains invalid header characters`);
+  return value;
+}
+
+function wrapBase64(value: string) {
+  return value.match(/.{1,76}/g)?.join("\r\n") ?? "";
 }
 
 function parseFrom(from = "") {
@@ -51,10 +81,33 @@ export async function fetchGmailHistory(c: Credentials, startHistoryId: string):
       subject: header(msg, "Subject"),
       body: (textBody(msg.payload) || msg.snippet || "").trim().slice(0, 20000),
       kind: "EMAIL",
+      attachments: attachments(msg.payload, msg.id),
       timestamp: msg.internalDate ? new Date(Number(msg.internalDate)) : new Date(),
     });
   }
   return { messages, latestHistoryId: String(hist.historyId ?? startHistoryId) };
+}
+
+export async function fetchGmailAttachment(c: Credentials, messageId: string, attachmentId: string) {
+  const token = await accessToken(c);
+  const data = await gapi(`messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, token);
+  if (typeof data.data !== "string") throw new Error("Gmail attachment data is unavailable");
+  return Buffer.from(data.data, "base64url");
+}
+
+export async function startGmailWatch(c: Credentials) {
+  if (!c.pubsubTopic) return null;
+  const token = await accessToken(c);
+  const response = await gapi("watch", token, {
+    method: "POST",
+    body: JSON.stringify({ topicName: c.pubsubTopic, labelIds: ["INBOX"], labelFilterBehavior: "include" }),
+  });
+  return { historyId: String(response.historyId), expiration: String(response.expiration) };
+}
+
+export async function stopGmailWatch(c: Credentials) {
+  const token = await accessToken(c);
+  await gapi("stop", token, { method: "POST" });
 }
 
 export const gmailAdapter: ChannelAdapter = {
@@ -66,11 +119,12 @@ export const gmailAdapter: ChannelAdapter = {
     { key: "address", label: "Shared inbox address", secret: false, envVar: "GMAIL_ADDRESS", optional: true },
     { key: "clientId", label: "OAuth client ID", secret: false, envVar: "GMAIL_CLIENT_ID" },
     { key: "clientSecret", label: "OAuth client secret", secret: true, envVar: "GMAIL_CLIENT_SECRET" },
-    { key: "refreshToken", label: "OAuth refresh token (gmail.modify scope)", secret: true, envVar: "GMAIL_REFRESH_TOKEN" },
-    { key: "pubsubToken", label: "Pub/Sub push verify token (any text, added to the push URL)", secret: true, envVar: "GMAIL_PUBSUB_VERIFY_TOKEN", optional: true },
+    { key: "refreshToken", label: "OAuth refresh token", secret: true, envVar: "GMAIL_REFRESH_TOKEN", optional: true },
+    { key: "pubsubTopic", label: "Google Cloud Pub/Sub topic", secret: false, envVar: "GMAIL_PUBSUB_TOPIC", optional: true },
+    { key: "pubsubServiceAccountEmail", label: "Pub/Sub push service account email", secret: false, envVar: "GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL", optional: true },
   ],
   async verify(c) {
-    if (!c.clientId || !c.clientSecret || !c.refreshToken) return { ok: false, error: "Client ID, client secret and refresh token are required" };
+    if (!c.clientId || !c.clientSecret || !c.refreshToken) return { ok: false, error: "Set your OAuth client ID and secret, then use Connect Gmail to authorize access" };
     try {
       const token = await accessToken(c);
       const profile = await gapi("profile", token);
@@ -79,12 +133,42 @@ export const gmailAdapter: ChannelAdapter = {
       return { ok: false, error: (e as Error).message };
     }
   },
-  async send(c, to, body) {
+  async send(c, to, body, files?: OutboundAttachment[]) {
     const token = await accessToken(c);
     if (!to.contactHandle) throw new Error("Recipient email is unknown");
     const subject = to.subject ? (to.subject.startsWith("Re:") ? to.subject : `Re: ${to.subject}`) : "LWE Medical Tourism";
-    const mime = [`To: ${to.contactHandle}`, `Subject: ${subject}`, "Content-Type: text/plain; charset=UTF-8", "", body].join("\r\n");
-    const r = await gapi("messages/send", token, { method: "POST", body: JSON.stringify({ raw: Buffer.from(mime).toString("base64url"), ...(to.threadId.startsWith("new:") ? {} : { threadId: to.threadId }) }) });
+    const recipient = safeHeaderValue(to.contactHandle, "recipient");
+    const safeSubject = safeHeaderValue(subject, "subject");
+    const headers = [`To: ${recipient}`, `Subject: ${safeSubject}`, "MIME-Version: 1.0"];
+    if (!files?.length) {
+      headers.push("Content-Type: text/plain; charset=UTF-8");
+      headers.push("", body);
+    } else {
+      const totalBytes = files.reduce((total, file) => total + file.size, 0);
+      if (totalBytes > 18 * 1024 * 1024) throw new Error("Gmail attachments must total 18 MB or less");
+      const boundary = `lwe-${crypto.randomBytes(18).toString("hex")}`;
+      headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`, "", `--${boundary}`, "Content-Type: text/plain; charset=UTF-8", "", body);
+      for (const file of files) {
+        const content = wrapBase64((await readFile(file.path)).toString("base64"));
+        headers.push(
+          `--${boundary}`,
+          `Content-Type: ${file.mimeType}; name="${safeFilename(file.name)}"`,
+          `Content-Disposition: attachment; filename="${safeFilename(file.name)}"`,
+          "Content-Transfer-Encoding: base64",
+          "",
+          content,
+        );
+      }
+      headers.push(`--${boundary}--`, "");
+    }
+    if (to.threadId && !to.threadId.startsWith("new:")) {
+      const thread = await gapi(`threads/${encodeURIComponent(to.threadId)}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=Subject`, token);
+      const latest = [...(thread.messages ?? [])].reverse().find((message: any) => header(message, "Message-ID"));
+      const inReplyTo = latest && header(latest, "Message-ID");
+      if (inReplyTo) headers.splice(2, 0, `In-Reply-To: ${inReplyTo}`, `References: ${inReplyTo}`);
+    }
+    const mime = headers.join("\r\n");
+    const r = await gapi("messages/send", token, { method: "POST", body: JSON.stringify({ raw: Buffer.from(mime).toString("base64url"), ...(to.threadId.startsWith("new:") ? {} : { threadId: to.threadId }) }) }, { retries: 0 });
     return { externalId: r.id };
   },
 };

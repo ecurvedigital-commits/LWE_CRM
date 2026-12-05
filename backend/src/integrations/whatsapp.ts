@@ -1,5 +1,7 @@
-import { graphGet, graphPost } from "./meta.js";
-import type { ChannelAdapter } from "./types.js";
+import { readFile } from "node:fs/promises";
+import { graphGet, graphPost, graphUrl } from "./meta.js";
+import { providerFetch } from "./http.js";
+import type { ChannelAdapter, OutboundAttachment } from "./types.js";
 
 export const whatsappAdapter: ChannelAdapter = {
   channel: "WHATSAPP",
@@ -8,7 +10,7 @@ export const whatsappAdapter: ChannelAdapter = {
   docsUrl: "https://developers.facebook.com/docs/whatsapp/cloud-api",
   credentialFields: [
     { key: "phoneNumberId", label: "Phone number ID", secret: false, envVar: "WHATSAPP_PHONE_NUMBER_ID" },
-    { key: "accessToken", label: "Permanent access token (System User)", secret: true, envVar: "WHATSAPP_ACCESS_TOKEN" },
+    { key: "accessToken", label: "Permanent access token (System User)", secret: true, envVar: "WHATSAPP_ACCESS_TOKEN", help: "Use a system-user token with whatsapp_business_messaging permission for production." },
     { key: "appSecret", label: "Meta App Secret (verifies incoming webhooks)", secret: true, envVar: "META_APP_SECRET", optional: true },
     { key: "verifyToken", label: "Webhook verify token (any text, also entered in Meta)", secret: true, envVar: "META_WEBHOOK_VERIFY_TOKEN", optional: true },
   ],
@@ -21,7 +23,34 @@ export const whatsappAdapter: ChannelAdapter = {
       return { ok: false, error: (e as Error).message };
     }
   },
-  async send(c, to, body) {
+  async send(c, to, body, files?: OutboundAttachment[]) {
+    if (files?.length) {
+      if (files.length !== 1) throw new Error("WhatsApp sends one media attachment per message");
+      const file = files[0];
+      const mediaType = file.mimeType.startsWith("image/") ? "image" : file.mimeType === "application/pdf" || file.mimeType.startsWith("application/") ? "document" : "";
+      if (!mediaType) throw new Error("WhatsApp supports image and document attachments for this CRM");
+      const form = new FormData();
+      form.append("messaging_product", "whatsapp");
+      form.append("type", file.mimeType);
+      form.append("file", new Blob([new Uint8Array(await readFile(file.path))], { type: file.mimeType }), file.name);
+      const uploaded = await providerFetch(graphUrl(`${c.phoneNumberId}/media`), {
+        method: "POST",
+        headers: { Authorization: `Bearer ${c.accessToken}` },
+        body: form,
+      }, { retries: 0 });
+      if (!uploaded?.id) throw new Error("WhatsApp did not return an uploaded media ID");
+      const media: Record<string, unknown> = { id: uploaded.id };
+      if (body && mediaType !== "document") media.caption = body;
+      if (body && mediaType === "document") media.caption = body;
+      const r = await graphPost(`${c.phoneNumberId}/messages`, c.accessToken, {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: to.threadId.replace(/^\+/, ""),
+        type: mediaType,
+        [mediaType]: { ...media, ...(mediaType === "document" ? { filename: file.name } : {}) },
+      });
+      return { externalId: r?.messages?.[0]?.id };
+    }
     const r = await graphPost(`${c.phoneNumberId}/messages`, c.accessToken, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
@@ -32,3 +61,37 @@ export const whatsappAdapter: ChannelAdapter = {
     return { externalId: r?.messages?.[0]?.id };
   },
 };
+
+export async function fetchWhatsAppMedia(creds: Record<string, string>, mediaId: string) {
+  const metadata = await graphGet(encodeURIComponent(mediaId), creds.accessToken);
+  if (typeof metadata.url !== "string") throw new Error("WhatsApp media URL is unavailable");
+  const mediaUrl = new URL(metadata.url);
+  if (!["fbcdn.net", "fbsbx.com", "facebook.com"].some((domain) => mediaUrl.hostname === domain || mediaUrl.hostname.endsWith(`.${domain}`))) {
+    throw new Error("Meta returned an unexpected media host");
+  }
+  const maxBytes = 100 * 1024 * 1024;
+  const declaredBytes = Number(metadata.file_size);
+  if (declaredBytes > maxBytes) throw new Error("WhatsApp media exceeds the download limit");
+  let response: Response;
+  try {
+    response = await fetch(mediaUrl, { headers: { Authorization: `Bearer ${creds.accessToken}` }, signal: AbortSignal.timeout(30_000) });
+  } catch {
+    throw new Error("Could not retrieve WhatsApp media from Meta");
+  }
+  if (!response.ok || !response.body) throw new Error(`Meta media download failed (${response.status})`);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    const bytes = Buffer.from(chunk);
+    size += bytes.length;
+    if (size > maxBytes) {
+      await response.body.cancel();
+      throw new Error("WhatsApp media exceeds the download limit");
+    }
+    chunks.push(bytes);
+  }
+  return {
+    buffer: Buffer.concat(chunks),
+    mimeType: typeof metadata.mime_type === "string" ? metadata.mime_type : "application/octet-stream",
+  };
+}

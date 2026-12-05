@@ -63,6 +63,33 @@ export function AssignModal({ lead, open, onClose, onSaved }) {
   );
 }
 
+export function AssignHospitalModal({ lead, onClose, onSaved }) {
+  const toast = useToast();
+  const { hospitals = [] } = useLookups("hospitals");
+  const [hospitalId, setHospitalId] = useState(lead?.hospitalId ?? "");
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    try {
+      const saved = await api.put(`/leads/${lead.id}`, { hospitalId: hospitalId || null });
+      toast.success(hospitalId ? `Assigned to ${saved.hospital?.name ?? "hospital"}.` : "Hospital assignment removed.");
+      onSaved?.(saved);
+    } catch (e) { toast.error(e); } finally { setSaving(false); }
+  };
+  return (
+    <Modal open onClose={onClose} size="sm" title="Assign hospital" subtitle={lead ? `${lead.patient?.fullName} · ${lead.code}` : ""}
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="solid" loading={saving} onClick={save}>Save hospital</Button></>}>
+      <Field label="Primary hospital" hint="A lead can have one primary hospital. Treatment plans can reference their own hospitals.">
+        <Select value={hospitalId} onChange={(e) => setHospitalId(e.target.value)}>
+          <option value="">No hospital assigned</option>
+          {lead?.hospitalId && !hospitals.some((hospital) => hospital.id === lead.hospitalId) && <option value={lead.hospitalId}>{lead.hospital?.name ?? "Current hospital"} · inactive</option>}
+          {hospitals.map((hospital) => <option key={hospital.id} value={hospital.id}>{hospital.name} · {hospital.city}</option>)}
+        </Select>
+      </Field>
+    </Modal>
+  );
+}
+
 export function NoteModal({ lead, open, onClose, onSaved }) {
   const toast = useToast();
   const [note, setNote] = useState("");
@@ -82,21 +109,20 @@ export function NoteModal({ lead, open, onClose, onSaved }) {
   );
 }
 
-const FU_TYPE_FOR_CHANNEL = { WHATSAPP: "WHATSAPP", GMAIL: "EMAIL", INSTAGRAM: "OTHER", FACEBOOK: "OTHER" };
 const DEFAULT_MESSAGE = "Hello {firstName}, this is LWE following up on your enquiry ({leadCode}). Do you have any questions about {treatment}? We are happy to help.";
 const nextHour = (days) => { const t = new Date(Date.now() + days * 86400000); t.setMinutes(0, 0, 0); return t; };
 let rowSeq = 0;
-const newRow = (dueAt, message = "") => ({ key: ++rowSeq, dueAt, message });
+const newRow = (dueAt, message = "", type = "CALL", sendChannel = "WHATSAPP", isExisting = false) => ({ key: ++rowSeq, dueAt, message, type, sendChannel, isExisting });
 
 /**
- * Create or reschedule a follow-up. Pass `followUp` to edit; `lead` to create.
- * When creating, several dates can be added at once, and each can automatically send the patient a message.
+ * Create or edit follow-ups. Each date is saved as its own follow-up and can use
+ * its own type, channel, and message.
  */
 export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
   const toast = useToast();
   const { can, user } = useAuth();
   const { users = [] } = useLookups("users");
-  const [f, setF] = useState({ type: "CALL", notes: "", assignedToId: "", autoSend: false, sendChannel: "WHATSAPP", message: "" });
+  const [f, setF] = useState({ notes: "", assignedToId: "", autoSend: false });
   const [rows, setRows] = useState([]);
   const [repeat, setRepeat] = useState({ every: 3, times: 3 });
   const [error, setError] = useState("");
@@ -105,53 +131,76 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
     if (!open) return;
     setError("");
     if (followUp) {
-      setF({ type: followUp.type, notes: followUp.notes ?? "", assignedToId: followUp.assignedToId ?? "", autoSend: !!followUp.autoSend, sendChannel: followUp.sendChannel ?? "WHATSAPP", message: followUp.message ?? "" });
-      setRows([newRow(toLocalInput(followUp.dueAt))]);
+      setF({ notes: followUp.notes ?? "", assignedToId: followUp.assignedToId ?? "", autoSend: !!followUp.autoSend });
+      setRows([newRow(toLocalInput(followUp.dueAt), followUp.message ?? "", followUp.type, followUp.sendChannel ?? "WHATSAPP", true)]);
     } else {
-      setF({ type: "CALL", notes: "", assignedToId: lead?.ownerId ?? user?.id ?? "", autoSend: false, sendChannel: "WHATSAPP", message: DEFAULT_MESSAGE });
-      setRows([newRow(toLocalInput(nextHour(1)))]);
+      setF({ notes: "", assignedToId: lead?.ownerId ?? user?.id ?? "", autoSend: false });
+      setRows([newRow(toLocalInput(nextHour(1)), DEFAULT_MESSAGE)]);
     }
   }, [open, followUp, lead, user]);
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
   const setRow = (key, k, v) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, [k]: v } : r)));
   const addRow = () => setRows((rs) => {
     const last = rs.length ? new Date(rs[rs.length - 1].dueAt || Date.now()) : nextHour(1);
-    return [...rs, newRow(toLocalInput(new Date(last.getTime() + 86400000)))];
+    const previous = rs[rs.length - 1];
+    return [...rs, newRow(toLocalInput(new Date(last.getTime() + 86400000)), previous?.message ?? DEFAULT_MESSAGE, previous?.type ?? "CALL", previous?.sendChannel ?? "WHATSAPP")];
   });
   const addRepeat = () => {
     const every = Math.max(1, Number(repeat.every) || 1);
     const times = Math.min(30, Math.max(1, Number(repeat.times) || 1));
+    const remaining = 30 - rows.length;
+    if (times > remaining) {
+      setError(`Only ${remaining} more date${remaining === 1 ? "" : "s"} can be added (30 maximum).`);
+      return;
+    }
+    setError("");
     setRows((rs) => {
       const base = rs.length && rs[rs.length - 1].dueAt ? new Date(rs[rs.length - 1].dueAt) : nextHour(0);
-      const extra = Array.from({ length: times }, (_, i) => newRow(toLocalInput(new Date(base.getTime() + (i + 1) * every * 86400000))));
-      return [...rs, ...extra].slice(0, 30);
+      const previous = rs[rs.length - 1];
+      const extra = Array.from({ length: times }, (_, i) => newRow(toLocalInput(new Date(base.getTime() + (i + 1) * every * 86400000)), previous?.message ?? DEFAULT_MESSAGE, previous?.type ?? "CALL", previous?.sendChannel ?? "WHATSAPP"));
+      return [...rs, ...extra];
     });
   };
 
   const save = async () => {
     const filled = rows.filter((r) => r.dueAt);
     if (!filled.length) return setError("Choose at least one date and time.");
-    if (f.autoSend && filled.some((r) => !(r.message.trim() || f.message.trim()))) return setError("Write the message to send (or a message for each date).");
+    if (f.autoSend && filled.some((r) => !r.sendChannel || !r.message.trim())) return setError("Choose a message channel and write a message for every date.");
     if (f.autoSend && filled.some((r) => new Date(r.dueAt) < new Date(Date.now() - 60000)) && !window.confirm("Some dates are in the past – those messages will be sent right away. Continue?")) return;
     setSaving(true);
     try {
       const common = {
-        type: f.autoSend ? FU_TYPE_FOR_CHANNEL[f.sendChannel] ?? f.type : f.type,
         notes: f.notes || undefined,
         assignedToId: f.assignedToId || null,
         autoSend: f.autoSend,
-        sendChannel: f.autoSend ? f.sendChannel : undefined,
-        message: f.message.trim() || undefined,
       };
+      const schedule = filled.map((row) => ({
+        dueAt: new Date(row.dueAt).toISOString(),
+        type: row.type,
+        ...(f.autoSend ? { sendChannel: row.sendChannel, message: row.message.trim() } : {}),
+      }));
       let r;
       if (followUp) {
-        r = await api.put(`/followups/${followUp.id}`, { ...common, dueAt: new Date(filled[0].dueAt).toISOString(), notes: f.notes || null, sendChannel: f.autoSend ? f.sendChannel : null, message: f.message.trim() || null });
-        toast.success("Follow-up saved.");
+        if (filled.length === 1) {
+          const row = filled[0];
+          r = await api.put(`/followups/${followUp.id}`, {
+            ...common,
+            dueAt: schedule[0].dueAt,
+            type: row.type,
+            notes: f.notes || null,
+            sendChannel: f.autoSend ? row.sendChannel : null,
+            message: f.autoSend ? row.message.trim() : null,
+          });
+        } else {
+          r = await api.put(`/followups/${followUp.id}`, { ...common, notes: f.notes || null, schedule });
+        }
+        toast.success(filled.length > 1 ? `${filled.length} follow-ups saved.` : "Follow-up saved.");
       } else if (filled.length === 1) {
-        r = await api.post("/followups", { ...common, leadId: lead.id, dueAt: new Date(filled[0].dueAt).toISOString(), message: filled[0].message.trim() || common.message });
+        const row = filled[0];
+        r = await api.post("/followups", { ...common, type: row.type, ...(f.autoSend ? { sendChannel: row.sendChannel, message: row.message.trim() } : {}), leadId: lead.id, dueAt: schedule[0].dueAt });
         toast.success(f.autoSend ? "Automatic message scheduled." : "Follow-up scheduled.");
       } else {
-        r = await api.post("/followups", { ...common, leadId: lead.id, schedule: filled.map((x) => ({ dueAt: new Date(x.dueAt).toISOString(), message: x.message.trim() || undefined })) });
+        r = await api.post("/followups", { ...common, leadId: lead.id, schedule });
         toast.success(`${filled.length} ${f.autoSend ? "automatic messages" : "follow-ups"} scheduled.`);
       }
       onSaved?.(r);
@@ -160,12 +209,9 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
   const patientName = followUp?.lead?.patient?.fullName ?? lead?.patient?.fullName;
   return (
     <Modal open={open} onClose={onClose} size="md" title={followUp ? "Edit follow-up" : "Schedule follow-ups"} subtitle={patientName}
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="solid" loading={saving} onClick={save}>{followUp ? "Save" : rows.length > 1 ? `Schedule ${rows.filter((r) => r.dueAt).length}` : "Schedule"}</Button></>}>
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="solid" loading={saving} onClick={save}>{followUp ? rows.length > 1 ? `Save ${rows.length} dates` : "Save" : rows.length > 1 ? `Schedule ${rows.filter((r) => r.dueAt).length}` : "Schedule"}</Button></>}>
       <div className="space-y-4">
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Type" className="col-span-2 sm:col-span-1">
-            <Select value={f.autoSend ? FU_TYPE_FOR_CHANNEL[f.sendChannel] ?? f.type : f.type} onChange={set("type")} disabled={f.autoSend}>{FOLLOWUP_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}</Select>
-          </Field>
           <Field label="Assigned to" className="col-span-2 sm:col-span-1">
             <Select value={f.assignedToId} onChange={set("assignedToId")} disabled={!can("leads.assign")}>
               {users.filter((u) => can("leads.assign") || u.id === f.assignedToId || u.id === user?.id).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
@@ -179,42 +225,51 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
             <span>Send the patient a message automatically at each date<span className="block text-xs font-normal text-slate-500">The follow-up is marked complete when the message is sent. If sending fails it is retried, then you are notified.</span></span>
           </label>
           {f.autoSend && (
-            <div className="mt-3 space-y-3">
-              <Field label="Send through"><Select value={f.sendChannel} onChange={set("sendChannel")}>{AUTO_SEND_CHANNELS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</Select></Field>
-              <Field label="Message" hint="Placeholders: {name}, {firstName}, {leadCode}, {treatment}. A date below can have its own message instead.">
-                <Textarea value={f.message} onChange={set("message")} className="min-h-[90px]" maxLength={4000} />
-              </Field>
-              {f.sendChannel === "WHATSAPP" && <p className="text-xs text-amber-700">WhatsApp only delivers free-text messages if the patient wrote to you in the last 24 hours. Outside that window Meta rejects the message and the error is shown on the follow-up.</p>}
+            <div className="mt-3">
+              <p className="text-xs text-slate-600">Choose a channel and write a message for each date below. Each one is sent at its scheduled time.</p>
             </div>
           )}
         </div>
 
         <div>
-          <p className="mb-1.5 text-xs font-semibold text-slate-700">{followUp ? "Date & time" : `Dates & times (${rows.length})`}</p>
+          <p className="mb-1.5 text-xs font-semibold text-slate-700">{`Dates & follow-ups (${rows.length})`}</p>
           <div className="space-y-2">
             {rows.map((r, idx) => (
               <div key={r.key} className="rounded-lg border border-slate-200 p-2">
-                <div className="flex items-center gap-2">
-                  <span className="w-5 text-center text-xs font-semibold text-slate-400">{idx + 1}</span>
-                  <Input type="datetime-local" value={r.dueAt} onChange={(e) => setRow(r.key, "dueAt", e.target.value)} className="flex-1" aria-label={`Date ${idx + 1}`} />
-                  {!followUp && rows.length > 1 && <Button size="sm" variant="danger-ghost" icon={Trash2} aria-label={`Remove date ${idx + 1}`} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))} />}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <Field label={followUp && r.isExisting ? "Current follow-up date" : `Date ${idx + 1}`} className="sm:col-span-2">
+                    <div className="flex items-center gap-2">
+                      <Input type="datetime-local" value={r.dueAt} onChange={(e) => setRow(r.key, "dueAt", e.target.value)} className="flex-1" aria-label={`Date ${idx + 1}`} />
+                      {rows.length > 1 && (!followUp || !r.isExisting) && <Button size="sm" variant="danger-ghost" icon={Trash2} aria-label={`Remove date ${idx + 1}`} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))} />}
+                    </div>
+                  </Field>
+                  <Field label="Follow-up type">
+                    <Select value={r.type} onChange={(e) => setRow(r.key, "type", e.target.value)}>{FOLLOWUP_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}</Select>
+                  </Field>
+                  {f.autoSend && <Field label="Send through">
+                    <Select value={r.sendChannel} onChange={(e) => setRow(r.key, "sendChannel", e.target.value)}>{AUTO_SEND_CHANNELS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</Select>
+                  </Field>}
                 </div>
-                {f.autoSend && !followUp && (
-                  <Input className="mt-2" value={r.message} onChange={(e) => setRow(r.key, "message", e.target.value)} placeholder="Own message for this date (optional – otherwise the message above)" maxLength={4000} />
+                {f.autoSend && (
+                  <>
+                    {r.sendChannel === "WHATSAPP" && <p className="mt-2 text-xs text-amber-700">WhatsApp free-text is only delivered if the patient messaged you within the last 24 hours.</p>}
+                    <Field label="Message for this date" hint="Placeholders: {name}, {firstName}, {leadCode}, {treatment}." className="mt-2">
+                      <Textarea value={r.message} onChange={(e) => setRow(r.key, "message", e.target.value)} placeholder="Write the message to send on this date" className="min-h-[80px]" maxLength={4000} />
+                    </Field>
+                  </>
                 )}
               </div>
             ))}
           </div>
-          {!followUp && (
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-              <Button size="sm" icon={Plus} onClick={addRow} disabled={rows.length >= 30}>Add date</Button>
-              <span className="text-slate-400">or repeat every</span>
-              <Input type="number" min={1} max={60} value={repeat.every} onChange={(e) => setRepeat((s) => ({ ...s, every: e.target.value }))} className="w-16" aria-label="Every N days" />
-              <span className="text-slate-500">days ×</span>
-              <Input type="number" min={1} max={30} value={repeat.times} onChange={(e) => setRepeat((s) => ({ ...s, times: e.target.value }))} className="w-16" aria-label="Number of times" />
-              <Button size="sm" onClick={addRepeat} disabled={rows.length >= 30}>Add</Button>
-            </div>
-          )}
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+            <Button size="sm" icon={Plus} onClick={addRow} disabled={rows.length >= 30}>Add date</Button>
+            <span className="text-slate-500">Repeat every</span>
+            <Input type="number" min={1} max={60} value={repeat.every} onChange={(e) => setRepeat((s) => ({ ...s, every: e.target.value }))} className="w-16" aria-label="Days between follow-ups" />
+            <span className="text-slate-500">days; add</span>
+            <Input type="number" min={1} max={Math.max(1, 30 - rows.length)} value={repeat.times} onChange={(e) => setRepeat((s) => ({ ...s, times: e.target.value }))} className="w-16" aria-label="Number of additional dates" />
+            <span className="text-slate-500">dates</span>
+            <Button size="sm" onClick={addRepeat} disabled={rows.length >= 30}>Add repeating dates</Button>
+          </div>
         </div>
 
         <Field label="Internal notes"><Textarea value={f.notes} onChange={set("notes")} placeholder="For your team – not sent to the patient" className="min-h-[60px]" /></Field>

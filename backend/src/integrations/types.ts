@@ -8,6 +8,8 @@ export interface CredentialField {
   secret: boolean;
   envVar: string;
   help?: string;
+  type?: "text" | "boolean";
+  defaultValue?: string;
   /** Not needed to send/receive through the provider API (e.g. webhook secrets, Gmail address). */
   optional?: boolean;
 }
@@ -15,6 +17,7 @@ export interface CredentialField {
 /** A message received from any provider, normalised for the inbox. */
 export interface InboundMessage {
   channel: Channel;
+  direction?: "INBOUND" | "OUTBOUND";
   externalEventId: string; // provider message id – used for dedupe
   threadId: string; // provider conversation key
   contactName: string;
@@ -26,7 +29,7 @@ export interface InboundMessage {
   body: string;
   kind?: MessageKind;
   subject?: string;
-  attachments?: { name: string; mimeType?: string; url?: string; providerMediaId?: string }[];
+  attachments?: { name: string; mimeType?: string; url?: string; providerMediaId?: string; providerMessageId?: string }[];
   timestamp: Date;
 }
 
@@ -44,9 +47,12 @@ export interface InboundLead {
 }
 
 export interface StatusUpdate {
-  externalId: string;
+  externalId?: string;
   status: "SENT" | "DELIVERED" | "READ" | "FAILED";
   error?: string;
+  channel?: Channel;
+  threadId?: string;
+  timestamp?: Date;
 }
 
 export interface VerifyResult {
@@ -62,6 +68,13 @@ export interface OutboundTarget {
   subject?: string | null;
 }
 
+export interface OutboundAttachment {
+  path: string;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface ChannelAdapter {
   channel: Channel;
   label: string;
@@ -71,7 +84,7 @@ export interface ChannelAdapter {
   /** Calls the real provider API with the credentials. Never fakes success. */
   verify(creds: Credentials): Promise<VerifyResult>;
   /** Sends an outbound message. Throws IntegrationError on failure. */
-  send?(creds: Credentials, to: OutboundTarget, body: string): Promise<{ externalId: string }>;
+  send?(creds: Credentials, to: OutboundTarget, body: string, attachments?: OutboundAttachment[]): Promise<{ externalId: string }>;
 }
 
 export class IntegrationError extends Error {

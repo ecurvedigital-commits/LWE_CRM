@@ -243,7 +243,8 @@ export default function LeadDetailPage() {
           <Card>
             <CardHeader title="Enquiry" />
             <dl className="grid grid-cols-2 gap-4 p-5">
-              <Info label="Treatment">{lead.treatment?.name}</Info><Info label="Category">{lead.treatment?.category}</Info>
+              <Info label="Treatment">{lead.treatment?.name}</Info><Info label="Primary hospital">{lead.hospital?.name}</Info>
+              {lead.hospital?.city && <Info label="Hospital city">{lead.hospital.city}</Info>}<Info label="Category">{lead.treatment?.category}</Info>
               <Info label="Lead owner">{lead.owner?.name ?? "Unassigned"}</Info><Info label="Campaign">{lead.campaign?.name}</Info>
               <Info label="Estimated value">{lead.estimatedValueInr ? fmtInr(lead.estimatedValueInr, { compact: false }) : null}</Info><Info label="First response">{lead.firstResponseAt ? timeAgo(lead.firstResponseAt) : "Not yet"}</Info>
               <div className="col-span-2"><Info label="Details"><span className="whitespace-pre-wrap">{lead.enquiry}</span></Info></div>
@@ -364,7 +365,7 @@ export default function LeadDetailPage() {
       <LeadFormModal open={modal === "edit"} lead={lead} onClose={() => setModal(null)} onSaved={refresh} />
       <StatusModal open={modal === "status"} lead={lead} onClose={() => setModal(null)} onSaved={refresh} />
       <AssignModal open={modal === "assign"} lead={lead} onClose={() => setModal(null)} onSaved={refresh} />
-      <NoteModal open={modal === "note"} lead={lead} onClose={() => setModal(null)} onSaved={refresh} />
+      <NoteModal open={modal === "note"} lead={lead} onClose={() => setModal(null)} onSaved={() => { setTab("timeline"); refresh(); }} />
       <FollowUpModal open={modal === "followup" || modal?.type === "reschedule"} lead={lead} followUp={modal?.fu && modal.type === "reschedule" ? modal.fu : undefined} onClose={() => setModal(null)} onSaved={refresh} />
       <CompleteFollowUpModal open={modal?.type === "complete"} followUp={modal?.fu} onClose={() => setModal(null)} onSaved={refresh} />
       {modal?.type === "plan" && <PlanModal open lead={lead} plan={modal.plan} onClose={() => setModal(null)} onSaved={refresh} />}

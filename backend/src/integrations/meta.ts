@@ -9,7 +9,7 @@ export const graphGet = (path: string, token: string) =>
   providerFetch(graphUrl(path), { headers: { Authorization: `Bearer ${token}` } });
 
 export const graphPost = (path: string, token: string, body: unknown) =>
-  providerFetch(graphUrl(path), { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }, { retries: 1 });
+  providerFetch(graphUrl(path), { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }, { retries: 0 });
 
 /** Validates Meta's X-Hub-Signature-256 header against the raw request body. */
 export function verifyMetaSignature(rawBody: Buffer | undefined, header: string | undefined, appSecret: string | undefined) {
@@ -54,7 +54,7 @@ export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]
       }
       for (const s of v.statuses ?? []) {
         const map: Record<string, StatusUpdate["status"]> = { sent: "SENT", delivered: "DELIVERED", read: "READ", failed: "FAILED" };
-        if (map[s.status]) statuses.push({ externalId: s.id, status: map[s.status], error: s.errors?.[0]?.title });
+        if (map[s.status]) statuses.push({ externalId: s.id, status: map[s.status], error: s.errors?.[0]?.title, channel: "WHATSAPP" });
       }
     }
   }
@@ -62,20 +62,28 @@ export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]
 }
 
 /** Instagram / Messenger webhook (object: "instagram" | "page") → messages. Echoes of our own sends are skipped. */
-export function parseMessagingWebhook(payload: any, channel: "INSTAGRAM" | "FACEBOOK"): InboundMessage[] {
-  const out: InboundMessage[] = [];
+export function parseMessagingWebhook(payload: any, channel: "INSTAGRAM" | "FACEBOOK"): { messages: InboundMessage[]; statuses: StatusUpdate[] } {
+  const messages: InboundMessage[] = [];
+  const statuses: StatusUpdate[] = [];
   for (const entry of payload?.entry ?? []) {
     for (const ev of entry?.messaging ?? []) {
+      const threadId = ev.sender?.id;
+      if (threadId && Array.isArray(ev.delivery?.mids)) {
+        for (const id of ev.delivery.mids) statuses.push({ externalId: String(id), status: "DELIVERED", channel });
+      }
+      if (threadId && ev.read?.watermark) {
+        statuses.push({ status: "READ", threadId: String(threadId), channel, timestamp: new Date(Number(ev.read.watermark)) });
+      }
       const msg = ev.message;
       if (!msg || msg.is_echo) continue;
-      const psid = ev.sender?.id;
-      if (!psid) continue;
+      const psid = threadId;
+      if (!psid || !msg.mid) continue;
       const attachments = (msg.attachments ?? []).map((a: any) => ({ name: a.type ?? "attachment", url: a.payload?.url }));
-      out.push({
+      messages.push({
         channel,
         externalEventId: msg.mid,
         threadId: psid,
-        contactName: channel === "INSTAGRAM" ? `Instagram user ${psid.slice(-4)}` : `Facebook user ${psid.slice(-4)}`,
+        contactName: ev.sender?.name || ev.sender?.username || (channel === "INSTAGRAM" ? `Instagram user ${psid.slice(-4)}` : `Facebook user ${psid.slice(-4)}`),
         contactHandle: psid,
         ...(channel === "INSTAGRAM" ? { instagramHandle: undefined } : {}),
         facebookPsid: channel === "FACEBOOK" ? psid : undefined,
@@ -86,7 +94,7 @@ export function parseMessagingWebhook(payload: any, channel: "INSTAGRAM" | "FACE
       });
     }
   }
-  return out;
+  return { messages, statuses };
 }
 
 /** Facebook Lead Ads webhook only carries ids – the lead itself is fetched from the Graph API. */

@@ -84,21 +84,29 @@ export async function create(req: Request, res: Response) {
   const lead = await getLeadForUser(req.user!, b.leadId);
   const assignedToId = b.assignedToId === undefined ? lead.ownerId ?? req.user!.id : b.assignedToId;
   if (assignedToId && assignedToId !== req.user!.id && !can(req.user, "leads.assign") && assignedToId !== lead.ownerId) throw ApiError.forbidden("You can only schedule follow-ups for yourself");
-  if (b.autoSend) await assertReachable(lead, b.sendChannel);
-
-  const entries: { dueAt: Date; message?: string }[] = b.schedule?.length ? b.schedule : [{ dueAt: b.dueAt }];
+  const scheduledEntries = b.schedule?.length
+    ? b.schedule
+    : [{ dueAt: b.dueAt, type: b.type, sendChannel: b.sendChannel, message: b.message }];
+  if (b.autoSend) {
+    for (const entry of scheduledEntries) {
+      const channel = entry.sendChannel ?? b.sendChannel;
+      if (!channel) throw ApiError.badRequest("Choose a message channel for every date");
+      await assertReachable(lead, channel);
+    }
+  }
   const rows = await prisma.$transaction(async (tx) => {
     const out = [];
-    for (const e of [...entries].sort((x, y) => x.dueAt.getTime() - y.dueAt.getTime())) {
-      const message = b.autoSend ? (e.message?.trim() || b.message?.trim()) : (e.message?.trim() || b.message?.trim() || undefined);
+    for (const e of [...scheduledEntries].sort((x, y) => x.dueAt.getTime() - y.dueAt.getTime())) {
+      const channel = e.sendChannel ?? b.sendChannel;
+      const message = b.autoSend ? (e.message?.trim() || b.message?.trim()) : undefined;
       const row = await tx.followUp.create({
         data: {
-          leadId: lead.id, dueAt: e.dueAt, type: b.type, notes: b.notes, assignedToId, createdById: req.user!.id,
-          autoSend: !!b.autoSend, sendChannel: b.autoSend ? b.sendChannel : b.sendChannel ?? null, message: message ?? null,
+          leadId: lead.id, dueAt: e.dueAt, type: e.type ?? b.type, notes: b.notes, assignedToId, createdById: req.user!.id,
+          autoSend: !!b.autoSend, sendChannel: b.autoSend ? channel : null, message: message ?? null,
         },
         include,
       });
-      const what = b.autoSend ? `Automatic ${CHANNEL_LABEL[b.sendChannel]} message` : `${FU_TYPE_LABEL[b.type]} follow-up`;
+      const what = b.autoSend ? `Automatic ${CHANNEL_LABEL[channel!]} message` : `${FU_TYPE_LABEL[e.type ?? b.type]} follow-up`;
       await logActivity(tx, lead.id, req.user!.id, "FOLLOWUP_SCHEDULED", `${what} scheduled for ${e.dueAt.toISOString()}`, { metadata: { followUpId: row.id, dueAt: e.dueAt, autoSend: !!b.autoSend } });
       out.push(row);
     }
@@ -118,6 +126,74 @@ export async function update(req: Request, res: Response) {
   const fu = await getFollowUp(req.user!, req.params.id as string);
   if (fu.status !== "PENDING") throw ApiError.badRequest("Only pending follow-ups can be changed");
   const b = res.locals.body;
+  if (b.schedule?.length) {
+    const autoSend = b.autoSend ?? fu.autoSend;
+    const assignedToId = b.assignedToId === undefined ? fu.assignedToId : b.assignedToId;
+    const notes = b.notes === undefined ? fu.notes : b.notes;
+    for (let index = 0; index < b.schedule.length; index += 1) {
+      const entry = b.schedule[index];
+      const channel = entry.sendChannel ?? (index === 0 ? (b.sendChannel === undefined ? fu.sendChannel : b.sendChannel) : b.sendChannel);
+      const message = entry.message === undefined ? (index === 0 ? (b.message === undefined ? fu.message : b.message) : b.message) : entry.message;
+      if (autoSend) {
+        if (!channel) throw ApiError.badRequest("Choose a message channel for every date");
+        if (!message?.trim()) throw ApiError.badRequest("Write a message for every date");
+        await assertReachable(fu.lead, channel);
+      }
+    }
+
+    const [first, ...additional] = b.schedule;
+    const firstChannel = first.sendChannel ?? (b.sendChannel === undefined ? fu.sendChannel : b.sendChannel);
+    const firstMessage = first.message === undefined ? (b.message === undefined ? fu.message : b.message) : first.message;
+    const rescheduled = first.dueAt.getTime() !== fu.dueAt.getTime();
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.followUp.update({
+        where: { id: fu.id },
+        data: {
+          dueAt: first.dueAt,
+          type: first.type ?? b.type ?? fu.type,
+          ...(b.notes !== undefined ? { notes } : {}),
+          ...(b.assignedToId !== undefined ? { assignedToId } : {}),
+          autoSend,
+          sendChannel: autoSend ? firstChannel : null,
+          message: autoSend ? firstMessage : null,
+          ...(rescheduled ? { rescheduleCount: { increment: 1 }, reminderSentAt: null } : {}),
+          autoSendAttempts: 0,
+          autoSendError: null,
+        },
+        include,
+      });
+      for (const entry of additional) {
+        const channel = entry.sendChannel ?? b.sendChannel;
+        const message = entry.message ?? b.message;
+        const added = await tx.followUp.create({
+          data: {
+            leadId: fu.leadId,
+            dueAt: entry.dueAt,
+            type: entry.type ?? b.type ?? fu.type,
+            notes,
+            assignedToId,
+            createdById: req.user!.id,
+            autoSend,
+            sendChannel: autoSend ? channel : null,
+            message: autoSend ? message : null,
+          },
+          include,
+        });
+        const what = autoSend ? `Automatic ${CHANNEL_LABEL[channel!]} message` : `${FU_TYPE_LABEL[added.type]} follow-up`;
+        await logActivity(tx, fu.leadId, req.user!.id, "FOLLOWUP_SCHEDULED", `${what} scheduled for ${entry.dueAt.toISOString()}`, { metadata: { followUpId: added.id, dueAt: entry.dueAt, autoSend } });
+      }
+      if (rescheduled) await logActivity(tx, fu.leadId, req.user!.id, "FOLLOWUP_RESCHEDULED", `Follow-up rescheduled from ${fu.dueAt.toISOString()} to ${first.dueAt.toISOString()}`, { metadata: { followUpId: fu.id, from: fu.dueAt, to: first.dueAt } });
+      await syncNextFollowUp(tx, fu.leadId);
+      return row;
+    });
+    if (additional.length && assignedToId && assignedToId !== req.user!.id) {
+      await notify(assignedToId, { type: "followup.assigned", title: `${additional.length} follow-ups assigned to you`, body: `${fu.lead.patient.fullName} – ${FU_TYPE_LABEL[first.type ?? b.type ?? fu.type]}`, link: "/follow-ups" });
+    }
+    realtime.leadEvent("lead:updated", fu.lead);
+    ok(res, updated);
+    return;
+  }
+
   const rescheduled = b.dueAt && b.dueAt.getTime() !== fu.dueAt.getTime();
   const autoSend = b.autoSend ?? fu.autoSend;
   const sendChannel = b.sendChannel === undefined ? fu.sendChannel : b.sendChannel;

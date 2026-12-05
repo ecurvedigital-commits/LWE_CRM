@@ -9,14 +9,16 @@ export const facebookAdapter: ChannelAdapter = {
   docsUrl: "https://developers.facebook.com/docs/marketing-api/guides/lead-ads/retrieving",
   credentialFields: [
     { key: "pageId", label: "Facebook Page ID", secret: false, envVar: "FACEBOOK_PAGE_ID" },
-    { key: "pageAccessToken", label: "Page access token (leads_retrieval, pages_messaging)", secret: true, envVar: "FACEBOOK_PAGE_ACCESS_TOKEN" },
+    { key: "pageAccessToken", label: "Page access token", secret: true, envVar: "FACEBOOK_PAGE_ACCESS_TOKEN", help: "Grant pages_messaging, pages_manage_metadata, and leads_retrieval for the Page." },
     { key: "appSecret", label: "Meta App Secret (verifies incoming webhooks)", secret: true, envVar: "META_APP_SECRET", optional: true },
     { key: "verifyToken", label: "Webhook verify token (any text, also entered in Meta)", secret: true, envVar: "META_WEBHOOK_VERIFY_TOKEN", optional: true },
   ],
   async verify(c) {
     if (!c.pageId || !c.pageAccessToken) return { ok: false, error: "Page ID and page access token are required" };
     try {
-      const r = await graphGet(`${c.pageId}?fields=name`, c.pageAccessToken);
+      const r = await graphGet(`${c.pageId}?fields=id,name`, c.pageAccessToken);
+      if (String(r.id) !== c.pageId) return { ok: false, error: "The Page access token does not match the configured Page ID" };
+      await graphGet(`${c.pageId}/leadgen_forms?limit=1&fields=id`, c.pageAccessToken);
       return { ok: true, accountId: c.pageId, displayName: r.name };
     } catch (e) {
       return { ok: false, error: (e as Error).message };

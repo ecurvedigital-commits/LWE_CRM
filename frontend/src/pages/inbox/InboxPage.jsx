@@ -91,7 +91,16 @@ function MessageBubble({ m, channel }) {
           {(note || call) && <p className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide opacity-70">{note ? <><Lock className="h-3 w-3" />Internal note</> : <><PhoneCall className="h-3 w-3" />Call log</>}</p>}
           <p className="whitespace-pre-wrap break-words">{m.body}</p>
           {Array.isArray(m.attachments) && m.attachments.map((a, i) => (
-            <button key={i} onClick={() => a.documentId ? api.download(`/documents/${a.documentId}/download`, undefined, a.name).catch((e) => toast.error(e)) : a.url && window.open(a.url, "_blank", "noopener")}
+            <button key={i} onClick={() => {
+              const action = a.documentId
+                ? api.download(`/documents/${a.documentId}/download`, undefined, a.name)
+                : channel === "GMAIL" && a.providerMessageId && a.providerMediaId
+                  ? api.download(`/channels/gmail/messages/${encodeURIComponent(a.providerMessageId)}/attachments/${encodeURIComponent(a.providerMediaId)}`, undefined, a.name)
+                  : channel === "WHATSAPP" && a.providerMediaId && m.externalId
+                    ? api.download(`/channels/whatsapp/messages/${encodeURIComponent(m.externalId)}/media/${encodeURIComponent(a.providerMediaId)}`, undefined, a.name)
+                    : a.url ? Promise.resolve(window.open(a.url, "_blank", "noopener")) : Promise.resolve();
+              Promise.resolve(action).catch((e) => toast.error(e));
+            }}
               className="mt-2 flex w-full items-center gap-2 rounded-lg bg-black/5 px-2.5 py-1.5 text-left text-xs font-semibold"><FileText className="h-4 w-4" /><span className="truncate">{a.name}</span>{a.size ? <span className="opacity-60">{fileSize(a.size)}</span> : null}</button>
           ))}
         </div>
@@ -117,6 +126,7 @@ function Thread({ id, onBack, onChanged }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState([]);
   const [sending, setSending] = useState(false);
+  const [calling, setCalling] = useState(false);
   const [followUp, setFollowUp] = useState(false);
   const endRef = useRef(null);
   const fileRef = useRef(null);
@@ -149,7 +159,28 @@ function Thread({ id, onBack, onChanged }) {
     catch (e) { toast.error(e); }
   };
   const retry = async (mid) => { try { await api.post(`/conversations/${id}/messages/${mid}/retry`); setRefreshKey((k) => k + 1); } catch (e) { toast.error(e); } };
-  const failed = (messages ?? []).filter((m) => m.status === "FAILED");
+  const retryCall = async (mid) => {
+    setCalling(true);
+    try {
+      const m = await api.post(`/conversations/${id}/calls/${mid}/retry`);
+      setMessages((ms) => [...(ms ?? []), m]);
+      if (m.status === "FAILED") toast.error(`Call failed: ${m.errorMessage}`);
+      else toast.success("Twilio is calling your phone. Answer to connect to the patient.");
+      onChanged();
+    } catch (e) { toast.error(e); } finally { setCalling(false); }
+  };
+  const startCall = async () => {
+    setCalling(true);
+    try {
+      const m = await api.post(`/conversations/${id}/calls`);
+      setMessages((ms) => [...(ms ?? []), m]);
+      if (m.status === "FAILED") toast.error(`Call failed: ${m.errorMessage}`);
+      else toast.success("Twilio is calling your phone. Answer to connect to the patient.");
+      onChanged();
+    } catch (e) { toast.error(e); } finally { setCalling(false); }
+  };
+  const failedMessages = (messages ?? []).filter((m) => m.status === "FAILED" && m.kind !== "CALL_LOG");
+  const failedCalls = (messages ?? []).filter((m) => m.status === "FAILED" && m.kind === "CALL_LOG" && m.direction === "OUTBOUND");
 
   return (
     <div className="grid h-full min-h-0 grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_300px]">
@@ -164,6 +195,9 @@ function Thread({ id, onBack, onChanged }) {
           <Select className="h-8 w-32 text-xs" value={conv.status} onChange={(e) => update("status", { status: e.target.value }, "Conversation status updated.")} disabled={!can("inbox.reply")} aria-label="Status">
             {["OPEN", "PENDING", "RESOLVED", "CLOSED"].map((s) => <option key={s} value={s}>{s.charAt(0) + s.slice(1).toLowerCase()}</option>)}
           </Select>
+          {conv.channel === "PHONE" && can("inbox.reply") && (
+            <Button size="sm" icon={PhoneCall} loading={calling} disabled={!conv.callEnabled} title={!conv.callEnabled ? "Connect Twilio Voice in Settings first" : "Call this patient through Twilio"} onClick={startCall}>Call patient</Button>
+          )}
           {can("inbox.assign") && (
             <Select className="h-8 w-40 text-xs" value={conv.assignedToId ?? ""} onChange={(e) => update("assign", { assignedToId: e.target.value || null }, "Conversation reassigned.")} aria-label="Assignee">
               <option value="">Unassigned</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
@@ -179,7 +213,8 @@ function Thread({ id, onBack, onChanged }) {
               <MessageBubble m={m} channel={conv.channel} />
             </div>
           ))}
-          {failed.length > 0 && can("inbox.reply") && <div className="text-right"><Button size="sm" variant="ghost" icon={RotateCw} onClick={() => retry(failed[failed.length - 1].id)}>Retry last failed message</Button></div>}
+          {failedMessages.length > 0 && can("inbox.reply") && <div className="text-right"><Button size="sm" variant="ghost" icon={RotateCw} onClick={() => retry(failedMessages[failedMessages.length - 1].id)}>Retry last failed message</Button></div>}
+          {failedCalls.length > 0 && can("inbox.reply") && <div className="text-right"><Button size="sm" variant="ghost" icon={RotateCw} loading={calling} disabled={!conv.callEnabled} onClick={() => retryCall(failedCalls[failedCalls.length - 1].id)}>Retry last failed call</Button></div>}
           <div ref={endRef} />
         </div>
 
@@ -204,8 +239,9 @@ function Thread({ id, onBack, onChanged }) {
                     {files.map((f, i) => <span key={i} className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-xs">{f.name}<button onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))} aria-label="Remove"><X className="h-3 w-3" /></button></span>)}
                   </div>
                 )}
+                {conv.channel === "WHATSAPP" && files.length > 0 && <p className="mb-1 text-xs text-slate-500">WhatsApp supports one image or document per message.</p>}
                 <div className="flex items-end gap-2">
-                  {(mode === "NOTE" || conv.channel === "PHONE") && can("documents.write") && (
+                  {(mode === "NOTE" || conv.channel === "PHONE" || ["WHATSAPP", "GMAIL"].includes(conv.channel)) && can("documents.write") && (
                     <>
                       <input ref={fileRef} type="file" multiple hidden onChange={(e) => { setFiles((fs) => [...fs, ...e.target.files].slice(0, 5)); e.target.value = ""; }} />
                       <Button size="icon" variant="ghost" icon={Paperclip} onClick={() => fileRef.current?.click()} aria-label="Attach files" title="Attach files (saved to patient documents)" />

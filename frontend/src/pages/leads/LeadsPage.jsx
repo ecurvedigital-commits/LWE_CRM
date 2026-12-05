@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  ArrowDownUp, Bookmark, CalendarClock, CheckCircle2, ChevronDown, Download, Edit3, Eye, FileClock, FileText, Filter, Mail, MessageCircle,
+  ArrowDownUp, Bookmark, Building2, CalendarClock, CheckCircle2, ChevronDown, Download, Edit3, Eye, FileClock, FileText, Filter, Mail, MessageCircle,
   MoreHorizontal, Phone, PlaneLanding, RotateCcw, Send, Star, StickyNote, Trash2, UserPlus, Users, X,
 } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, cx, EmptyState, ErrorState, Field, Input, Menu, MenuItem, Modal, PageHeader, Pagination, Select, Skeleton, StatCard } from "../../components/ui";
@@ -16,12 +16,12 @@ import { useLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
 import { DATE_PRESETS, datePreset, fmtDate, fmtDateTime, fmtNum, timeAgo } from "../../utils/format";
 import LeadFormModal from "./LeadFormModal";
-import { AssignModal, FollowUpModal, NoteModal, StatusModal, useStartConversation } from "./LeadActions";
+import { AssignHospitalModal, AssignModal, FollowUpModal, NoteModal, StatusModal, useStartConversation } from "./LeadActions";
 
 const CHIP_STATUSES = ["NEW_LEAD", "CONTACTED", "REPORTS_PENDING", "REPORTS_RECEIVED", "TP_PENDING", "TP_SHARED", "VIL_PENDING", "VIL_SHARED", "ARRIVAL", "TREATMENT_IN_PROGRESS", "TREATMENT_DONE", "DROPPED", "INVALID"];
 const FLAGS = { Mozambique: "🇲🇿", Ethiopia: "🇪🇹", Ghana: "🇬🇭", Cameroon: "🇨🇲", Kenya: "🇰🇪", Liberia: "🇱🇷", Zambia: "🇿🇲", Nigeria: "🇳🇬", Tanzania: "🇹🇿", Uganda: "🇺🇬", India: "🇮🇳", Iraq: "🇮🇶", Bangladesh: "🇧🇩", "South Africa": "🇿🇦", Rwanda: "🇷🇼", Somalia: "🇸🇴", Sudan: "🇸🇩", Oman: "🇴🇲", Yemen: "🇾🇪", Afghanistan: "🇦🇫", Uzbekistan: "🇺🇿" };
 
-const initialFilters = (search = "") => ({ preset: "thisMonth", ...datePreset("thisMonth"), sourceId: "", status: "", country: "", ownerId: "", category: "", campaignId: "", search });
+const initialFilters = (search = "") => ({ preset: "thisMonth", ...datePreset("thisMonth"), sourceId: "", status: "", country: "", ownerId: "", category: "", campaignId: "", hospitalId: "", search });
 
 function SortHeader({ label, field, sort, setSort }) {
   const active = sort.sortBy === field;
@@ -49,14 +49,14 @@ export default function LeadsPage() {
   const [refresh, setRefresh] = useState(0);
   const [showFilters, setShowFilters] = useState(true);
   const search = useDebounce(filters.search, 350);
-  const { sources = [], treatments = [], campaigns = [], users = [], countries = [] } = useLookups("sources", "treatments", "campaigns", "users", "countries");
+  const { sources = [], treatments = [], hospitals = [], campaigns = [], users = [], countries = [] } = useLookups("sources", "treatments", "hospitals", "campaigns", "users", "countries");
   const categories = useMemo(() => [...new Set(treatments.map((t) => t.category))].sort(), [treatments]);
   const connected = (c) => channels.find((x) => x.channel === c)?.status === "CONNECTED";
 
   useEffect(() => { const s = params.get("search"); if (s !== null) setFilters((f) => ({ ...f, search: s, preset: "all", from: "", to: "" })); }, [params]);
 
   const query = {
-    from: filters.from, to: filters.to, sourceId: filters.sourceId, country: filters.country, ownerId: filters.ownerId,
+    from: filters.from, to: filters.to, sourceId: filters.sourceId, country: filters.country, ownerId: filters.ownerId, hospitalId: filters.hospitalId,
     category: filters.category, campaignId: filters.campaignId, search, status: chip || filters.status, _r: refresh,
   };
   const listQ = { ...query, page, pageSize, ...sort };
@@ -154,6 +154,7 @@ export default function LeadsPage() {
             <Field label="Lead Status"><Select value={filters.status} onChange={(e) => { setChip(""); setF("status")(e); }}><option value="">All Statuses</option>{LEAD_STATUSES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}</Select></Field>
             <Field label="Country"><Select value={filters.country} onChange={setF("country")}><option value="">All Countries</option>{countries.map((c) => <option key={c}>{c}</option>)}</Select></Field>
             {can("leads.read.all") && <Field label="Lead Owner"><Select value={filters.ownerId} onChange={setF("ownerId")}><option value="">All Owners</option><option value="unassigned">Unassigned</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</Select></Field>}
+            <Field label="Hospital"><Select value={filters.hospitalId} onChange={setF("hospitalId")}><option value="">All Hospitals</option>{hospitals.map((hospital) => <option key={hospital.id} value={hospital.id}>{hospital.name}</option>)}</Select></Field>
             <Field label="Treatment Category"><Select value={filters.category} onChange={setF("category")}><option value="">All Categories</option>{categories.map((c) => <option key={c}>{c}</option>)}</Select></Field>
             <Field label="Campaign"><Select value={filters.campaignId} onChange={setF("campaignId")}><option value="">All Campaigns</option>{campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
             <Field label="Search"><Input value={filters.search} onChange={setF("search")} placeholder="Name, phone, email, lead ID…" /></Field>
@@ -184,7 +185,7 @@ export default function LeadsPage() {
 
       <Card className="mt-3 overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1180px] text-left text-sm">
+          <table className="w-full min-w-[1280px] text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50/80 text-xs text-slate-600">
               <tr>
                 <th className="w-10 px-4 py-3"><input type="checkbox" className="accent-indigo-600" checked={allChecked} onChange={() => setSelected(allChecked ? new Set() : new Set(rows.map((r) => r.id)))} aria-label="Select all" /></th>
@@ -195,6 +196,7 @@ export default function LeadsPage() {
                 <th className="px-3 py-3 font-semibold">Source</th>
                 <th className="px-3 py-3"><SortHeader label="Lead Status" field="status" sort={sort} setSort={setSort} /></th>
                 <th className="px-3 py-3 font-semibold">Treatment</th>
+                <th className="px-3 py-3 font-semibold">Hospital</th>
                 <th className="px-3 py-3 font-semibold">Lead Owner</th>
                 <th className="px-3 py-3"><SortHeader label="Created On" field="createdAt" sort={sort} setSort={setSort} /></th>
                 <th className="px-3 py-3"><SortHeader label="Next Follow-up" field="nextFollowUpAt" sort={sort} setSort={setSort} /></th>
@@ -203,9 +205,9 @@ export default function LeadsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {loading && !rows ? Array.from({ length: 6 }).map((_, i) => <tr key={i}><td colSpan={13} className="px-4 py-3"><Skeleton className="h-6" /></td></tr>)
-                : error ? <tr><td colSpan={13}><ErrorState error={error} onRetry={reload} /></td></tr>
-                : !rows?.length ? <tr><td colSpan={13}><EmptyState title="No leads match these filters" message="Try widening the date period or resetting filters." action={can("leads.create") && <Button variant="primary" onClick={() => setModal({ type: "create" })}>Add a lead</Button>} /></td></tr>
+              {loading && !rows ? Array.from({ length: 6 }).map((_, i) => <tr key={i}><td colSpan={14} className="px-4 py-3"><Skeleton className="h-6" /></td></tr>)
+                : error ? <tr><td colSpan={14}><ErrorState error={error} onRetry={reload} /></td></tr>
+                : !rows?.length ? <tr><td colSpan={14}><EmptyState title="No leads match these filters" message="Try widening the date period or resetting filters." action={can("leads.create") && <Button variant="primary" onClick={() => setModal({ type: "create" })}>Add a lead</Button>} /></td></tr>
                 : rows.map((l) => {
                   const overdue = l.nextFollowUpAt && new Date(l.nextFollowUpAt) < new Date();
                   return (
@@ -221,6 +223,7 @@ export default function LeadsPage() {
                       <td className="whitespace-nowrap px-3 py-3"><span className="flex items-center gap-1.5 text-slate-700"><ChannelIcon channel={l.channel} />{l.source?.name ?? CHANNELS[l.channel]?.label}</span></td>
                       <td className="px-3 py-3"><LeadStatusBadge status={l.status} /></td>
                       <td className="max-w-[160px] truncate px-3 py-3 text-slate-700" title={l.treatment?.name}>{l.treatment?.name ?? "—"}</td>
+                      <td className="max-w-[180px] truncate px-3 py-3 text-slate-700" title={l.hospital?.name}>{l.hospital?.name ?? <span className="text-slate-400">Not assigned</span>}</td>
                       <td className="whitespace-nowrap px-3 py-3 text-slate-700">{l.owner?.name ?? <span className="text-slate-400">Unassigned</span>}</td>
                       <td className="whitespace-nowrap px-3 py-3 text-xs text-slate-600">{fmtDateTime(l.createdAt)}</td>
                       <td className={cx("whitespace-nowrap px-3 py-3 text-xs", overdue ? "font-semibold text-rose-600" : "text-slate-600")}>{l.nextFollowUpAt ? fmtDate(l.nextFollowUpAt) : "—"}{overdue && " · overdue"}</td>
@@ -235,6 +238,7 @@ export default function LeadsPage() {
                           <Menu trigger={<button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" aria-label="More actions"><MoreHorizontal className="h-4 w-4" /></button>}>
                             <MenuItem icon={Eye} onClick={() => navigate(`/leads/${l.id}`)}>View patient</MenuItem>
                             {can("leads.update") && <MenuItem icon={Edit3} onClick={() => setModal({ type: "edit", lead: l })}>Edit lead</MenuItem>}
+                            {can("leads.update") && <MenuItem icon={Building2} onClick={() => setModal({ type: "hospital", lead: l })}>Assign hospital</MenuItem>}
                             {can("leads.assign") && <MenuItem icon={UserPlus} onClick={() => setModal({ type: "assign", lead: l })}>Assign employee</MenuItem>}
                             {can("leads.update") && <MenuItem icon={ArrowDownUp} onClick={() => setModal({ type: "status", lead: l })}>Update status</MenuItem>}
                             <MenuItem icon={StickyNote} onClick={() => setModal({ type: "note", lead: l })}>Add note</MenuItem>
@@ -256,6 +260,7 @@ export default function LeadsPage() {
       <LeadFormModal open={modal?.type === "create" || modal?.type === "edit"} lead={modal?.type === "edit" ? modal.lead : undefined} onClose={() => setModal(null)} onSaved={done} />
       <StatusModal open={modal?.type === "status"} lead={modal?.lead} onClose={() => setModal(null)} onSaved={done} />
       <AssignModal open={modal?.type === "assign"} lead={modal?.lead} onClose={() => setModal(null)} onSaved={done} />
+      {modal?.type === "hospital" && <AssignHospitalModal lead={modal.lead} onClose={() => setModal(null)} onSaved={done} />}
       <NoteModal open={modal?.type === "note"} lead={modal?.lead} onClose={() => setModal(null)} onSaved={done} />
       <FollowUpModal open={modal?.type === "followup"} lead={modal?.lead} onClose={() => setModal(null)} onSaved={done} />
       <ConfirmDialog open={modal?.type === "delete"} onClose={() => setModal(null)} onConfirm={remove} danger title="Delete lead?" confirmLabel="Delete lead"

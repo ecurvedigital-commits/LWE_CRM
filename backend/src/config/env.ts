@@ -1,10 +1,11 @@
 import "dotenv/config";
+import { isIP } from "node:net";
 import { z } from "zod";
 
 const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().default(4000),
-  PUBLIC_API_URL: z.string().default("http://localhost:4000"),
+  PUBLIC_API_URL: z.string().url().default("http://localhost:4000"),
   CORS_ORIGINS: z.string().default("http://localhost:5173"),
   TRUST_PROXY: z.coerce.number().default(0),
   LOG_LEVEL: z.string().default("info"),
@@ -20,7 +21,7 @@ const schema = z.object({
   MAX_UPLOAD_MB: z.coerce.number().default(15),
   META_APP_SECRET: z.string().optional(),
   META_WEBHOOK_VERIFY_TOKEN: z.string().optional(),
-  META_GRAPH_VERSION: z.string().default("v21.0"),
+  META_GRAPH_VERSION: z.string().default("v27.0"),
   WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),
   WHATSAPP_ACCESS_TOKEN: z.string().optional(),
   INSTAGRAM_BUSINESS_ACCOUNT_ID: z.string().optional(),
@@ -31,8 +32,45 @@ const schema = z.object({
   GMAIL_CLIENT_SECRET: z.string().optional(),
   GMAIL_REFRESH_TOKEN: z.string().optional(),
   GMAIL_ADDRESS: z.string().optional(),
-  GMAIL_PUBSUB_VERIFY_TOKEN: z.string().optional(),
+  GMAIL_PUBSUB_TOPIC: z.string().optional(),
+  GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL: z.string().email().optional(),
+  TWILIO_ACCOUNT_SID: z.string().optional(),
+  TWILIO_AUTH_TOKEN: z.string().optional(),
+  TWILIO_PHONE_NUMBER: z.string().optional(),
+  TWILIO_FORWARD_TO_NUMBER: z.string().optional(),
+  TWILIO_IVR_GREETING: z.string().optional(),
+  TWILIO_RECORD_CALLS: z.enum(["true", "false"]).optional(),
   PHONE_WEBHOOK_SECRET: z.string().optional(),
+}).superRefine((config, ctx) => {
+  if (config.NODE_ENV !== "production") return;
+  const url = new URL(config.PUBLIC_API_URL);
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    url.protocol !== "https:" ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    isIP(hostname) !== 0 ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    (url.pathname !== "" && url.pathname !== "/")
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["PUBLIC_API_URL"],
+      message: "Production PUBLIC_API_URL must be a public HTTPS URL, not a local address",
+    });
+  }
+  if (config.CORS_ORIGINS.split(",").some((origin) => origin.trim() && !origin.trim().startsWith("https://"))) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["CORS_ORIGINS"],
+      message: "Production browser origins must use HTTPS",
+    });
+  }
 });
 
 const parsed = schema.safeParse(process.env);

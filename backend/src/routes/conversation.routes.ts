@@ -15,6 +15,8 @@ conversationRoutes.get("/:id", validate({ params: idParam }), c.getOne);
 conversationRoutes.get("/:id/messages", validate({ params: idParam }), c.messages);
 conversationRoutes.post("/:id/messages", requirePermission("inbox.reply"), upload.array("files", 5), validate({ params: idParam, body: sendMessageSchema }), c.sendMessage);
 conversationRoutes.post("/:id/messages/:messageId/retry", requirePermission("inbox.reply"), c.retryMessage);
+conversationRoutes.post("/:id/calls", requirePermission("inbox.reply"), validate({ params: idParam }), c.call);
+conversationRoutes.post("/:id/calls/:messageId/retry", requirePermission("inbox.reply"), c.retryCall);
 conversationRoutes.patch("/:id/status", requirePermission("inbox.reply"), validate({ params: idParam, body: conversationStatusSchema }), c.setStatus);
 conversationRoutes.post("/:id/assign", requirePermission("inbox.assign"), validate({ params: idParam, body: conversationAssignSchema }), c.assign);
 conversationRoutes.post("/:id/link-lead", requirePermission("inbox.reply"), validate({ params: idParam, body: linkLeadSchema }), c.linkLead);

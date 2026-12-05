@@ -37,3 +37,4 @@ adminRoutes.post("/saved-filters", validate({ body: c.savedFilterSchema }), c.sa
 adminRoutes.delete("/saved-filters/:id", c.deleteSavedFilter);
 adminRoutes.get("/search", c.globalSearch);
 adminRoutes.get("/audit-logs", requirePermission("audit.read"), c.auditLogs);
+adminRoutes.delete("/audit-logs", requirePermission("audit.delete"), validate({ body: c.auditLogDeleteSchema }), c.deleteAuditLogs);

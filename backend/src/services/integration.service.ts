@@ -4,8 +4,9 @@ import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { getAdapter, INTEGRATED_CHANNELS } from "../integrations/registry.js";
 import { fetchLeadgen } from "../integrations/meta.js";
-import { fetchGmailHistory } from "../integrations/gmail.js";
-import { IntegrationError, type Credentials, type InboundLead, type InboundMessage, type StatusUpdate } from "../integrations/types.js";
+import { fetchGmailHistory, startGmailWatch, stopGmailWatch } from "../integrations/gmail.js";
+import { createTwilioCall, twilioPublicUrl } from "../integrations/phone.js";
+import { IntegrationError, type Credentials, type InboundLead, type InboundMessage, type OutboundAttachment, type StatusUpdate } from "../integrations/types.js";
 import type { AuthUser } from "../models/types.js";
 import { realtime } from "../realtime/socket.js";
 import { decryptJson, encryptJson } from "../utils/crypto.js";
@@ -21,7 +22,11 @@ import { notifyPermissionHolders } from "./notification.service.js";
 export async function getCredentials(channel: Channel): Promise<{ creds: Credentials; source: Record<string, "db" | "env"> }> {
   const adapter = getAdapter(channel);
   const conn = await prisma.channelConnection.findUnique({ where: { channel } });
-  const stored = decryptJson<Credentials>(conn?.credentialsEncrypted) ?? {};
+  const decoded = decryptJson<Credentials>(conn?.credentialsEncrypted);
+  if (conn?.credentialsEncrypted && !decoded) {
+    throw new IntegrationError("Saved channel credentials cannot be decrypted. Confirm CREDENTIALS_ENCRYPTION_KEY is unchanged; the encrypted values have not been deleted.");
+  }
+  const stored = decoded ?? {};
   const creds: Credentials = {};
   const source: Record<string, "db" | "env"> = {};
   for (const f of adapter?.credentialFields ?? []) {
@@ -29,6 +34,7 @@ export async function getCredentials(channel: Channel): Promise<{ creds: Credent
     const fromEnv = env.blank(process.env[f.envVar]);
     if (fromDb) { creds[f.key] = fromDb; source[f.key] = "db"; }
     else if (fromEnv) { creds[f.key] = fromEnv; source[f.key] = "env"; }
+    else if (f.defaultValue !== undefined) creds[f.key] = f.defaultValue;
   }
   return { creds, source };
 }
@@ -50,8 +56,11 @@ function webhookWarnings(channel: Channel, creds: Credentials): string[] {
   if (["WHATSAPP", "INSTAGRAM", "FACEBOOK"].includes(channel)) {
     if (!creds.appSecret) w.push("Meta App Secret is not set – incoming messages will be rejected (webhook signature cannot be verified).");
     if (!creds.verifyToken) w.push("Webhook verify token is not set – Meta cannot verify the webhook URL.");
+    w.push("Subscribe this app to the required messaging events in Meta Webhooks and complete App Review/Advanced Access before serving external customers.");
   }
-  if (channel === "GMAIL" && !creds.pubsubToken) w.push("Pub/Sub verify token is not set – incoming Gmail push requests will be rejected.");
+  if (channel === "GMAIL" && !creds.pubsubTopic) w.push("Set a Google Cloud Pub/Sub topic to enable Gmail incoming-message notifications.");
+  if (channel === "GMAIL" && creds.pubsubTopic && !creds.pubsubServiceAccountEmail) w.push("Set the Pub/Sub push service-account email so notifications can be authenticated.");
+  if (channel === "FACEBOOK") w.push("Subscribe the Page to Messenger message events and Lead Ads leadgen events in Meta.");
   return w;
 }
 
@@ -81,6 +90,7 @@ export async function listConnections() {
         lastError: row.lastError,
         configured,
         webhookUrl: `${env.PUBLIC_API_URL.replace(/\/$/, "")}${adapter.webhookPath}`,
+        oauthCallbackUrl: channel === "GMAIL" ? `${env.PUBLIC_API_URL.replace(/\/$/, "")}/api/channels/gmail/oauth/callback` : undefined,
         docsUrl: adapter.docsUrl,
         warnings: webhookWarnings(channel, creds),
         fields: adapter.credentialFields.map((f) => ({
@@ -89,7 +99,9 @@ export async function listConnections() {
           secret: f.secret,
           envVar: f.envVar,
           optional: !!f.optional,
-          hasValue: !!creds[f.key],
+          type: f.type ?? "text",
+          help: f.help,
+          hasValue: !!creds[f.key] && !!source[f.key],
           source: source[f.key] ?? null,
           value: f.secret ? undefined : creds[f.key] ?? "",
           preview: f.secret ? maskSecret(creds[f.key]) : null,
@@ -107,11 +119,28 @@ export async function verifyConnection(channel: Channel) {
     await prisma.channelConnection.update({ where: { channel }, data: { status: "NOT_CONFIGURED", lastError: "Credentials are missing" } });
     return { ok: false, error: "Credentials are missing" };
   }
-  const result = await adapter.verify(creds);
+  let result = await adapter.verify(creds);
+  let connectionConfig: Record<string, unknown> | undefined;
+  if (result.ok && channel === "GMAIL" && creds.pubsubTopic) {
+    try {
+      const watch = await startGmailWatch(creds);
+      if (watch) {
+        const row = await prisma.channelConnection.findUniqueOrThrow({ where: { channel } });
+        const previous = (row.config ?? {}) as { lastHistoryId?: string };
+        connectionConfig = {
+          ...previous,
+          lastHistoryId: previous.lastHistoryId ?? watch.historyId,
+          watchExpiration: watch.expiration,
+        };
+      }
+    } catch (e) {
+      result = { ...result, ok: false, error: `Gmail authentication succeeded but mailbox notifications could not be enabled: ${(e as Error).message}` };
+    }
+  }
   await prisma.channelConnection.update({
     where: { channel },
     data: result.ok
-      ? { status: "CONNECTED", lastVerifiedAt: new Date(), lastError: null, displayName: result.displayName, accountId: result.accountId ?? creds.address ?? null }
+      ? { status: "CONNECTED", lastVerifiedAt: new Date(), lastError: null, displayName: result.displayName, accountId: result.accountId ?? creds.address ?? null, ...(connectionConfig ? { config: connectionConfig as Prisma.InputJsonValue } : {}) }
       : { status: "ERROR", lastError: result.error ?? "Verification failed" },
   });
   await prisma.integrationLog.create({ data: { channel, direction: "OUTBOUND", eventType: "connection.verify", status: result.ok ? "PROCESSED" : "FAILED", error: result.error, processedAt: new Date() } });
@@ -124,7 +153,11 @@ export async function saveCredentials(channel: Channel, values: Record<string, s
   if (!adapter) throw ApiError.badRequest("This channel has no integration");
   await ensureConnectionRows();
   const conn = await prisma.channelConnection.findUniqueOrThrow({ where: { channel } });
-  const stored = decryptJson<Credentials>(conn.credentialsEncrypted) ?? {};
+  const decoded = decryptJson<Credentials>(conn.credentialsEncrypted);
+  if (conn.credentialsEncrypted && !decoded) {
+    throw new IntegrationError("Saved channel credentials cannot be decrypted. Confirm CREDENTIALS_ENCRYPTION_KEY is unchanged; the encrypted values have not been deleted.");
+  }
+  const stored = decoded ?? {};
   for (const f of adapter.credentialFields) {
     const v = values[f.key];
     if (v === null) delete stored[f.key];
@@ -135,7 +168,24 @@ export async function saveCredentials(channel: Channel, values: Record<string, s
 }
 
 export async function disconnect(channel: Channel) {
-  await prisma.channelConnection.update({ where: { channel }, data: { credentialsEncrypted: null, status: "DISCONNECTED", lastError: null, displayName: null } });
+  let warning: string | undefined;
+  if (channel === "GMAIL") {
+    const { creds } = await getCredentials(channel);
+    if (creds.refreshToken && creds.pubsubTopic) {
+      try {
+        await stopGmailWatch(creds);
+      } catch {
+        warning = "Gmail was disconnected locally, but Google could not confirm that mailbox notifications were stopped.";
+        logger.warn({ channel }, "Gmail watch stop failed during disconnect");
+      }
+    }
+    await prisma.oAuthState.deleteMany({});
+  }
+  await prisma.channelConnection.update({
+    where: { channel },
+    data: { credentialsEncrypted: null, config: Prisma.DbNull, status: "DISCONNECTED", lastError: warning ?? null, displayName: null },
+  });
+  return { disconnected: true, ...(warning ? { warning } : {}) };
 }
 
 export async function isConnected(channel: Channel) {
@@ -212,11 +262,12 @@ export async function processInboundMessage(m: InboundMessage) {
       },
     });
   }
+  const direction = m.direction ?? "INBOUND";
   try {
     await prisma.message.create({
       data: {
-        conversationId: conv.id, direction: "INBOUND", kind: m.kind ?? "TEXT", body: m.body,
-        attachments: m.attachments as Prisma.InputJsonValue | undefined, status: "RECEIVED", externalId: m.externalEventId, createdAt: m.timestamp,
+        conversationId: conv.id, direction, kind: m.kind ?? "TEXT", body: m.body,
+        attachments: m.attachments as Prisma.InputJsonValue | undefined, status: direction === "INBOUND" ? "RECEIVED" : "LOGGED", externalId: m.externalEventId, createdAt: m.timestamp,
       },
     });
   } catch (e) {
@@ -226,12 +277,13 @@ export async function processInboundMessage(m: InboundMessage) {
   conv = await prisma.conversation.update({
     where: { id: conv.id },
     data: {
-      unreadCount: { increment: 1 }, lastMessageAt: m.timestamp, lastMessagePreview: m.body.slice(0, 160),
-      status: conv.status === "RESOLVED" || conv.status === "CLOSED" ? "OPEN" : conv.status,
+      ...(direction === "INBOUND" ? { unreadCount: { increment: 1 } } : {}),
+      lastMessageAt: m.timestamp, lastMessagePreview: m.body.slice(0, 160),
+      ...(direction === "INBOUND" ? { status: conv.status === "RESOLVED" || conv.status === "CLOSED" ? "OPEN" : conv.status } : {}),
       leadId: conv.leadId ?? lead.id, ...(m.subject ? { subject: m.subject } : {}),
     },
   });
-  await logActivity(prisma, lead.id, null, m.kind === "CALL_LOG" ? "CALL" : "MESSAGE", `${m.kind === "CALL_LOG" ? "Call" : "Message"} received via ${m.channel.toLowerCase()}`, { metadata: { conversationId: conv.id } });
+  await logActivity(prisma, lead.id, null, m.kind === "CALL_LOG" ? "CALL" : "MESSAGE", `${m.kind === "CALL_LOG" ? "Call" : "Message"} ${direction === "INBOUND" ? "received" : "recorded"} via ${m.channel.toLowerCase()}`, { metadata: { conversationId: conv.id } });
   await touchSync(m.channel);
 
   realtime.conversationEvent(isNewConversation ? "conversation:new" : "message:new", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: lead.ownerId });
@@ -260,7 +312,18 @@ export async function processInboundLead(l: InboundLead) {
 
 export async function applyStatusUpdates(updates: StatusUpdate[]) {
   for (const u of updates) {
-    await prisma.message.updateMany({ where: { externalId: u.externalId, direction: "OUTBOUND" }, data: { status: u.status, ...(u.error ? { errorMessage: u.error } : {}) } });
+    if (u.externalId) {
+      await prisma.message.updateMany({
+        where: { externalId: u.externalId, direction: "OUTBOUND", ...(u.channel ? { conversation: { channel: u.channel } } : {}) },
+        data: { status: u.status, ...(u.error ? { errorMessage: u.error } : {}), ...(u.status === "READ" ? { readAt: new Date() } : {}) },
+      });
+    }
+    if (u.threadId && ["FACEBOOK", "INSTAGRAM"].includes(u.channel ?? "") && u.status === "READ" && u.timestamp) {
+      await prisma.message.updateMany({
+        where: { conversation: { channel: u.channel, externalThreadId: u.threadId }, direction: "OUTBOUND", createdAt: { lte: u.timestamp }, status: { in: ["SENT", "DELIVERED"] } },
+        data: { status: "READ", readAt: new Date() },
+      });
+    }
   }
 }
 
@@ -270,21 +333,25 @@ export async function runLogged(logId: string, fn: () => Promise<unknown>) {
     await fn();
     await markLog(logId, "PROCESSED");
   } catch (e) {
-    logger.error({ err: e, logId }, "Integration event failed");
+    logger.error({ logId, error: e instanceof Error ? e.message.slice(0, 500) : "Unknown integration error" }, "Integration event failed");
     await markLog(logId, "FAILED", (e as Error).message);
   }
 }
 
-export async function handleLeadgen(items: { leadgenId: string; campaignId?: string }[]) {
+export async function handleLeadgen(items: { leadgenId: string; campaignId?: string; pageId?: string }[]) {
   const { creds } = await getCredentials("FACEBOOK");
   if (!creds.pageAccessToken) throw new IntegrationError("Facebook page access token not configured – cannot fetch lead details");
   for (const it of items) {
+    if (it.pageId && creds.pageId && it.pageId !== creds.pageId) {
+      throw new IntegrationError("Lead Ads event came from a different Facebook Page than the configured Page");
+    }
     const lead = await fetchLeadgen(it.leadgenId, creds.pageAccessToken, it.campaignId);
     await processInboundLead(lead);
   }
 }
 
 export async function handleGmailPush(historyId: string) {
+  if (!(await isConnected("GMAIL"))) throw new IntegrationError("Gmail is disconnected");
   const { creds } = await getCredentials("GMAIL");
   if (!isComplete("GMAIL", creds)) throw new IntegrationError("Gmail credentials are not configured");
   const conn = await prisma.channelConnection.findUniqueOrThrow({ where: { channel: "GMAIL" } });
@@ -295,25 +362,149 @@ export async function handleGmailPush(historyId: string) {
   await prisma.channelConnection.update({ where: { channel: "GMAIL" }, data: { config: { ...cfg, lastHistoryId: latestHistoryId } } });
 }
 
+let gmailWatchRenewal: Promise<void> | undefined;
+
+export async function renewGmailWatchIfNeeded() {
+  if (gmailWatchRenewal) return gmailWatchRenewal;
+  gmailWatchRenewal = (async () => {
+    const row = await prisma.channelConnection.findUnique({ where: { channel: "GMAIL" } });
+    if (row?.status !== "CONNECTED") return;
+    const config = (row.config ?? {}) as { lastHistoryId?: string; watchExpiration?: string };
+    if (Number(config.watchExpiration ?? 0) > Date.now() + 24 * 60 * 60_000) return;
+    const { creds } = await getCredentials("GMAIL");
+    if (!creds.pubsubTopic) return;
+    const watch = await startGmailWatch(creds);
+    if (watch) {
+      await prisma.channelConnection.update({
+        where: { channel: "GMAIL" },
+        data: { config: { ...config, watchExpiration: watch.expiration } },
+      });
+    }
+  })().finally(() => { gmailWatchRenewal = undefined; });
+  return gmailWatchRenewal;
+}
+
 // ───────────────────────── Outbound ─────────────────────────
 
 /** user: the employee sending, or null for automatic (scheduled) messages. */
-export async function sendViaChannel(user: Pick<AuthUser, "id"> | null, conversationId: string, body: string) {
+export async function sendViaChannel(
+  user: Pick<AuthUser, "id"> | null,
+  conversationId: string,
+  body: string,
+  files?: OutboundAttachment[],
+  attachmentRefs?: Prisma.InputJsonValue,
+) {
   const conv = await prisma.conversation.findUniqueOrThrow({ where: { id: conversationId } });
   const adapter = getAdapter(conv.channel);
   if (!adapter?.send) throw ApiError.badRequest(`Sending messages is not supported for ${conv.channel.toLowerCase()}`);
+  if (files?.length && !["WHATSAPP", "GMAIL"].includes(conv.channel)) {
+    throw ApiError.badRequest(`Sending attachments through ${conv.channel.toLowerCase()} is not supported`);
+  }
   if (!(await isConnected(conv.channel))) {
     throw new ApiError(409, `${adapter.label} is not connected. Configure it in Settings › Channels, or add this as an internal note.`, "CHANNEL_NOT_CONNECTED");
   }
   const { creds } = await getCredentials(conv.channel);
-  const msg = await prisma.message.create({ data: { conversationId, direction: "OUTBOUND", kind: conv.channel === "GMAIL" ? "EMAIL" : "TEXT", body, status: "QUEUED", senderUserId: user?.id ?? null } });
+  const msg = await prisma.message.create({
+    data: {
+      conversationId,
+      direction: "OUTBOUND",
+      kind: conv.channel === "GMAIL" ? "EMAIL" : files?.length ? "MEDIA" : "TEXT",
+      body,
+      status: "QUEUED",
+      senderUserId: user?.id ?? null,
+      ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
+    },
+  });
   const log = await prisma.integrationLog.create({ data: { channel: conv.channel, direction: "OUTBOUND", eventType: "message.send", payload: { messageId: msg.id, conversationId } } });
   try {
-    const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: conv.contactHandle, subject: conv.subject }, body);
+    const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: conv.contactHandle, subject: conv.subject }, body, files);
     await markLog(log.id, "PROCESSED");
     return prisma.message.update({ where: { id: msg.id }, data: { status: "SENT", externalId: r.externalId ?? null } });
   } catch (e) {
     await markLog(log.id, "FAILED", (e as Error).message);
     return prisma.message.update({ where: { id: msg.id }, data: { status: "FAILED", errorMessage: (e as Error).message.slice(0, 500) } });
   }
+}
+
+export async function placeTwilioCall(user: Pick<AuthUser, "id">, conversationId: string, retryOf?: string) {
+  const conv = await prisma.conversation.findUniqueOrThrow({ where: { id: conversationId }, include: { patient: { select: { phone: true } } } });
+  if (conv.channel !== "PHONE") throw ApiError.badRequest("Calls can only be placed from a phone conversation");
+  if (!(await isConnected("PHONE"))) throw new ApiError(409, "Twilio Voice is not connected. Configure it in Settings › Channels.", "CHANNEL_NOT_CONNECTED");
+  if (retryOf) {
+    const failed = await prisma.message.findFirst({ where: { id: retryOf, conversationId, direction: "OUTBOUND", kind: "CALL_LOG", status: "FAILED" } });
+    if (!failed) throw ApiError.notFound("Failed call");
+  }
+
+  const { creds } = await getCredentials("PHONE");
+  const agent = await prisma.user.findUnique({ where: { id: user.id }, select: { phone: true } });
+  const patientNumber = conv.contactHandle || conv.patient?.phone;
+  if (!patientNumber) throw ApiError.badRequest("The patient does not have a phone number");
+  if (!agent?.phone) throw ApiError.badRequest("Add your E.164 phone number to your profile before placing a call");
+
+  const msg = await prisma.message.create({
+    data: {
+      conversationId,
+      direction: "OUTBOUND",
+      kind: "CALL_LOG",
+      body: `${retryOf ? "Retry call" : "Outbound call"} to ${conv.contactName}\nCall status: queued`,
+      status: "QUEUED",
+      senderUserId: user.id,
+    },
+  });
+  const log = await prisma.integrationLog.create({
+    data: {
+      channel: "PHONE",
+      direction: "OUTBOUND",
+      eventType: "call.create",
+      payload: { messageId: msg.id, conversationId, ...(retryOf ? { retryOf } : {}) },
+    },
+  });
+  const callback = (path: string) => twilioPublicUrl(`${path}?messageId=${encodeURIComponent(msg.id)}`);
+  try {
+    const call = await createTwilioCall(creds, {
+      to: patientNumber,
+      agentPhone: agent.phone,
+      messageId: msg.id,
+      statusCallbackUrl: callback("/api/webhooks/phone/twilio/status"),
+      recordingCallbackUrl: callback("/api/webhooks/phone/twilio/recording"),
+    });
+    await markLog(log.id, "PROCESSED");
+    const sent = await prisma.message.update({ where: { id: msg.id }, data: { externalId: call.externalId, status: "SENT" } });
+    await prisma.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: new Date(), lastMessagePreview: sent.body.slice(0, 160) } });
+    return sent;
+  } catch (error) {
+    const message = error instanceof Error ? error.message.slice(0, 500) : "Twilio call could not be started";
+    await markLog(log.id, "FAILED", message);
+    return prisma.message.update({ where: { id: msg.id }, data: { status: "FAILED", errorMessage: message } });
+  }
+}
+
+export async function updateTwilioCallMessage(
+  messageId: string,
+  update: { status?: string; duration?: string; recordingUrl?: string; error?: string; note?: string },
+) {
+  const message = await prisma.message.findFirst({
+    where: { id: messageId, kind: "CALL_LOG", conversation: { channel: "PHONE" } },
+    include: { conversation: { select: { id: true, assignedToId: true, lead: { select: { ownerId: true } } } } },
+  });
+  if (!message) throw new IntegrationError("Call log is not yet available for this Twilio callback; retry the event", true);
+  const lines = message.body.split("\n").filter((line) => !/^(Call status|Duration|Recording):/.test(line));
+  if (update.status) lines.push(`Call status: ${update.status}`);
+  if (update.duration) lines.push(`Duration: ${update.duration}`);
+  if (update.recordingUrl) lines.push(`Recording: ${update.recordingUrl}`);
+  if (update.note) lines.push(`IVR selection: ${update.note}`);
+  const failed = ["busy", "failed", "no-answer", "canceled"].includes((update.status ?? "").toLowerCase());
+  const updated = await prisma.message.update({
+    where: { id: message.id },
+    data: {
+      body: lines.join("\n"),
+      ...(failed ? { status: "FAILED" } : update.status ? { status: "LOGGED" } : {}),
+      ...(update.error ? { errorMessage: update.error.slice(0, 500) } : {}),
+    },
+  });
+  realtime.conversationEvent("message:new", {
+    id: message.conversation.id,
+    assignedToId: message.conversation.assignedToId,
+    leadOwnerId: message.conversation.lead?.ownerId,
+  }, { messageId: updated.id });
 }

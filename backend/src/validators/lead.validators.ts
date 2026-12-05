@@ -23,6 +23,7 @@ export const createLeadSchema = z.object({
   sourceId: optionalString,
   campaignId: nullableString,
   treatmentId: nullableString,
+  hospitalId: nullableString,
   ownerId: nullableString,
   status: leadStatusEnum.optional(),
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
@@ -40,6 +41,7 @@ export const updateLeadSchema = z.object({
   sourceId: nullableString,
   campaignId: nullableString,
   treatmentId: nullableString,
+  hospitalId: nullableString,
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
   estimatedValueInr: z.preprocess((v) => (v === "" ? null : v), z.coerce.number().min(0).nullable().optional()),
   enquiry: nullableString,
@@ -66,6 +68,7 @@ export const listLeadsSchema = z.object({
   sourceId: optionalString,
   ownerId: optionalString, // user id or "unassigned"
   treatmentId: optionalString,
+  hospitalId: optionalString,
   category: optionalString,
   campaignId: optionalString,
   country: optionalString,

@@ -134,9 +134,9 @@ export async function verifyChannel(req: Request, res: Response) {
 }
 export async function disconnectChannel(req: Request, res: Response) {
   const channel = channelParam(req);
-  await integrations.disconnect(channel);
+  const result = await integrations.disconnect(channel);
   await audit(req, "channel.disconnect", "ChannelConnection", channel);
-  ok(res, { disconnected: true });
+  ok(res, result);
 }
 export async function integrationLogs(req: Request, res: Response) {
   const q = z.object({ page: z.coerce.number().default(1), pageSize: z.coerce.number().max(100).default(25), channel: channelEnum.optional(), status: optionalString }).parse(req.query);
@@ -200,6 +200,35 @@ export async function auditLogs(req: Request, res: Response) {
   const where = { ...(q.entity ? { entity: q.entity } : {}), ...(q.userId ? { userId: q.userId } : {}) };
   const [total, rows] = await Promise.all([prisma.auditLog.count({ where }), prisma.auditLog.findMany({ where, orderBy: { createdAt: "desc" }, ...skipTake(q.page, q.pageSize), include: { user: { select: { name: true } } } })]);
   ok(res, rows, paginationMeta(q.page, q.pageSize, total));
+}
+
+export const auditLogDeleteSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(100).refine((ids) => new Set(ids).size === ids.length, "Duplicate audit log IDs are not allowed"),
+});
+
+export async function deleteAuditLogs(req: Request, res: Response) {
+  const { ids } = res.locals.body as z.infer<typeof auditLogDeleteSchema>;
+  const deleted = await prisma.$transaction(async (tx) => {
+    const selected = await tx.auditLog.findMany({ where: { id: { in: ids } }, select: { id: true, action: true } });
+    if (selected.length !== ids.length) throw ApiError.badRequest("Some selected audit entries are no longer available. Refresh and try again.");
+    if (selected.some((entry) => entry.action === "audit_log.delete")) {
+      throw ApiError.forbidden("Audit-log deletion records cannot be deleted.");
+    }
+
+    const { count } = await tx.auditLog.deleteMany({ where: { id: { in: ids } } });
+    await tx.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "audit_log.delete",
+        entity: "AuditLog",
+        changes: { deletedIds: ids, deletedCount: count },
+        ip: req.ip,
+        userAgent: req.get("user-agent")?.slice(0, 255),
+      },
+    });
+    return count;
+  });
+  ok(res, { deleted });
 }
 
 /** Header search: leads + conversations the user may see. */

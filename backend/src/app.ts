@@ -29,7 +29,12 @@ export function createApp() {
   app.use(express.json({ limit: "2mb", verify: (req, _res, buf) => { (req as express.Request).rawBody = buf; } }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));
   app.use(cookieParser());
-  if (!env.isTest) app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === "/api/health" } }));
+  if (!env.isTest) app.use(pinoHttp({
+    logger,
+    autoLogging: {
+      ignore: (req) => req.url === "/api/health" || req.url?.startsWith("/api/webhooks/") === true || req.url?.startsWith("/api/channels/gmail/oauth/callback") === true,
+    },
+  }));
 
   app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openApiSpec, { customSiteTitle: "LWE CRM API" }));
   app.get("/api/openapi.json", (_req, res) => res.json(openApiSpec));

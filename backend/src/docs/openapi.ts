@@ -30,12 +30,12 @@ const endpoints: E[] = [
   ["get", "/dashboard/channel-attribution", "Dashboard", "Leads, share and conversion per channel", { perm: "dashboard.read", params: [...month, ...range.slice(0, 2)] }],
   ["get", "/dashboard/pipeline-revenue", "Dashboard", "Estimated pipeline value by lead status", { perm: "dashboard.read", params: month }],
 
-  ["get", "/leads", "Leads", "List / filter / sort / export leads", { perm: "leads.read.*", params: [...page, ...["search", "status", "channel", "sourceId", "ownerId", "treatmentId", "category", "campaignId", "country", "from", "to", "followUp", "sortBy", "sortDir", "format"].map((n) => ({ name: n, in: "query" as const }))] }],
+  ["get", "/leads", "Leads", "List / filter / sort / export leads", { perm: "leads.read.*", params: [...page, ...["search", "status", "channel", "sourceId", "ownerId", "treatmentId", "hospitalId", "category", "campaignId", "country", "from", "to", "followUp", "sortBy", "sortDir", "format"].map((n) => ({ name: n, in: "query" as const }))] }],
   ["get", "/leads/summary", "Leads", "Status counts for the current filters", { perm: "leads.read.*" }],
   ["get", "/leads/pipeline", "Leads", "Kanban columns (leads grouped by status)", { perm: "leads.read.*" }],
-  ["post", "/leads", "Leads", "Create lead (reuses existing patient by phone/email; 409 if an open lead exists)", { perm: "leads.create", body: { type: "object", properties: { patient, patientId: { type: "string" }, sourceId: { type: "string" }, channel: { type: "string" }, treatmentId: { type: "string" }, campaignId: { type: "string" }, ownerId: { type: "string" }, priority: { type: "string" }, estimatedValueInr: { type: "number" }, enquiry: { type: "string" }, nextFollowUpAt: { type: "string", format: "date-time" }, allowDuplicate: { type: "boolean" } } } }],
+  ["post", "/leads", "Leads", "Create lead (reuses existing patient by phone/email; 409 if an open lead exists)", { perm: "leads.create", body: { type: "object", properties: { patient, patientId: { type: "string" }, sourceId: { type: "string" }, channel: { type: "string" }, treatmentId: { type: "string" }, hospitalId: { type: "string" }, campaignId: { type: "string" }, ownerId: { type: "string" }, priority: { type: "string" }, estimatedValueInr: { type: "number" }, enquiry: { type: "string" }, nextFollowUpAt: { type: "string", format: "date-time" }, allowDuplicate: { type: "boolean" } } } }],
   ["get", "/leads/{id}", "Leads", "Lead detail incl. follow-ups, documents, plans, visa letters, arrival", { perm: "leads.read.*", params: id }],
-  ["put", "/leads/{id}", "Leads", "Update lead and patient details", { perm: "leads.update", params: id }],
+  ["put", "/leads/{id}", "Leads", "Update lead and patient details, including the primary hospital assignment", { perm: "leads.update", params: id, body: { type: "object", properties: { hospitalId: { type: "string", nullable: true } } } }],
   ["patch", "/leads/{id}/status", "Leads", "Change status (history recorded)", { perm: "leads.update", params: id, body: obj({ status: "string", note: "string", lostReason: "string" }, ["status"]) }],
   ["post", "/leads/{id}/assign", "Leads", "Assign lead owner", { perm: "leads.assign", params: id, body: obj({ ownerId: "string" }) }],
   ["delete", "/leads/{id}", "Leads", "Soft-delete lead", { perm: "leads.delete", params: id }],
@@ -121,6 +121,7 @@ const endpoints: E[] = [
   ["get", "/saved-filters", "Me", "My saved filters"], ["post", "/saved-filters", "Me", "Save a filter"], ["delete", "/saved-filters/{id}", "Me", "Delete saved filter", { params: id }],
   ["get", "/search", "Me", "Global search across leads and conversations", { params: [{ name: "q", in: "query" }] }],
   ["get", "/audit-logs", "Admin", "Audit trail", { perm: "audit.read" }],
+  ["delete", "/audit-logs", "Admin", "Delete selected audit entries; deletion events are retained", { perm: "audit.delete" }],
 ];
 
 const paths: Record<string, Record<string, unknown>> = {};

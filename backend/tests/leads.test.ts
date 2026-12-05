@@ -118,4 +118,65 @@ describe("leads", () => {
     const counts = await request(app).get("/api/followups/counts").set(admin.auth);
     expect(counts.body.data.completed).toBeGreaterThan(0);
   });
+
+  it("saves each scheduled follow-up with its own type, channel and message", async () => {
+    const lead = await request(app).post("/api/leads").set(admin.auth).send(newLead("+258840000011", {
+      patient: { fullName: "Scheduled Follow-up Test", phone: "+258840000011", email: "scheduled-followup@example.test", country: "Mozambique" },
+    }));
+    expect(lead.status).toBe(201);
+    const firstDueAt = new Date(Date.now() + 86400_000).toISOString();
+    const secondDueAt = new Date(Date.now() + 2 * 86400_000).toISOString();
+
+    const response = await request(app).post("/api/followups").set(admin.auth).send({
+      leadId: lead.body.data.id,
+      autoSend: true,
+      schedule: [
+        { dueAt: firstDueAt, type: "EMAIL", sendChannel: "GMAIL", message: "Email follow-up" },
+        { dueAt: secondDueAt, type: "WHATSAPP", sendChannel: "WHATSAPP", message: "WhatsApp follow-up" },
+      ],
+    });
+
+    expect(response.status).toBe(201);
+    expect(response.body.data).toHaveLength(2);
+    expect(response.body.data.map((row: { type: string; sendChannel: string; message: string }) => ({
+      type: row.type,
+      sendChannel: row.sendChannel,
+      message: row.message,
+    }))).toEqual([
+      { type: "EMAIL", sendChannel: "GMAIL", message: "Email follow-up" },
+      { type: "WHATSAPP", sendChannel: "WHATSAPP", message: "WhatsApp follow-up" },
+    ]);
+  });
+
+  it("adds dates from the edit endpoint without replacing the existing follow-up", async () => {
+    const lead = await request(app).post("/api/leads").set(admin.auth).send(newLead("+258840000012", {
+      patient: { fullName: "Edited Follow-up Test", phone: "+258840000012", email: "edited-followup@example.test", country: "Mozambique" },
+    }));
+    expect(lead.status).toBe(201);
+    const original = await request(app).post("/api/followups").set(admin.auth).send({
+      leadId: lead.body.data.id,
+      dueAt: new Date(Date.now() + 86400_000).toISOString(),
+      type: "CALL",
+    });
+    expect(original.status).toBe(201);
+    const currentDueAt = new Date(Date.now() + 2 * 86400_000).toISOString();
+    const addedDueAt = new Date(Date.now() + 3 * 86400_000).toISOString();
+
+    const response = await request(app).put(`/api/followups/${original.body.data.id}`).set(admin.auth).send({
+      autoSend: true,
+      schedule: [
+        { dueAt: currentDueAt, type: "EMAIL", sendChannel: "GMAIL", message: "Updated email" },
+        { dueAt: addedDueAt, type: "WHATSAPP", sendChannel: "WHATSAPP", message: "New WhatsApp follow-up" },
+      ],
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.id).toBe(original.body.data.id);
+    const saved = await prisma.followUp.findMany({ where: { leadId: lead.body.data.id }, orderBy: { dueAt: "asc" } });
+    expect(saved).toHaveLength(2);
+    expect(saved.map((row) => ({ type: row.type, sendChannel: row.sendChannel, message: row.message }))).toEqual([
+      { type: "EMAIL", sendChannel: "GMAIL", message: "Updated email" },
+      { type: "WHATSAPP", sendChannel: "WHATSAPP", message: "New WhatsApp follow-up" },
+    ]);
+  });
 });
