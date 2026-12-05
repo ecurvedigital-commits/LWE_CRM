@@ -1,0 +1,52 @@
+# Render Blueprint for the CRM API (the frontend is on Netlify).
+# Render › New › Blueprint, pick this repo. Values marked sync: false are entered in the Render dashboard.
+services:
+  - type: web
+    name: lwe-crm-api
+    runtime: node
+    rootDir: backend
+    region: singapore # same region as the Supabase database (ap-southeast-1)
+    # Paid plan: the free plan sleeps (missed webhooks, reminders stop) and has no persistent disk.
+    plan: starter
+    # TypeScript is a dev dependency; Render sets NODE_ENV=production, so include dev deps for the build.
+    buildCommand: npm ci --include=dev && npm run build
+    # prestart applies pending Prisma migrations before the server starts.
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    # Patient documents and attachments are files on disk; without a disk they are lost on every deploy.
+    disk:
+      name: uploads
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
+      # Netlify proxy + Render proxy = 2 hops, so rate limits see the real client IP.
+      # Use 1 if the frontend calls Render directly (VITE_API_URL mode).
+      - key: TRUST_PROXY
+        value: "2"
+      # lax when Netlify proxies /api (API_ORIGIN mode); none when the frontend calls Render directly.
+      - key: COOKIE_SAMESITE
+        value: lax
+      - key: PUBLIC_API_URL # https://<this service>.onrender.com – used for webhooks and OAuth callbacks
+        sync: false
+      - key: CORS_ORIGINS # https://<your-site>.netlify.app (put the Netlify origin first)
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      # Must stay the same as before: saved channel credentials are encrypted with it.
+      - key: CREDENTIALS_ENCRYPTION_KEY
+        sync: false
+      - key: SEED_ADMIN_EMAIL
+        sync: false
+      - key: SEED_ADMIN_PASSWORD
+        sync: false

@@ -1,9 +1,11 @@
-# Netlify: builds the frontend from the frontend/ folder.
-# Set VITE_API_URL in Netlify › Site settings › Environment variables
-# (e.g. https://api.your-domain.com/api). Netlify does not host the backend.
+# Netlify: builds the frontend from the frontend/ folder. The backend runs on Render.
+# In Netlify › Site configuration › Environment variables set:
+#   API_ORIGIN = https://<your-render-service>.onrender.com   (no /api, no trailing slash)
+# The build then proxies /api/* to Render (first-party login cookie) and points Socket.IO at Render.
+# See frontend/scripts/netlify-build.mjs and docs/DEPLOYMENT.md.
 [build]
   base = "frontend"
-  command = "npm ci && npm run build"
+  command = "npm ci && node scripts/netlify-build.mjs"
   publish = "dist"
 
 [build.environment]

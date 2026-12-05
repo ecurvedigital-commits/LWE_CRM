@@ -57,9 +57,41 @@ Never run `npm run db:seed:demo` in production. It refuses to run with `NODE_ENV
 
 Run the API under a process manager (systemd, PM2, Docker, Render, Railway…). Keep a **single instance**, or add a Socket.IO Redis adapter before scaling horizontally, because the reminder scheduler runs in-process.
 
-### Render API with Netlify frontend
+### Render API with Netlify frontend (recommended setup)
 
-Set the Render service root directory to `backend`, use Node 22, configure the build command as `npm ci && npm run build`, and use `npm start` as the start command. The start command applies pending migrations before serving requests. Set `CORS_ORIGINS` to the exact Netlify site origin and set `COOKIE_SAMESITE=none` when the frontend and API are on different sites. Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` to the intended administrator account in Render's backend environment; to repair an existing account's password, use the one-time reset procedure above. Do not put these values in Netlify or frontend variables. When the frontend is hosted separately, `GET /` returns API information, `/api/health` checks the database, and the Netlify site serves the UI.
+The API runs on Render; the frontend is on Netlify. Netlify proxies `/api/*` to Render, so the browser only talks to the Netlify domain: the login (refresh-token) cookie is first-party and is not blocked by Safari or Chrome third-party-cookie rules. Socket.IO cannot pass through Netlify's proxy, so it connects to Render directly with the access token.
+
+**Render (API)** – use `render.yaml` (Render › New › Blueprint) or set the same values on an existing web service:
+
+- Root directory `backend`, Node 22, region Singapore (same as Supabase)
+- Build command `npm ci --include=dev && npm run build` (TypeScript is a dev dependency and Render sets `NODE_ENV=production`)
+- Start command `npm start` (applies pending migrations first), health check path `/api/health`
+- A paid instance with a **persistent disk** mounted at `/var/data` and `UPLOAD_DIR=/var/data/uploads`. Patient documents are stored on disk, and Render's normal filesystem is wiped on every deploy. The free plan also sleeps after inactivity, which delays Meta webhooks and stops the in-process reminder scheduler.
+- Environment:
+
+| Variable | Value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `PUBLIC_API_URL` | `https://<service>.onrender.com` (webhooks and OAuth callbacks go straight to Render) |
+| `CORS_ORIGINS` | `https://<site>.netlify.app`, plus any custom domain; the first HTTPS origin is where Gmail OAuth returns |
+| `COOKIE_SAMESITE` | `lax` |
+| `TRUST_PROXY` | `2` (Netlify proxy + Render proxy) |
+| `UPLOAD_DIR` | `/var/data/uploads` |
+| `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `CREDENTIALS_ENCRYPTION_KEY` | as before; keep `CREDENTIALS_ENCRYPTION_KEY` unchanged or saved channel credentials cannot be decrypted |
+
+**Netlify (frontend)** – `netlify.toml` already builds `frontend/`. Set one environment variable and redeploy:
+
+| Variable | Value |
+| --- | --- |
+| `API_ORIGIN` | `https://<service>.onrender.com` (no `/api`, no trailing slash) |
+
+The build (`frontend/scripts/netlify-build.mjs`) sets `VITE_API_URL=/api`, points Socket.IO at `API_ORIGIN`, and writes the `/api/*` proxy rule. It fails with a clear message if `API_ORIGIN` is missing or malformed. Remove any old `VITE_API_URL` variable from Netlify.
+
+*Alternative without the proxy:* leave `API_ORIGIN` unset, set `VITE_API_URL=https://<service>.onrender.com/api`, and on Render set `COOKIE_SAMESITE=none` and `TRUST_PROXY=1`. Logins then depend on third-party cookies and may not survive a page refresh in Safari.
+
+**After deploying:** open `https://<site>.netlify.app/api/health` (through the proxy) and `https://<service>.onrender.com/api/health`; both should return `{"status":"ok","db":"ok"}`. Then log in on the Netlify site and refresh the page to confirm the session persists.
+
+Provider URLs use the Render address (`PUBLIC_API_URL`): Meta webhook `https://<service>.onrender.com/api/webhooks/whatsapp`, Gmail OAuth redirect `https://<service>.onrender.com/api/channels/gmail/oauth/callback`, Twilio voice `https://<service>.onrender.com/api/webhooks/phone/twilio/voice`. The WhatsApp Embedded Signup JavaScript SDK domain and client links use the Netlify domain.
 
 ### Hostinger Node.js Web App (frontend and API)
 
