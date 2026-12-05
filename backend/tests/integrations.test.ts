@@ -2,6 +2,7 @@ import { createHmac, generateKeyPairSync, sign } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { graphPost, parseWhatsAppWebhook, verifyMetaSignature } from "../src/integrations/meta.js";
 import { verifyGooglePubSubToken } from "../src/integrations/google-pubsub.js";
+import { facebookAdapter } from "../src/integrations/facebook.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -106,6 +107,25 @@ describe("Meta webhook integration", () => {
 
     await expect(graphPost("123/messages", "token", { message: "hello" })).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Facebook Page connection", () => {
+  it("connects a messaging-only Page token and subscribes the Page to webhooks", async () => {
+    const calls: { url: string; body?: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body as string | undefined });
+      if (url.includes("/leadgen_forms")) return new Response(JSON.stringify({ error: { message: "(#200) Requires leads_retrieval" } }), { status: 403 });
+      if (url.includes("/subscribed_apps")) return new Response(JSON.stringify({ success: true }), { status: 200 });
+      return new Response(JSON.stringify({ id: "568645483007377", name: "Test Page" }), { status: 200 });
+    }));
+
+    const result = await facebookAdapter.verify({ pageId: "568645483007377", pageAccessToken: "token" });
+
+    expect(result.ok).toBe(true);
+    expect(result.displayName).toContain("messages only");
+    const subscribe = calls.find((c) => c.url.includes("/subscribed_apps"));
+    expect(JSON.parse(subscribe!.body!).subscribed_fields).toBe("messages,messaging_postbacks,message_deliveries,message_reads");
   });
 });
 
