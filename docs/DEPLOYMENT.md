@@ -103,13 +103,33 @@ server {
 
 | Channel | What you need |
 | --- | --- |
-| WhatsApp | Meta app (`META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`), WhatsApp Business phone number ID, permanent System User access token |
+| WhatsApp | Meta app (`META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`) and either **Connect with Meta** (`META_APP_ID`, `WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID`; see below) or a manually entered phone number ID + permanent System User access token |
 | Instagram | Instagram business account ID + access token with messaging permission (same Meta app) |
 | Facebook / Lead Ads | Page ID + Page access token with `leads_retrieval`, `pages_messaging`; subscribe the page to `leadgen` and `messages` |
 | Gmail | Google Cloud OAuth client ID/secret, refresh token (`gmail.modify`), Pub/Sub topic + push subscription to `/api/webhooks/gmail?token=<GMAIL_PUBSUB_VERIFY_TOKEN>`, and a `users.watch` call |
 | Phone | Webhook signing secret shared with your telephony provider (or a small relay) |
 
 After saving credentials in **Settings › Channels**, use **Save & verify**. A channel shows Connected only when the provider confirms the credentials.
+
+### WhatsApp: Connect with Meta (Embedded Signup with WhatsApp Business app coexistence)
+
+This connects a number that is already in the WhatsApp Business app. The business keeps using the app on its phone (no logout, chats kept) while the CRM sends and receives through the Cloud API on the same number. The number owner completes Meta's popup and scans a QR code from the phone, so they can do it remotely from a one-time link.
+
+One-time setup in the Meta app (developers.facebook.com):
+
+1. The app must be a **Business** app with the WhatsApp product, onboarded as a **Tech Provider** (or Solution Partner), with Advanced Access to `whatsapp_business_management` and `whatsapp_business_messaging`. Embedded Signup for other businesses needs this.
+2. **Facebook Login for Business › Configurations:** create a configuration for WhatsApp Embedded Signup and copy its **Configuration ID**.
+3. **Facebook Login for Business › Settings:** add the CRM frontend's domain (for example the Netlify site) to **Allowed domains for the JavaScript SDK** and turn on Login with the JavaScript SDK. HTTPS is required.
+4. **WhatsApp › Configuration › Webhooks:** callback URL `<PUBLIC_API_URL>/api/webhooks/whatsapp` with the verify token, then subscribe to the fields `messages`, `smb_message_echoes` (messages sent from the phone app) and `history` (shared chat history).
+
+In the CRM, open **Settings › Channels › WhatsApp** and save the **Meta App ID**, **Embedded Signup configuration ID**, **Meta App Secret** and **webhook verify token** (or set `META_APP_ID`, `WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`). Then either:
+
+- click **Connect WhatsApp Business app** when the number owner is with you, or
+- click **Create link for client** and send the link. It opens `/connect/whatsapp` on the CRM frontend, needs no CRM login, works once and expires after 72 hours; creating a new link cancels the previous one.
+
+On completion the backend exchanges Meta's code for a business token, checks that the phone number belongs to the selected WhatsApp Business account, subscribes the app to that account's webhooks, saves the phone number ID, token and account ID, verifies the connection and requests chat-history sync (Meta allows this only within 24 hours of onboarding). Shared history is stored in the inbox without creating leads, unread counts or notifications; threads that only have history are filed as Resolved until the contact writes again. Messages the business sends from the phone app are recorded as outbound messages.
+
+Limits set by Meta: the business must open WhatsApp Business on the phone at least every 14 days; group chats, disappearing and view-once messages are not available through the API; some linked devices may need re-linking. Check Meta's current coexistence documentation for country availability.
 
 ## 6. Ready-made deployment configs
 

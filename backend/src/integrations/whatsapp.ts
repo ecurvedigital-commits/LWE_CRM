@@ -13,6 +13,9 @@ export const whatsappAdapter: ChannelAdapter = {
     { key: "accessToken", label: "Permanent access token (System User)", secret: true, envVar: "WHATSAPP_ACCESS_TOKEN", help: "Use a system-user token with whatsapp_business_messaging permission for production." },
     { key: "appSecret", label: "Meta App Secret (verifies incoming webhooks)", secret: true, envVar: "META_APP_SECRET", optional: true },
     { key: "verifyToken", label: "Webhook verify token (any text, also entered in Meta)", secret: true, envVar: "META_WEBHOOK_VERIFY_TOKEN", optional: true },
+    { key: "appId", label: "Meta App ID (for Connect with Meta)", secret: false, envVar: "META_APP_ID", optional: true, help: "Needed for the Connect WhatsApp button and client links." },
+    { key: "embeddedSignupConfigId", label: "Embedded Signup configuration ID", secret: false, envVar: "WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID", optional: true, help: "From Facebook Login for Business › Configurations in your Meta app." },
+    { key: "wabaId", label: "WhatsApp Business Account ID", secret: false, envVar: "WHATSAPP_BUSINESS_ACCOUNT_ID", optional: true, help: "Filled in automatically by Connect with Meta." },
   ],
   async verify(c) {
     if (!c.phoneNumberId || !c.accessToken) return { ok: false, error: "Phone number ID and access token are required" };

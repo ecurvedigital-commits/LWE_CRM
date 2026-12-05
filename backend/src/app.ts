@@ -22,7 +22,19 @@ export function createApp() {
   app.disable("x-powered-by");
   if (env.TRUST_PROXY) app.set("trust proxy", env.TRUST_PROXY);
 
-  app.use(helmet({ crossOriginResourcePolicy: { policy: "same-site" } }));
+  app.use(helmet({
+    crossOriginResourcePolicy: { policy: "same-site" },
+    // Meta's login popup (WhatsApp Embedded Signup) reports back to the opener window.
+    crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
+    contentSecurityPolicy: {
+      directives: {
+        scriptSrc: ["'self'", "https://connect.facebook.net"],
+        frameSrc: ["'self'", "https://www.facebook.com", "https://web.facebook.com", "https://business.facebook.com"],
+        connectSrc: ["'self'", "https://graph.facebook.com", "https://www.facebook.com", "https://connect.facebook.net"],
+        imgSrc: ["'self'", "data:", "https://*.facebook.com", "https://*.fbcdn.net"],
+      },
+    },
+  }));
   app.use(cors({ origin: env.corsOrigin, credentials: true }));
   app.use(compression());
   // Keep the raw body: webhook signatures are computed over the exact bytes received.

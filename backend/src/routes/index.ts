@@ -5,6 +5,9 @@ import { requirePermission } from "../middleware/auth.js";
 import { retryEvent } from "../controllers/webhook.controller.js";
 import * as gmailOAuth from "../controllers/gmail-oauth.controller.js";
 import * as channelMedia from "../controllers/channel-media.controller.js";
+import * as waSignup from "../controllers/whatsapp-signup.controller.js";
+import { publicLinkLimiter } from "../middleware/rateLimit.js";
+import { validate } from "../middleware/validate.js";
 import { adminRoutes } from "./admin.routes.js";
 import { authRoutes } from "./auth.routes.js";
 import { conversationRoutes } from "./conversation.routes.js";
@@ -26,6 +29,9 @@ apiRouter.get("/health", async (_req, res) => {
 apiRouter.use("/auth", authRoutes);
 apiRouter.use("/webhooks", webhookRoutes);
 apiRouter.get("/channels/gmail/oauth/callback", gmailOAuth.callback);
+// One-time client link for WhatsApp onboarding (no CRM login; the link token is sent in the body, never in the URL).
+apiRouter.post("/public/whatsapp-signup/check", publicLinkLimiter, validate({ body: waSignup.linkCheckSchema }), waSignup.checkLink);
+apiRouter.post("/public/whatsapp-signup/complete", publicLinkLimiter, validate({ body: waSignup.linkCompleteSchema }), waSignup.completeLink);
 
 // Everything below requires a valid access token.
 apiRouter.use(authenticate);
@@ -41,6 +47,9 @@ apiRouter.use("/doctors", doctorRoutes);
 apiRouter.use("/arrivals", arrivalRoutes);
 apiRouter.post("/integrations/logs/:id/retry", requirePermission("channels.manage"), retryEvent);
 apiRouter.get("/channels/gmail/oauth/start", requirePermission("channels.manage"), gmailOAuth.start);
+apiRouter.get("/channels/whatsapp/embedded-signup/config", requirePermission("channels.manage"), waSignup.config);
+apiRouter.post("/channels/whatsapp/embedded-signup/complete", requirePermission("channels.manage"), validate({ body: waSignup.completeSchema }), waSignup.complete);
+apiRouter.post("/channels/whatsapp/signup-links", requirePermission("channels.manage"), waSignup.createLink);
 apiRouter.get("/channels/gmail/messages/:messageId/attachments/:attachmentId", requirePermission("inbox.read"), channelMedia.gmailAttachment);
 apiRouter.get("/channels/whatsapp/messages/:messageId/media/:mediaId", requirePermission("inbox.read"), channelMedia.whatsAppAttachment);
 apiRouter.use("/", journeyRoutes);

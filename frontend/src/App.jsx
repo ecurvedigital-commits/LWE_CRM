@@ -19,6 +19,7 @@ const ArrivalsPage = lazy(() => import("./pages/arrivals/ArrivalsPage"));
 const HospitalsPage = lazy(() => import("./pages/hospitals/HospitalsPage"));
 const ReportsPage = lazy(() => import("./pages/reports/ReportsPage"));
 const SettingsPage = lazy(() => import("./pages/settings/SettingsPage"));
+const ConnectWhatsAppPage = lazy(() => import("./pages/ConnectWhatsAppPage"));
 
 const LEADS = ["leads.read.all", "leads.read.own"];
 
@@ -38,6 +39,8 @@ export default function App() {
         <AuthProvider>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            {/* Public: a client opens this from a one-time link to connect their WhatsApp number. */}
+            <Route path="/connect/whatsapp" element={<Suspense fallback={<FullPageSpinner />}><ConnectWhatsAppPage /></Suspense>} />
             <Route path="/" element={<HomeRedirect />} />
             <Route element={<ProtectedRoute><RealtimeProvider><Suspense fallback={<div className="flex justify-center py-24"><Spinner className="h-7 w-7" /></div>}><AppLayout /></Suspense></RealtimeProvider></ProtectedRoute>}>
               <Route path="/dashboard" element={guard(<OverviewPage />, ["dashboard.read"])} />

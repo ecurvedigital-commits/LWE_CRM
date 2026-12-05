@@ -246,7 +246,66 @@ async function ensureOpenLead(patientId: string, channel: Channel, enquiry: stri
   return { lead, created: true };
 }
 
+/**
+ * Stores one message of imported chat history (WhatsApp coexistence). History never creates patients or
+ * leads, never raises unread counts or notifications, and never moves a conversation's latest-message
+ * pointer backwards. New history-only threads are filed as RESOLVED so they do not flood the open queue;
+ * a later live message reopens them and links the patient and lead as usual.
+ */
+async function storeHistoricalMessage(m: InboundMessage) {
+  let conv = await prisma.conversation.findUnique({ where: { channel_externalThreadId: { channel: m.channel, externalThreadId: m.threadId } } });
+  if (!conv) {
+    const phone = normalizePhone(m.phone);
+    const patient = phone ? await prisma.patient.findFirst({ where: { OR: [{ phone }, { whatsappNumber: phone }] }, select: { id: true, fullName: true } }) : null;
+    try {
+      conv = await prisma.conversation.create({
+        data: {
+          channel: m.channel, externalThreadId: m.threadId, patientId: patient?.id ?? null,
+          contactName: patient?.fullName ?? m.contactName, contactHandle: m.contactHandle, status: "RESOLVED",
+          lastMessageAt: m.timestamp, lastMessagePreview: m.body.slice(0, 160),
+        },
+      });
+    } catch (e) {
+      if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")) throw e;
+      conv = await prisma.conversation.findUniqueOrThrow({ where: { channel_externalThreadId: { channel: m.channel, externalThreadId: m.threadId } } });
+    }
+  }
+  const direction = m.direction ?? "INBOUND";
+  try {
+    await prisma.message.create({
+      data: {
+        conversationId: conv.id, direction, kind: m.kind ?? "TEXT", body: m.body,
+        attachments: m.attachments as Prisma.InputJsonValue | undefined, status: direction === "INBOUND" ? "RECEIVED" : "LOGGED", externalId: m.externalEventId, createdAt: m.timestamp,
+      },
+    });
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return false;
+    throw e;
+  }
+  if (conv.lastMessageAt < m.timestamp) {
+    await prisma.conversation.updateMany({
+      where: { id: conv.id, lastMessageAt: { lt: m.timestamp } },
+      data: { lastMessageAt: m.timestamp, lastMessagePreview: m.body.slice(0, 160) },
+    });
+  }
+  return true;
+}
+
+/** Imports one chunk of WhatsApp chat history. Returns how many new messages were stored. */
+export async function importWhatsAppHistory(messages: InboundMessage[]) {
+  let stored = 0;
+  for (const m of messages) {
+    if (await storeHistoricalMessage({ ...m, timestamp: new Date(m.timestamp), historical: true })) stored++;
+  }
+  if (messages.length) await touchSync("WHATSAPP");
+  return stored;
+}
+
 export async function processInboundMessage(m: InboundMessage) {
+  if (m.historical) {
+    const stored = await storeHistoricalMessage(m);
+    return { duplicate: !stored };
+  }
   let conv = await prisma.conversation.findUnique({ where: { channel_externalThreadId: { channel: m.channel, externalThreadId: m.threadId } } });
   const isNewConversation = !conv;
   let patientId = conv?.patientId ?? null;
@@ -281,6 +340,8 @@ export async function processInboundMessage(m: InboundMessage) {
       lastMessageAt: m.timestamp, lastMessagePreview: m.body.slice(0, 160),
       ...(direction === "INBOUND" ? { status: conv.status === "RESOLVED" || conv.status === "CLOSED" ? "OPEN" : conv.status } : {}),
       leadId: conv.leadId ?? lead.id, ...(m.subject ? { subject: m.subject } : {}),
+      // A thread first seen through imported history has no patient yet: link it on the first live message.
+      ...(!conv.patientId ? { patientId, assignedToId: conv.assignedToId ?? lead.ownerId } : {}),
     },
   });
   await logActivity(prisma, lead.id, null, m.kind === "CALL_LOG" ? "CALL" : "MESSAGE", `${m.kind === "CALL_LOG" ? "Call" : "Message"} ${direction === "INBOUND" ? "received" : "recorded"} via ${m.channel.toLowerCase()}`, { metadata: { conversationId: conv.id } });

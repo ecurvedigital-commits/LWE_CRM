@@ -31,6 +31,8 @@ export interface InboundMessage {
   subject?: string;
   attachments?: { name: string; mimeType?: string; url?: string; providerMediaId?: string; providerMessageId?: string }[];
   timestamp: Date;
+  /** Imported chat history (WhatsApp coexistence): stored without creating leads, unread counts or notifications. */
+  historical?: boolean;
 }
 
 /** A lead form submission (Meta Lead Ads, website forms…). */

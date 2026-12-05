@@ -17,48 +17,94 @@ export function verifyMetaSignature(rawBody: Buffer | undefined, header: string 
   return safeEqual(header.slice(7), hmacSha256Hex(appSecret, rawBody));
 }
 
-/** WhatsApp Cloud API webhook → normalised messages + delivery statuses. */
-export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]; statuses: StatusUpdate[] } {
+const digitsOnly = (v: unknown) => String(v ?? "").replace(/\D/g, "");
+
+/** Body, kind and attachments of one WhatsApp message object (live, echo or history). */
+function waContent(m: any): Pick<InboundMessage, "body" | "kind" | "attachments"> {
+  let body = "";
+  let kind: InboundMessage["kind"] = "TEXT";
+  const attachments: NonNullable<InboundMessage["attachments"]> = [];
+  if (m.type === "text") body = m.text?.body ?? "";
+  else if (m.type === "button") body = m.button?.text ?? "";
+  else if (m.type === "interactive") body = m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? "";
+  else if (["image", "document", "audio", "video", "sticker"].includes(m.type)) {
+    kind = "MEDIA";
+    const media = m[m.type] ?? {};
+    body = media.caption ?? `[${m.type}]`;
+    attachments.push({ name: media.filename ?? `${m.type}`, mimeType: media.mime_type, providerMediaId: media.id });
+  } else body = `[${m.type ?? "unsupported"} message]`;
+  return { body, kind, attachments: attachments.length ? attachments : undefined };
+}
+
+function waMessage(m: any, customer: string, direction: "INBOUND" | "OUTBOUND", name?: string, historical = false): InboundMessage {
+  const phone = `+${customer}`;
+  return {
+    channel: "WHATSAPP",
+    direction,
+    externalEventId: String(m.id),
+    threadId: customer,
+    contactName: name || phone,
+    contactHandle: phone,
+    phone,
+    ...waContent(m),
+    timestamp: m.timestamp ? new Date(Number(m.timestamp) * 1000) : new Date(),
+    ...(historical ? { historical: true } : {}),
+  };
+}
+
+export interface WhatsAppHistoryChunk {
+  /** Stable id of this chunk for webhook dedupe. */
+  key: string;
+  phase?: number;
+  progress?: number;
+  messages: InboundMessage[];
+  /** Set when the business declined to share chat history or Meta reported a sync error. */
+  error?: string;
+}
+
+/**
+ * WhatsApp Cloud API webhook → normalised messages + delivery statuses.
+ * Also handles WhatsApp Business app coexistence: `smb_message_echoes` (messages the business sent from
+ * the phone app, recorded as OUTBOUND) and `history` (chat history shared during onboarding).
+ */
+export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]; statuses: StatusUpdate[]; history: WhatsAppHistoryChunk[] } {
   const messages: InboundMessage[] = [];
   const statuses: StatusUpdate[] = [];
+  const history: WhatsAppHistoryChunk[] = [];
   for (const entry of payload?.entry ?? []) {
     for (const change of entry?.changes ?? []) {
       const v = change?.value ?? {};
+      const business = digitsOnly(v.metadata?.display_phone_number);
       const names = new Map<string, string>((v.contacts ?? []).map((c: any) => [c.wa_id, c.profile?.name]));
       for (const m of v.messages ?? []) {
-        const phone = `+${m.from}`;
-        let body = "";
-        let kind: InboundMessage["kind"] = "TEXT";
-        const attachments: InboundMessage["attachments"] = [];
-        if (m.type === "text") body = m.text?.body ?? "";
-        else if (m.type === "button") body = m.button?.text ?? "";
-        else if (m.type === "interactive") body = m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? "";
-        else if (["image", "document", "audio", "video", "sticker"].includes(m.type)) {
-          kind = "MEDIA";
-          const media = m[m.type] ?? {};
-          body = media.caption ?? `[${m.type}]`;
-          attachments.push({ name: media.filename ?? `${m.type}`, mimeType: media.mime_type, providerMediaId: media.id });
-        } else body = `[${m.type ?? "unsupported"} message]`;
-        messages.push({
-          channel: "WHATSAPP",
-          externalEventId: m.id,
-          threadId: m.from,
-          contactName: names.get(m.from) || phone,
-          contactHandle: phone,
-          phone,
-          body,
-          kind,
-          attachments: attachments.length ? attachments : undefined,
-          timestamp: m.timestamp ? new Date(Number(m.timestamp) * 1000) : new Date(),
-        });
+        if (m?.id && m.from) messages.push(waMessage(m, m.from, "INBOUND", names.get(m.from)));
       }
+      for (const m of v.message_echoes ?? []) {
+        if (m?.id && m.to) messages.push(waMessage(m, digitsOnly(m.to), "OUTBOUND", names.get(m.to)));
+      }
+      (v.history ?? []).forEach((h: any, index: number) => {
+        const meta = h?.metadata ?? {};
+        const key = `${v.metadata?.phone_number_id ?? entry.id ?? "wa"}:${meta.phase ?? "x"}:${meta.chunk_order ?? index}`;
+        const error = h?.errors?.[0] ? String(h.errors[0].title ?? h.errors[0].message ?? h.errors[0].code) : undefined;
+        const chunk: WhatsAppHistoryChunk = { key, phase: meta.phase, progress: meta.progress, messages: [], ...(error ? { error } : {}) };
+        for (const thread of h?.threads ?? []) {
+          const customer = digitsOnly(thread?.id);
+          if (!customer) continue;
+          for (const m of thread.messages ?? []) {
+            if (!m?.id) continue;
+            const fromBusiness = business ? digitsOnly(m.from) === business : digitsOnly(m.from) !== customer;
+            chunk.messages.push(waMessage(m, customer, fromBusiness ? "OUTBOUND" : "INBOUND", undefined, true));
+          }
+        }
+        history.push(chunk);
+      });
       for (const s of v.statuses ?? []) {
         const map: Record<string, StatusUpdate["status"]> = { sent: "SENT", delivered: "DELIVERED", read: "READ", failed: "FAILED" };
         if (map[s.status]) statuses.push({ externalId: s.id, status: map[s.status], error: s.errors?.[0]?.title, channel: "WHATSAPP" });
       }
     }
   }
-  return { messages, statuses };
+  return { messages, statuses, history };
 }
 
 /** Instagram / Messenger webhook (object: "instagram" | "page") → messages. Echoes of our own sends are skipped. */

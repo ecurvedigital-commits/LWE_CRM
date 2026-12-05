@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Building2, Edit3, KeyRound, Plug, Plus, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
+import { Building2, Copy, Edit3, KeyRound, Link2, Plug, Plus, QrCode, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
 import { Avatar, Badge, Button, Card, CardHeader, Checkbox, ConfirmDialog, EmptyState, ErrorState, Field, Input, Modal, PageHeader, Pagination, Select, Skeleton, Tabs } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
 import { ConnectionBadge } from "../../components/StatusBadge";
@@ -13,6 +13,7 @@ import { invalidateLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
 import { fmtDateTime, fmtInr, timeAgo } from "../../utils/format";
 import { HospitalModal } from "../hospitals/HospitalModal";
+import { launchWhatsAppSignup, prepareWhatsAppSignup, SignupCancelled } from "../../utils/whatsappSignup";
 
 function ProfileTab() {
   const { user } = useAuth();
@@ -164,6 +165,68 @@ function CredentialInput({ conn, f, value, onChange, onRemove }) {
   );
 }
 
+/** Connect with Meta (Embedded Signup, coexistence): keeps the WhatsApp Business app working on the phone. */
+function WhatsAppConnectBox({ conn, onChanged }) {
+  const toast = useToast();
+  const ready = ["appId", "embeddedSignupConfigId", "appSecret"].every((key) => conn.fields?.find((f) => f.key === key)?.hasValue);
+  const [config, setConfig] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [link, setLink] = useState(null);
+  useEffect(() => {
+    if (!ready) return undefined;
+    let active = true;
+    api.get("/channels/whatsapp/embedded-signup/config")
+      .then((c) => { if (!active) return; setConfig(c); return prepareWhatsAppSignup(c); })
+      .catch((e) => { if (active) toast.error(e); });
+    return () => { active = false; };
+  }, [ready, toast]);
+  const connect = () => {
+    setBusy("connect");
+    launchWhatsAppSignup(config, "coexistence")
+      .then((result) => api.post("/channels/whatsapp/embedded-signup/complete", result))
+      .then((r) => {
+        toast.success(`Connected: ${r.displayName}${r.historySync === "requested" ? ". Old chats will appear over the next few minutes." : ""}`);
+        (r.warnings ?? []).forEach((w) => toast.error(w, "Connected with a warning"));
+        onChanged();
+      })
+      .catch((e) => { if (!(e instanceof SignupCancelled)) toast.error(e); })
+      .finally(() => setBusy(""));
+  };
+  const createLink = async () => {
+    setBusy("link");
+    try {
+      const r = await api.post("/channels/whatsapp/signup-links");
+      setLink({ url: `${window.location.origin}/connect/whatsapp?token=${encodeURIComponent(r.token)}`, expiresAt: r.expiresAt });
+    } catch (e) { toast.error(e); } finally { setBusy(""); }
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(link.url); toast.success("Link copied. Send it to your client."); } catch { toast.error("Copy failed. Select the link and copy it manually."); }
+  };
+  return (
+    <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+      <p className="text-sm font-semibold text-emerald-900">Connect with Meta (recommended)</p>
+      <p className="text-xs text-emerald-900/80">For numbers already on the WhatsApp Business app. The phone stays logged in, no chats are deleted, and replies can be sent from both the phone and the CRM. The number owner scans a QR code from their phone, so if they are not with you, send them a client link.</p>
+      {!ready ? (
+        <p className="text-xs text-amber-800">First save the Meta App ID, Embedded Signup configuration ID and Meta App Secret below.</p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="solid" icon={QrCode} loading={busy === "connect"} disabled={!config || busy !== ""} onClick={connect}>Connect WhatsApp Business app</Button>
+          <Button icon={Link2} loading={busy === "link"} disabled={busy !== ""} onClick={createLink}>Create link for client</Button>
+        </div>
+      )}
+      {link && (
+        <div className="space-y-1.5 rounded-lg bg-white p-3">
+          <div className="flex gap-2">
+            <Input readOnly value={link.url} onFocus={(e) => e.target.select()} className="font-mono text-xs" aria-label="Client connection link" />
+            <Button icon={Copy} onClick={copy}>Copy</Button>
+          </div>
+          <p className="text-xs text-slate-500">Works once, until {fmtDateTime(link.expiresAt)}. Creating a new link cancels this one. Anyone with the link can connect a WhatsApp number to this CRM, so send it only to the number owner.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ChannelCard({ conn, onChanged }) {
   const toast = useToast();
   const [values, setValues] = useState({});
@@ -198,12 +261,13 @@ function ChannelCard({ conn, onChanged }) {
         {conn.lastVerifiedAt && <p className="text-xs text-slate-500">Last successful verification: {timeAgo(conn.lastVerifiedAt)}</p>}
         {conn.lastError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{conn.lastError}</p>}
         {(conn.warnings ?? []).map((w) => <p key={w} className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{w}</p>)}
+        {conn.channel === "WHATSAPP" && <WhatsAppConnectBox conn={conn} onChanged={onChanged} />}
         {(conn.fields ?? []).filter((f) => (!f.optional || f.key === "address") && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
           <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />
         ))}
         {(conn.fields ?? []).some((f) => f.optional && f.key !== "address") && (
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-            <p className="text-[11px] font-semibold uppercase text-slate-500">Webhook settings – needed to receive incoming messages</p>
+            <p className="text-[11px] font-semibold uppercase text-slate-500">{conn.channel === "WHATSAPP" ? "Webhook and Connect with Meta settings" : "Webhook settings – needed to receive incoming messages"}</p>
             {(conn.fields ?? []).filter((f) => f.optional && f.key !== "address" && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
               <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />
             ))}

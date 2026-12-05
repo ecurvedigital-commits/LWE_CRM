@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import type { Channel } from "@prisma/client";
 import { prisma } from "../config/prisma.js";
-import { getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, applyStatusUpdates, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
+import { getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, applyStatusUpdates, importWhatsAppHistory, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
 import { parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../integrations/meta.js";
 import twilio from "twilio";
 import { parsePhoneEvent, twilioPublicUrl, verifyPhoneSignature, verifyTwilioSignature } from "../integrations/phone.js";
@@ -53,10 +53,22 @@ async function ingestStatuses(channel: MetaChannel, statuses: Awaited<ReturnType
 
 export async function whatsapp(req: Request, res: Response) {
   await requireMetaSignature(req, "WHATSAPP");
-  const { messages, statuses } = parseWhatsAppWebhook(req.body);
+  const { messages, statuses, history } = parseWhatsAppWebhook(req.body);
   const processed = await ingestMessages(messages);
   await ingestStatuses("WHATSAPP", statuses);
-  ok(res, { received: messages.length, processed, statuses: statuses.length });
+  // Coexistence chat history arrives in chunks of many messages: one log entry per chunk, messages dedupe on their WhatsApp id.
+  let historyMessages = 0;
+  for (const chunk of history) {
+    const log = await recordInbound("WHATSAPP", "history", `history:${chunk.key}`, chunk);
+    if (!log) continue;
+    if (chunk.error) {
+      await prisma.integrationLog.update({ where: { id: log.id }, data: { status: "IGNORED", error: `Chat history not imported: ${chunk.error}`.slice(0, 500), processedAt: new Date() } });
+      continue;
+    }
+    await runLogged(log.id, () => importWhatsAppHistory(chunk.messages));
+    historyMessages += chunk.messages.length;
+  }
+  ok(res, { received: messages.length, processed, statuses: statuses.length, historyMessages });
 }
 
 export function messaging(channel: "INSTAGRAM" | "FACEBOOK") {
@@ -233,6 +245,7 @@ export async function retryEvent(req: Request, res: Response) {
   await runLogged(log.id, async () => {
     if (log.eventType === "message") await processInboundMessage({ ...p, channel: log.channel as Channel, timestamp: new Date(p.timestamp) });
     else if (log.eventType === "leadgen") await handleLeadgen([p]);
+    else if (log.eventType === "history" && log.channel === "WHATSAPP") await importWhatsAppHistory(p.messages ?? []);
     else if (log.eventType === "history") await handleGmailPush(String(p.historyId));
     else if (log.eventType === "message.status") await applyStatusUpdates([p]);
     else if (log.eventType === "call.inbound") await processInboundMessage({ ...p, channel: "PHONE", timestamp: new Date(p.timestamp) });

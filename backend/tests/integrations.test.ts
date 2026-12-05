@@ -29,6 +29,69 @@ describe("Meta webhook integration", () => {
     expect(result.statuses).toEqual([{ externalId: "wamid.outbound", status: "DELIVERED", channel: "WHATSAPP" }]);
   });
 
+  it("records messages sent from the WhatsApp Business app (coexistence echoes) as outbound", () => {
+    const result = parseWhatsAppWebhook({
+      entry: [{
+        changes: [{
+          field: "smb_message_echoes",
+          value: {
+            metadata: { display_phone_number: "+91 98765 43210", phone_number_id: "111" },
+            message_echoes: [{ id: "wamid.echo", from: "919876543210", to: "15551234567", timestamp: "1730000100", type: "text", text: { body: "Sent from phone" } }],
+          },
+        }],
+      }],
+    });
+
+    expect(result.messages).toEqual([expect.objectContaining({
+      direction: "OUTBOUND",
+      externalEventId: "wamid.echo",
+      threadId: "15551234567",
+      phone: "+15551234567",
+      body: "Sent from phone",
+    })]);
+    expect(result.messages[0].historical).toBeUndefined();
+  });
+
+  it("parses shared chat history with direction taken from the business number", () => {
+    const result = parseWhatsAppWebhook({
+      entry: [{
+        id: "waba",
+        changes: [{
+          field: "history",
+          value: {
+            metadata: { display_phone_number: "919876543210", phone_number_id: "111" },
+            history: [{
+              metadata: { phase: 0, chunk_order: 3, progress: 40 },
+              threads: [{
+                id: "15551234567",
+                messages: [
+                  { id: "wamid.h1", from: "15551234567", timestamp: "1720000000", type: "text", text: { body: "Hi" } },
+                  { id: "wamid.h2", from: "919876543210", to: "15551234567", timestamp: "1720000060", type: "image", image: { id: "media1", mime_type: "image/jpeg" } },
+                ],
+              }],
+            }],
+          },
+        }],
+      }],
+    });
+
+    expect(result.messages).toHaveLength(0);
+    expect(result.history).toHaveLength(1);
+    expect(result.history[0].key).toBe("111:0:3");
+    expect(result.history[0].messages.map((m) => [m.externalEventId, m.direction, m.historical, m.threadId])).toEqual([
+      ["wamid.h1", "INBOUND", true, "15551234567"],
+      ["wamid.h2", "OUTBOUND", true, "15551234567"],
+    ]);
+    expect(result.history[0].messages[1]).toMatchObject({ kind: "MEDIA", attachments: [{ providerMediaId: "media1" }] });
+  });
+
+  it("reports declined chat history as an error chunk", () => {
+    const result = parseWhatsAppWebhook({
+      entry: [{ changes: [{ field: "history", value: { metadata: { phone_number_id: "111" }, history: [{ errors: [{ code: 2593109, title: "History sharing was declined" }] }] } }] }],
+    });
+    expect(result.history).toEqual([expect.objectContaining({ error: "History sharing was declined", messages: [] })]);
+  });
+
   it("validates Meta signatures against the raw body", () => {
     const body = Buffer.from('{"object":"whatsapp_business_account"}');
     const signature = `sha256=${createHmac("sha256", "test-secret").update(body).digest("hex")}`;

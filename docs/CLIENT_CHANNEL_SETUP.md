@@ -11,7 +11,7 @@ You only give us **access**. We do the technical setup.
 
 - [ ] Your Facebook login (the account that is admin of your business Page)
 - [ ] Your Instagram login
-- [ ] The phone number you want to use for WhatsApp, with the phone nearby to receive a code
+- [ ] Your phone with the **WhatsApp Business** app on the number you want to connect
 - [ ] A business document: GST certificate, business registration, or a utility bill in the business name
 - [ ] A debit or credit card (Meta bills WhatsApp conversations directly to you)
 - [ ] The Gmail / Google Workspace address customers email you on
@@ -67,13 +67,32 @@ This is required so the CRM can message all your customers, not just test accoun
 
 ---
 
-## Step 6: WhatsApp number (10 min, we will do this together on a call)
+## Step 6: WhatsApp number (10 min, we will send you a link)
 
-**Important:** the WhatsApp number **cannot** be used in the normal WhatsApp or WhatsApp Business app at the same time.
+You keep using WhatsApp Business on your phone. **You will not be logged out and your chats will not be deleted.** Do **not** delete your WhatsApp account.
 
-- If the number is in the WhatsApp app now: back up your chats, then in the app go to **Settings → Account → Delete account**. *(Or choose a new number that has never had WhatsApp.)*
-- During the call you will receive an **SMS or call with a 6-digit code**. Tell us the code then.
-- You will add your **card** in WhatsApp Manager when we ask.
+**Before you start**
+
+- The number must be on the **WhatsApp Business** app (not normal WhatsApp). If it is on normal WhatsApp, install WhatsApp Business on the same phone and move the number to it; the app offers to bring your chats. Back up your chats first anyway.
+- Update WhatsApp Business to the latest version.
+- Use a laptop or computer for the link, with your phone nearby.
+
+**Steps**
+
+1. Open the **Connect your WhatsApp Business number** link we send you. It works once and expires after 3 days.
+2. Click **Connect WhatsApp** and log in with your Facebook account. Allow pop-ups if your browser asks.
+3. Choose your business and enter your WhatsApp Business number.
+4. Open WhatsApp Business on your phone and **scan the QR code** shown on the computer.
+5. If you want your old chats (up to about 6 months) in the CRM, choose to **share chat history**.
+6. You will see **Connected**. You can close the page.
+7. Add your **card** in WhatsApp Manager when we ask (Meta bills WhatsApp conversations directly to you).
+
+**After connecting**
+
+- Open WhatsApp Business on your phone **at least once every 14 days**, or the connection can stop.
+- Messages and replies appear in both your phone and the CRM. You can reply from either.
+- Group chats, disappearing messages, view-once photos/videos and calls stay on your phone only; they are not shown in the CRM.
+- WhatsApp Web or other linked devices may need to be linked again. Your chats are not lost.
 
 ---
 
@@ -92,7 +111,7 @@ This is required so the CRM can message all your customers, not just test accoun
 
 - [ ] "Invite sent" (Step 4)
 - [ ] "Verification submitted" (Step 5)
-- [ ] A time for the WhatsApp call (Step 6)
+- [ ] "WhatsApp connected" (Step 6)
 - [ ] The email address to connect (Step 7)
 
 **Never send us passwords or the codes in writing.** We only need the codes live during the call.

@@ -230,6 +230,7 @@ model User {
 
   refreshTokens         RefreshToken[]
   oauthStates           OAuthState[]
+  whatsappSignupLinks   WhatsAppSignupLink[]
   ownedLeads            Lead[]                 @relation("LeadOwner")
   createdLeads          Lead[]                 @relation("LeadCreator")
   createdPatients       Patient[]              @relation("PatientCreator")
@@ -274,6 +275,20 @@ model OAuthState {
 
   @@index([expiresAt])
   @@index([userId])
+}
+
+/// One-time link that lets a client connect their WhatsApp Business number (Embedded Signup) without a CRM login.
+model WhatsAppSignupLink {
+  id          String    @id @default(cuid())
+  tokenHash   String    @unique
+  createdById String
+  createdBy   User      @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  expiresAt   DateTime
+  usedAt      DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([expiresAt])
 }
 
 // ───────────────────────────── Patients ─────────────────────────────
