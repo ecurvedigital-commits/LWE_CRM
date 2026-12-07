@@ -1,14 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Circle, Copy, ExternalLink, Plus, RefreshCw, Settings } from "lucide-react";
-import { Badge, Button, Card, CardHeader, cx, EmptyState, Skeleton, StatCard } from "../../components/ui";
+import { CheckCircle2, Circle, Copy, ExternalLink, Phone, PhoneCall, Plus, RefreshCw, Search, Settings } from "lucide-react";
+import { Badge, Button, Card, CardHeader, cx, EmptyState, Input, Skeleton, StatCard } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
 import { ConnectionBadge, LeadStatusBadge } from "../../components/StatusBadge";
 import { CHANNELS } from "../../constants/crm";
 import { useAuth } from "../../contexts/AuthContext";
 import { useRealtime } from "../../contexts/RealtimeContext";
 import { useToast } from "../../contexts/ToastContext";
-import { useApi } from "../../hooks/useApi";
+import { useApi, useDebounce } from "../../hooks/useApi";
 import { api } from "../../services/api";
 import { fmtDateTime, fmtInr, fmtNum, monthKey, monthLabel, timeAgo } from "../../utils/format";
 import { InboxWorkspace } from "../inbox/InboxPage";
@@ -20,7 +20,7 @@ const COPY = {
   INSTAGRAM: { title: "Instagram", subtitle: "Direct messages and story replies from your Instagram business account." },
   FACEBOOK: { title: "Meta / Facebook", subtitle: "Lead Ads form submissions and Messenger conversations from your Facebook Page." },
   GMAIL: { title: "Gmail", subtitle: "Patient emails, medical reports and enquiries from your shared Gmail inbox." },
-  PHONE: { title: "Phone Leads", subtitle: "Calls from your telephony provider and manually logged phone enquiries." },
+  PHONE: { title: "Phone Leads", subtitle: "Phone enquiries logged by your team. Click a number to call the patient from this device." },
 };
 
 function SetupChecklist({ conn }) {
@@ -56,18 +56,73 @@ function SetupChecklist({ conn }) {
   );
 }
 
+/** Phone enquiries are logged by hand (no telephony provider), so the page lists the leads themselves. */
+function PhoneLeadsList({ onAdd, refreshKey }) {
+  const { can } = useAuth();
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const q = useDebounce(search);
+  const { data, meta, loading, error, reload } = useApi("/leads", { channel: "PHONE", pageSize: 25, page, sortBy: "createdAt", sortDir: "desc", search: q || undefined });
+  // A lead was just logged: show it.
+  useEffect(() => { if (refreshKey) reload(); }, [refreshKey, reload]);
+  return (
+    <Card className="mt-5">
+      <CardHeader
+        className="pb-4"
+        title="Phone leads"
+        subtitle={meta ? `${fmtNum(meta.total)} lead${meta.total === 1 ? "" : "s"}` : undefined}
+        actions={<div className="relative w-56 max-w-full"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><Input className="h-9 pl-9 text-sm" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, phone, lead ID" /></div>}
+      />
+      {error ? <div className="p-5 text-sm text-rose-600">{error.message} <button className="font-semibold underline" onClick={reload}>Retry</button></div>
+        : loading && !data ? <div className="p-5"><Skeleton className="h-48" /></div>
+        : !data?.length ? (
+          <EmptyState icon={Phone} title={q ? "No matching phone leads" : "No phone leads yet"} message={q ? "Try another name or number." : "When a patient calls, log the enquiry here so it is tracked and followed up."}
+            action={!q && can("leads.create") ? <Button variant="primary" icon={Plus} onClick={onAdd}>Log phone lead</Button> : null} className="py-14" />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-sm">
+              <thead><tr className="border-y border-slate-100 bg-slate-50/70 text-left text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <th className="px-5 py-2.5">Patient</th><th className="px-3 py-2.5">Phone</th><th className="px-3 py-2.5">Treatment</th><th className="px-3 py-2.5">Owner</th><th className="px-3 py-2.5">Status</th><th className="px-3 py-2.5">Logged</th><th className="px-5 py-2.5 text-right">Call</th>
+              </tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.map((l) => (
+                  <tr key={l.id} className="hover:bg-slate-50/70">
+                    <td className="px-5 py-3"><Link to={`/leads/${l.id}`} className="block max-w-[220px] truncate font-semibold text-slate-800 hover:text-indigo-600">{l.patient.fullName}</Link><span className="text-xs text-slate-400">{l.code}{l.patient.country ? ` · ${l.patient.country}` : ""}</span></td>
+                    <td className="whitespace-nowrap px-3 py-3">{l.patient.phone ? <a href={`tel:${l.patient.phone}`} className="text-blue-600 hover:underline">{l.patient.phone}</a> : <span className="text-slate-400">{l.patient.email ?? "—"}</span>}</td>
+                    <td className="max-w-[180px] truncate px-3 py-3 text-slate-600">{l.treatment?.name ?? "—"}</td>
+                    <td className="max-w-[140px] truncate px-3 py-3 text-slate-600">{l.owner?.name ?? "Unassigned"}</td>
+                    <td className="px-3 py-3"><LeadStatusBadge status={l.status} /></td>
+                    <td className="whitespace-nowrap px-3 py-3 text-xs text-slate-500">{fmtDateTime(l.createdAt)}</td>
+                    <td className="px-5 py-3 text-right">{l.patient.phone && <a href={`tel:${l.patient.phone}`} title={`Call ${l.patient.phone}`} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"><PhoneCall className="h-3.5 w-3.5" />Call</a>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      {meta && meta.totalPages > 1 && (
+        <div className="flex items-center justify-between border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+          <span>Page {meta.page} of {meta.totalPages}</span>
+          <div className="flex gap-2"><Button size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button><Button size="sm" disabled={page >= meta.totalPages} onClick={() => setPage((p) => p + 1)}>Next</Button></div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export default function ChannelPage({ channel }) {
   const { can } = useAuth();
   const toast = useToast();
   const { channels, reloadChannels, inboxCounts } = useRealtime();
   const [verifying, setVerifying] = useState(false);
   const [addLead, setAddLead] = useState(false);
+  const [savedCount, setSavedCount] = useState(0);
   const month = monthKey();
   // Phone leads are logged manually (Twilio is hidden), so the phone page needs no provider connection.
   const manual = channel === "PHONE";
   const conn = channels.find((c) => c.channel === channel);
   const { data: attr } = useApi("/dashboard/channel-attribution", { month }, { enabled: can("dashboard.read") });
-  const { data: recentLeads, loading: leadsLoading } = useApi("/leads", { channel, pageSize: 8, sortBy: "createdAt", sortDir: "desc" });
+  const { data: recentLeads, meta: recentMeta, loading: leadsLoading, reload: reloadRecent } = useApi("/leads", { channel, pageSize: 8, sortBy: "createdAt", sortDir: "desc" });
   const stats = attr?.channels?.find((c) => c.channel === channel);
   const copy = COPY[channel];
 
@@ -104,7 +159,7 @@ export default function ChannelPage({ channel }) {
         <StatCard icon={Users} tone="indigo" label={`Leads (${monthLabel(month)})`} value={stats ? fmtNum(stats.leads) : "—"} sub={stats ? <span className="text-xs text-slate-400">{stats.sharePct}% share</span> : null} />
         <StatCard icon={TrendingUp} tone="emerald" label="Conversion" value={stats ? `${stats.conversionPct}%` : "—"} />
         <StatCard icon={Wallet} tone="amber" label="Pipeline value" value={stats ? fmtInr(stats.revenueInr) : "—"} />
-        <StatCard icon={MessageSquare} tone="violet" label="Open conversations" value={fmtNum(inboxCounts?.channels?.[channel]?.open ?? 0)} sub={inboxCounts?.channels?.[channel]?.unread ? <Badge tone="indigo">{inboxCounts.channels[channel].unread} unread</Badge> : null} />
+        {manual ? <StatCard icon={Phone} tone="violet" label="All phone leads" value={recentMeta ? fmtNum(recentMeta.total) : "—"} /> : <StatCard icon={MessageSquare} tone="violet" label="Open conversations" value={fmtNum(inboxCounts?.channels?.[channel]?.open ?? 0)} sub={inboxCounts?.channels?.[channel]?.unread ? <Badge tone="indigo">{inboxCounts.channels[channel].unread} unread</Badge> : null} />}
       </div>
 
       {!manual && conn && conn.status !== "CONNECTED" && can("channels.manage") && <div className="mt-5"><SetupChecklist conn={conn} /></div>}
@@ -112,6 +167,7 @@ export default function ChannelPage({ channel }) {
         <p className="mt-5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">{copy.title} is not connected yet, so new messages are not being received and replies can't be sent. An administrator can connect it in Settings › Channels.</p>
       )}
 
+      {manual ? <PhoneLeadsList onAdd={() => setAddLead(true)} refreshKey={savedCount} /> : (
       <div className="mt-5 grid grid-cols-1 gap-5 min-[1800px]:grid-cols-[minmax(0,1fr)_340px]">
         <InboxWorkspace channel={channel} height="h-[calc(100vh-260px)]" />
         <Card>
@@ -126,7 +182,8 @@ export default function ChannelPage({ channel }) {
           </div>
         </Card>
       </div>
-      <LeadFormModal open={addLead} defaultChannel={channel} onClose={() => setAddLead(false)} onSaved={() => setAddLead(false)} />
+      )}
+      <LeadFormModal open={addLead} defaultChannel={channel} onClose={() => setAddLead(false)} onSaved={() => { setAddLead(false); setSavedCount((n) => n + 1); reloadRecent(); }} />
     </div>
   );
 }
