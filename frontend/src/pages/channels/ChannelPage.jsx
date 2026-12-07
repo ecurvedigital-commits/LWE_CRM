@@ -63,6 +63,8 @@ export default function ChannelPage({ channel }) {
   const [verifying, setVerifying] = useState(false);
   const [addLead, setAddLead] = useState(false);
   const month = monthKey();
+  // Phone leads are logged manually (Twilio is hidden), so the phone page needs no provider connection.
+  const manual = channel === "PHONE";
   const conn = channels.find((c) => c.channel === channel);
   const { data: attr } = useApi("/dashboard/channel-attribution", { month }, { enabled: can("dashboard.read") });
   const { data: recentLeads, loading: leadsLoading } = useApi("/leads", { channel, pageSize: 8, sortBy: "createdAt", sortDir: "desc" });
@@ -86,7 +88,7 @@ export default function ChannelPage({ channel }) {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">{copy.title}</h1>
-              {conn ? <ConnectionBadge status={conn.status} /> : <Skeleton className="h-6 w-24" />}
+              {manual ? <Badge tone="emerald" dot>Active</Badge> : conn ? <ConnectionBadge status={conn.status} /> : <Skeleton className="h-6 w-24" />}
             </div>
             <p className="mt-1 text-sm text-slate-500">{copy.subtitle}</p>
             {conn?.displayName && <p className="mt-0.5 text-xs text-slate-400">Account: {conn.displayName}{conn.lastSyncAt ? ` · last event ${timeAgo(conn.lastSyncAt)}` : ""}</p>}
@@ -94,7 +96,7 @@ export default function ChannelPage({ channel }) {
         </div>
         <div className="flex flex-wrap gap-2">
           {can("leads.create") && (channel === "PHONE" || channel === "FACEBOOK") && <Button variant="primary" icon={Plus} onClick={() => setAddLead(true)}>{channel === "PHONE" ? "Log phone lead" : "Add lead manually"}</Button>}
-          {can("channels.manage") && <Button icon={RefreshCw} loading={verifying} onClick={verify} disabled={!conn?.configured}>Verify connection</Button>}
+          {can("channels.manage") && !manual && <Button icon={RefreshCw} loading={verifying} onClick={verify} disabled={!conn?.configured}>Verify connection</Button>}
         </div>
       </div>
 
@@ -105,8 +107,8 @@ export default function ChannelPage({ channel }) {
         <StatCard icon={MessageSquare} tone="violet" label="Open conversations" value={fmtNum(inboxCounts?.channels?.[channel]?.open ?? 0)} sub={inboxCounts?.channels?.[channel]?.unread ? <Badge tone="indigo">{inboxCounts.channels[channel].unread} unread</Badge> : null} />
       </div>
 
-      {conn && conn.status !== "CONNECTED" && can("channels.manage") && <div className="mt-5"><SetupChecklist conn={conn} /></div>}
-      {conn && conn.status !== "CONNECTED" && !can("channels.manage") && (
+      {!manual && conn && conn.status !== "CONNECTED" && can("channels.manage") && <div className="mt-5"><SetupChecklist conn={conn} /></div>}
+      {!manual && conn && conn.status !== "CONNECTED" && !can("channels.manage") && (
         <p className="mt-5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">{copy.title} is not connected yet, so new messages are not being received and replies can't be sent. An administrator can connect it in Settings › Channels.</p>
       )}
 
