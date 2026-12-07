@@ -266,16 +266,18 @@ async function ensureOpenLead(patientId: string, channel: Channel, enquiry: stri
 }
 
 /**
- * Stores one message of imported chat history (WhatsApp coexistence). History never creates patients or
+ * Stores one message of imported chat history (WhatsApp coexistence, Facebook/Instagram backfill). History never creates patients or
  * leads, never raises unread counts or notifications, and never moves a conversation's latest-message
  * pointer backwards. New history-only threads are filed as RESOLVED so they do not flood the open queue;
  * a later live message reopens them and links the patient and lead as usual.
  */
-async function storeHistoricalMessage(m: InboundMessage) {
+export async function storeHistoricalMessage(m: InboundMessage) {
   let conv = await prisma.conversation.findUnique({ where: { channel_externalThreadId: { channel: m.channel, externalThreadId: m.threadId } } });
   if (!conv) {
     const phone = normalizePhone(m.phone);
-    const patient = phone ? await prisma.patient.findFirst({ where: { OR: [{ phone }, { whatsappNumber: phone }] }, select: { id: true, fullName: true } }) : null;
+    const OR: Prisma.PatientWhereInput[] = phone ? [{ phone }, { whatsappNumber: phone }] : [];
+    if (m.facebookPsid) OR.push({ facebookPsid: m.facebookPsid });
+    const patient = OR.length ? await prisma.patient.findFirst({ where: { OR }, select: { id: true, fullName: true } }) : null;
     try {
       conv = await prisma.conversation.create({
         data: {

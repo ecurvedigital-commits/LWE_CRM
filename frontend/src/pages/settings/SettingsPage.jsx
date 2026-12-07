@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Building2, Copy, Edit3, KeyRound, Link2, Plug, Plus, QrCode, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
+import { Building2, Copy, Edit3, History, KeyRound, Link2, Plug, Plus, QrCode, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
 import { Avatar, Badge, Button, Card, CardHeader, Checkbox, ConfirmDialog, EmptyState, ErrorState, Field, Input, Modal, PageHeader, Pagination, Select, Skeleton, Tabs } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
 import { ConnectionBadge } from "../../components/StatusBadge";
@@ -253,6 +253,21 @@ function ChannelCard({ conn, onChanged }) {
       window.location.assign(url);
     } catch (e) { toast.error(e); setBusy(""); }
   };
+  // Facebook / Instagram: copy earlier chats from Meta. Runs on the server; poll until it finishes.
+  const importHistory = async () => {
+    setBusy("import");
+    try {
+      const { logId } = await api.post(`/channels/${conn.channel}/import-history`);
+      toast.success("Importing earlier chats from Meta. This can take a few minutes; you can keep working.");
+      for (let i = 0; i < 120; i++) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const s = await api.get(`/channels/${conn.channel}/import-history/${logId}`);
+        if (s.status === "PROCESSED") { toast.success(`Imported ${s.payload?.messages ?? 0} messages from ${s.payload?.conversations ?? 0} chats. Find them in the inbox under Resolved.`); break; }
+        if (s.status === "FAILED") { toast.error(s.error ?? "Import failed", "Import failed"); break; }
+      }
+      onChanged();
+    } catch (e) { toast.error(e); } finally { setBusy(""); }
+  };
   const canConnectGmail = conn.fields?.filter((f) => ["clientId", "clientSecret"].includes(f.key)).every((f) => f.hasValue);
   return (
     <Card>
@@ -283,6 +298,7 @@ function ChannelCard({ conn, onChanged }) {
         <div className="flex flex-wrap gap-2 pt-1">
           <Button variant="solid" icon={Plug} loading={busy === "save"} disabled={!dirty} onClick={() => run("save", () => api.put(`/channels/${conn.channel}`, { credentials: changed }))}>Save & verify</Button>
           {conn.channel === "GMAIL" && <Button icon={Plug} loading={busy === "oauth"} disabled={!canConnectGmail || busy !== ""} onClick={connectGmail}>Connect Gmail</Button>}
+          {["FACEBOOK", "INSTAGRAM"].includes(conn.channel) && conn.status === "CONNECTED" && <Button icon={History} loading={busy === "import"} disabled={busy !== ""} onClick={importHistory}>Import old chats</Button>}
           <Button icon={RotateCw} loading={busy === "verify"} disabled={!conn.configured} onClick={() => run("verify", () => api.post(`/channels/${conn.channel}/verify`))}>Re-verify</Button>
           {conn.configured && <Button variant="danger-ghost" icon={Trash2} onClick={() => setConfirm(true)}>Disconnect</Button>}
         </div>

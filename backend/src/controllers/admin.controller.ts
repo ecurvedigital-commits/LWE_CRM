@@ -6,6 +6,7 @@ import { can } from "../middleware/auth.js";
 import { audit } from "../services/audit.service.js";
 import { hashPassword } from "../services/auth.service.js";
 import * as integrations from "../services/integration.service.js";
+import { startMetaHistoryImport } from "../services/meta-history.service.js";
 import { INTEGRATED_CHANNELS } from "../integrations/registry.js";
 import { ApiError } from "../utils/errors.js";
 import { skipTake } from "../utils/pagination.js";
@@ -131,6 +132,18 @@ export async function verifyChannel(req: Request, res: Response) {
   const result = await integrations.verifyConnection(channel);
   await audit(req, "channel.verify", "ChannelConnection", channel, { ok: result.ok });
   ok(res, { result, connection: (await integrations.listConnections()).find((c) => c.channel === channel) });
+}
+export async function importChannelHistory(req: Request, res: Response) {
+  const channel = channelParam(req);
+  if (channel !== "FACEBOOK" && channel !== "INSTAGRAM") throw ApiError.badRequest("History import is available for Facebook and Instagram");
+  const result = await startMetaHistoryImport(channel);
+  await audit(req, "channel.history_import", "ChannelConnection", channel);
+  ok(res, result, undefined, 202);
+}
+export async function channelHistoryImportStatus(req: Request, res: Response) {
+  const row = await prisma.integrationLog.findFirst({ where: { id: String(req.params.logId), eventType: "history.import" }, select: { status: true, payload: true, error: true } });
+  if (!row) throw ApiError.notFound("Import");
+  ok(res, row);
 }
 export async function disconnectChannel(req: Request, res: Response) {
   const channel = channelParam(req);
