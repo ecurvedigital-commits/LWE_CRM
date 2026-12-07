@@ -95,6 +95,13 @@ export async function fetchGmailAttachment(c: Credentials, messageId: string, at
   return Buffer.from(data.data, "base64url");
 }
 
+/** Current mailbox history id: the starting point for polling new mail. */
+export async function gmailCurrentHistoryId(c: Credentials) {
+  const token = await accessToken(c);
+  const profile = await gapi("profile", token);
+  return String(profile.historyId);
+}
+
 export async function startGmailWatch(c: Credentials) {
   if (!c.pubsubTopic) return null;
   const token = await accessToken(c);

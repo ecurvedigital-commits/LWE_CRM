@@ -2,7 +2,7 @@ import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { realtime } from "../realtime/socket.js";
 import { sendDueAutoMessages } from "./followup-message.service.js";
-import { renewGmailWatchIfNeeded } from "./integration.service.js";
+import { pollGmailIfNeeded, renewGmailWatchIfNeeded } from "./integration.service.js";
 import { notify } from "./notification.service.js";
 
 /** Sends one reminder per pending follow-up, 15 minutes before it is due (or immediately if overdue and never reminded). */
@@ -32,6 +32,7 @@ export function startReminderScheduler(intervalMs = 60_000) {
     sendDueReminders().catch((err) => logger.error({ err }, "Reminder job failed"));
     sendDueAutoMessages().catch((err) => logger.error({ err }, "Automatic follow-up job failed"));
     renewGmailWatchIfNeeded().catch((err) => logger.error({ error: err instanceof Error ? err.message : "unknown error" }, "Gmail watch renewal failed"));
+    pollGmailIfNeeded().catch((err) => logger.error({ error: err instanceof Error ? err.message.slice(0, 300) : "unknown error" }, "Gmail polling failed"));
   };
   tick();
   return setInterval(tick, intervalMs);

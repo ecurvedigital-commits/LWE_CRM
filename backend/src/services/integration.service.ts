@@ -4,7 +4,7 @@ import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { getAdapter, INTEGRATED_CHANNELS } from "../integrations/registry.js";
 import { fetchLeadgen } from "../integrations/meta.js";
-import { fetchGmailHistory, startGmailWatch, stopGmailWatch } from "../integrations/gmail.js";
+import { fetchGmailHistory, gmailCurrentHistoryId, startGmailWatch, stopGmailWatch } from "../integrations/gmail.js";
 import { createTwilioCall, twilioPublicUrl } from "../integrations/phone.js";
 import { IntegrationError, type Credentials, type InboundLead, type InboundMessage, type OutboundAttachment, type StatusUpdate } from "../integrations/types.js";
 import type { AuthUser } from "../models/types.js";
@@ -77,7 +77,7 @@ function webhookWarnings(channel: Channel, creds: Credentials): string[] {
     if (!creds.verifyToken) w.push("Webhook verify token is not set – Meta cannot verify the webhook URL.");
     w.push("Subscribe this app to the required messaging events in Meta Webhooks and complete App Review/Advanced Access before serving external customers.");
   }
-  if (channel === "GMAIL" && !creds.pubsubTopic) w.push("Set a Google Cloud Pub/Sub topic to enable Gmail incoming-message notifications.");
+  if (channel === "GMAIL" && !creds.pubsubTopic) w.push("No Pub/Sub topic set: the CRM checks Gmail for new mail about once a minute. Add a topic for instant delivery.");
   if (channel === "GMAIL" && creds.pubsubTopic && !creds.pubsubServiceAccountEmail) w.push("Set the Pub/Sub push service-account email so notifications can be authenticated.");
   if (channel === "FACEBOOK") w.push("Subscribe the Page to Messenger message events and Lead Ads leadgen events in Meta.");
   return w;
@@ -442,6 +442,36 @@ export async function handleGmailPush(historyId: string) {
   const { messages, latestHistoryId } = await fetchGmailHistory(creds, start);
   for (const m of messages) await processInboundMessage(m);
   await prisma.channelConnection.update({ where: { channel: "GMAIL" }, data: { config: { ...cfg, lastHistoryId: latestHistoryId } } });
+}
+
+let gmailPoll: Promise<void> | undefined;
+
+/**
+ * Without a Pub/Sub topic Gmail cannot push new mail, so the scheduler polls the mailbox history instead
+ * (about once a minute). The first run only records the current position; older mail is not imported.
+ */
+export async function pollGmailIfNeeded() {
+  if (gmailPoll) return gmailPoll;
+  gmailPoll = (async () => {
+    const row = await prisma.channelConnection.findUnique({ where: { channel: "GMAIL" } });
+    if (row?.status !== "CONNECTED") return;
+    const { creds } = await getCredentials("GMAIL");
+    if (creds.pubsubTopic || !isComplete("GMAIL", creds) || !creds.refreshToken) return;
+    const cfg = (row.config ?? {}) as { lastHistoryId?: string };
+    const resetTo = async () => {
+      const latest = await gmailCurrentHistoryId(creds);
+      await prisma.channelConnection.update({ where: { channel: "GMAIL" }, data: { config: { ...cfg, lastHistoryId: latest } } });
+    };
+    if (!cfg.lastHistoryId) return resetTo();
+    try {
+      await handleGmailPush(cfg.lastHistoryId);
+    } catch (e) {
+      // Gmail keeps history for about a week; after a long outage start again from now.
+      if (e instanceof IntegrationError && e.status === 404) return resetTo();
+      throw e;
+    }
+  })().finally(() => { gmailPoll = undefined; });
+  return gmailPoll;
 }
 
 let gmailWatchRenewal: Promise<void> | undefined;
