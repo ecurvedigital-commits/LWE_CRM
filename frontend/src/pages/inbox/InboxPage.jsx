@@ -269,7 +269,7 @@ function Thread({ id, onBack, onChanged }) {
           <Badge tone={STATUS_TONE[conv.status]} className="mt-2">{conv.status.toLowerCase()}</Badge>
         </div>
         <dl className="mt-5 space-y-3 text-sm">
-          <div><dt className="text-[11px] font-semibold uppercase text-slate-400">Phone</dt><dd>{conv.patient?.phone ? <a className="text-brand-600 hover:underline" href={`tel:${conv.patient.phone}`}>{conv.patient.phone}</a> : "—"}</dd></div>
+          <div><dt className="text-[11px] font-semibold uppercase text-slate-400">Phone</dt><dd>{conv.patient?.phone ? <a className="text-blue-600 hover:underline" href={`tel:${conv.patient.phone}`}>{conv.patient.phone}</a> : "—"}</dd></div>
           <div><dt className="text-[11px] font-semibold uppercase text-slate-400">Email</dt><dd className="break-all">{conv.patient?.email ?? "—"}</dd></div>
           <div><dt className="text-[11px] font-semibold uppercase text-slate-400">Assigned to</dt><dd>{conv.assignedTo?.name ?? "Unassigned"}</dd></div>
         </dl>
