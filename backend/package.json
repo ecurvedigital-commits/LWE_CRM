@@ -6,7 +6,7 @@
   "main": "dist/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "prisma generate && tsc -p tsconfig.build.json",
+    "build": "prisma generate && tsc -p tsconfig.build.json && node scripts/build-frontend.js",
     "prestart": "node scripts/prestart.js",
     "postinstall": "node scripts/build-on-install.js",
     "start": "node dist/server.js",

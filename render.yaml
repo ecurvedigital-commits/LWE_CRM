@@ -14,10 +14,12 @@ services:
     startCommand: npm start
     healthCheckPath: /api/health
     autoDeploy: true
-    # Redeploy (and restart) only when the API changes, not on frontend-only commits.
+    # The build also compiles the frontend into backend/public (scripts/build-frontend.js), so this
+    # service serves the whole CRM at its own URL. Redeploy on API or UI changes only.
     buildFilter:
       paths:
         - backend/**
+        - frontend/**
     # Patient documents and attachments are files on disk; without a disk they are lost on every deploy.
     disk:
       name: uploads
@@ -30,10 +32,10 @@ services:
         value: production
       - key: UPLOAD_DIR
         value: /var/data/uploads
-      # Netlify proxy + Render proxy = 2 hops, so rate limits see the real client IP.
-      # Use 1 if the frontend calls Render directly (VITE_API_URL mode).
+      # 1 = only Render's proxy in front (CRM opened at the Render URL). Use 2 only if every request
+      # comes through the Netlify /api proxy.
       - key: TRUST_PROXY
-        value: "2"
+        value: "1"
       # lax when Netlify proxies /api (API_ORIGIN mode); none when the frontend calls Render directly.
       - key: COOKIE_SAMESITE
         value: lax
