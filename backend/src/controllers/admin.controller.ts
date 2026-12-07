@@ -68,7 +68,7 @@ export async function updateUser(req: Request, res: Response) {
     data: { name: b.name, phone: b.phone, isActive: b.isActive, ...(role ? { roleId: role.id } : {}), ...(b.password ? { passwordHash: await hashPassword(b.password) } : {}) },
     select: userSelect,
   });
-  if (b.isActive === false || b.password) await prisma.refreshToken.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+  if (b.isActive === false || b.password) await prisma.refreshToken.deleteMany({ where: { userId: target.id } });
   await audit(req, "user.update", "User", user.id, { ...b, password: b.password ? "[changed]" : undefined });
   ok(res, user);
 }

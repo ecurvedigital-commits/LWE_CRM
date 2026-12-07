@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
+import { prisma } from "../src/config/prisma.js";
 import { app, login, makeUser, PASSWORD } from "./helpers.js";
 
 describe("authentication", () => {
@@ -48,12 +49,20 @@ describe("authentication", () => {
     expect((await request(app).get("/api/leads").set("Authorization", "Bearer garbage")).status).toBe(401);
   });
 
-  it("rotates refresh tokens and revokes the family when an old token is reused", async () => {
+  it("accepts a just-rotated token again (two tabs, retried refresh)", async () => {
+    const u = await makeUser("ADMIN");
+    const { cookie } = await login(u.email);
+    expect((await request(app).post("/api/auth/refresh").set("Cookie", cookie)).status).toBe(200);
+    expect((await request(app).post("/api/auth/refresh").set("Cookie", cookie)).status).toBe(200);
+  });
+
+  it("revokes every session when a token rotated long ago is reused", async () => {
     const u = await makeUser("ADMIN");
     const { cookie } = await login(u.email);
     const r1 = await request(app).post("/api/auth/refresh").set("Cookie", cookie);
     expect(r1.status).toBe(200);
     const newCookie = r1.headers["set-cookie"] as unknown as string[];
+    await prisma.refreshToken.updateMany({ where: { userId: u.id, revokedAt: { not: null } }, data: { revokedAt: new Date(Date.now() - 10 * 60_000) } });
     expect((await request(app).post("/api/auth/refresh").set("Cookie", cookie)).status).toBe(401);
     expect((await request(app).post("/api/auth/refresh").set("Cookie", newCookie)).status).toBe(401);
   });

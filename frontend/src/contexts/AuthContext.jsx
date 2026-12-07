@@ -22,9 +22,20 @@ export function AuthProvider({ children }) {
       return;
     }
     let alive = true;
-    refreshSession()
-      .then((d) => { if (alive) { setUser(d.user); setStatus("authenticated"); } })
-      .catch(() => { if (alive) setStatus("anonymous"); });
+    // The server may be waking up (free hosting sleeps) or restarting after a deploy: keep trying for about
+    // a minute instead of logging out. Only a real "not signed in" answer (401/403) shows the login page.
+    (async () => {
+      for (let attempt = 0; alive; attempt += 1) {
+        try {
+          const d = await refreshSession();
+          if (alive) { setUser(d.user); setStatus("authenticated"); }
+          return;
+        } catch (e) {
+          if (e?.status === 401 || e?.status === 403 || e?.status === 400 || attempt >= 12) { if (alive) setStatus("anonymous"); return; }
+          await new Promise((r) => setTimeout(r, Math.min(2000 + attempt * 1500, 8000)));
+        }
+      }
+    })();
     return () => { alive = false; };
   }, []);
 

@@ -39,29 +39,38 @@ export async function login(email: string, password: string, meta: { ip?: string
   return { accessToken: signAccessToken(user.id, user.role.key), refresh, user: await publicUser(user.id) };
 }
 
-/** Rotates the refresh token. Presenting an already-revoked token revokes the whole session family. */
+/**
+ * A rotated token stays usable for this long: two tabs refreshing at once, or a refresh retried after a
+ * slow response whose new cookie never arrived, present the previous token again. That is not theft.
+ */
+const ROTATION_GRACE_MS = 2 * 60_000;
+
+/**
+ * Rotates the refresh token. revokedAt is set only by rotation; logout, password changes and disabling a
+ * user delete the rows. Presenting a token rotated longer ago than the grace period ends every session.
+ */
 export async function refresh(token: string | undefined, meta: { ip?: string; userAgent?: string }) {
   if (!token) throw ApiError.unauthorized("No refresh token");
   const row = await prisma.refreshToken.findUnique({ where: { tokenHash: sha256(token) }, include: { user: { include: { role: true } } } });
   if (!row) throw ApiError.unauthorized("Invalid refresh token");
-  if (row.revokedAt) {
-    await prisma.refreshToken.updateMany({ where: { userId: row.userId, revokedAt: null }, data: { revokedAt: new Date() } });
+  if (row.revokedAt && Date.now() - row.revokedAt.getTime() > ROTATION_GRACE_MS) {
+    await prisma.refreshToken.deleteMany({ where: { userId: row.userId } });
     throw ApiError.unauthorized("Session was revoked, please sign in again");
   }
   if (row.expiresAt < new Date() || !row.user.isActive) throw ApiError.unauthorized("Session expired, please sign in again");
-  await prisma.refreshToken.update({ where: { id: row.id }, data: { revokedAt: new Date() } });
+  if (!row.revokedAt) await prisma.refreshToken.update({ where: { id: row.id }, data: { revokedAt: new Date() } });
   const next = await issueRefreshToken(row.userId, meta);
   return { accessToken: signAccessToken(row.userId, row.user.role.key), refresh: next, user: await publicUser(row.userId) };
 }
 
 export async function logout(token: string | undefined) {
   if (!token) return;
-  await prisma.refreshToken.updateMany({ where: { tokenHash: sha256(token), revokedAt: null }, data: { revokedAt: new Date() } });
+  await prisma.refreshToken.deleteMany({ where: { tokenHash: sha256(token) } });
 }
 
 export async function changePassword(userId: string, current: string, next: string) {
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
   if (!(await bcrypt.compare(current, user.passwordHash))) throw ApiError.badRequest("Current password is incorrect");
   await prisma.user.update({ where: { id: userId }, data: { passwordHash: await hashPassword(next) } });
-  await prisma.refreshToken.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+  await prisma.refreshToken.deleteMany({ where: { userId } });
 }

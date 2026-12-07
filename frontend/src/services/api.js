@@ -88,7 +88,9 @@ async function request(method, path, { body, params, raw = false, retry = true, 
     try {
       await refreshSession();
       return request(method, path, { body, params, raw, retry: false, signal });
-    } catch {
+    } catch (e) {
+      // Sign out only when the server says the session is gone, not when it is slow or restarting.
+      if (e?.status !== 401 && e?.status !== 403) throw new ApiError(e?.status ?? 0, "NETWORK", "The server is taking too long to respond. Wait a few seconds and try again.");
       setAccessToken(null);
       onAuthLost();
     }
