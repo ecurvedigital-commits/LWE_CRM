@@ -6,7 +6,7 @@ import { can } from "../middleware/auth.js";
 import { audit } from "../services/audit.service.js";
 import { hashPassword } from "../services/auth.service.js";
 import * as integrations from "../services/integration.service.js";
-import { startMetaHistoryImport } from "../services/meta-history.service.js";
+import { startLeadImport, startMetaHistoryImport } from "../services/meta-history.service.js";
 import { INTEGRATED_CHANNELS } from "../integrations/registry.js";
 import { ApiError } from "../utils/errors.js";
 import { skipTake } from "../utils/pagination.js";
@@ -138,6 +138,11 @@ export async function importChannelHistory(req: Request, res: Response) {
   if (channel !== "FACEBOOK" && channel !== "INSTAGRAM" && channel !== "GMAIL") throw ApiError.badRequest("History import is available for Facebook, Instagram and Gmail");
   const result = await startMetaHistoryImport(channel);
   await audit(req, "channel.history_import", "ChannelConnection", channel);
+  ok(res, result, undefined, 202);
+}
+export async function importFacebookLeads(req: Request, res: Response) {
+  const result = await startLeadImport();
+  await audit(req, "channel.leads_import", "ChannelConnection", "FACEBOOK");
   ok(res, result, undefined, 202);
 }
 export async function channelHistoryImportStatus(req: Request, res: Response) {

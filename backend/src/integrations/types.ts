@@ -46,6 +46,8 @@ export interface InboundLead {
   campaignExternalId?: string;
   campaignName?: string;
   enquiry?: string;
+  /** When the person submitted the form (imported earlier leads keep their original date). */
+  submittedAt?: Date;
 }
 
 export interface StatusUpdate {

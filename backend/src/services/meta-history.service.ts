@@ -1,10 +1,10 @@
 import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { fetchImapHistory, usesAppPassword } from "../integrations/email-imap.js";
-import { graphGet } from "../integrations/meta.js";
+import { graphGet, LEAD_FIELDS, toInboundLead } from "../integrations/meta.js";
 import type { InboundMessage } from "../integrations/types.js";
 import { ApiError } from "../utils/errors.js";
-import { getCredentials, isConnected, storeHistoricalMessage } from "./integration.service.js";
+import { getCredentials, isConnected, processInboundLead, storeHistoricalMessage } from "./integration.service.js";
 
 /**
  * Backfills earlier Facebook Messenger / Instagram Direct conversations of the connected Page through the
@@ -19,7 +19,7 @@ const MAX_PAGES = 40; // 40 × 25 = up to 1,000 conversations per run
 const MESSAGE_FIELDS = "id,created_time,from,to,message,attachments{mime_type,name,image_data{url},video_data{url},file_url}";
 const PLACEHOLDER = /^(Facebook|Instagram) user \w{1,4}$/;
 
-const running = new Set<HistoryChannel>();
+const running = new Set<HistoryChannel | "FACEBOOK_LEADS">();
 
 async function contextFor(channel: MetaChannel) {
   if (!(await isConnected(channel))) throw ApiError.badRequest(`Connect ${channel === "FACEBOOK" ? "Facebook" : "Instagram"} first`);
@@ -123,6 +123,62 @@ async function runGmailImport(logId: string) {
   });
   await prisma.channelConnection.updateMany({ where: { channel: "GMAIL" }, data: { lastSyncAt: new Date() } });
   return { conversations: threads.size, messages: stored, seen: found, withoutContent: 0, skipped: seen - found, alreadyInCrm: found - stored };
+}
+
+const MAX_LEADS = 5000;
+
+/**
+ * Earlier Lead Ads submissions of the connected Page: every lead form, every lead Meta still keeps (about
+ * 90 days). Needs a Page token with leads_retrieval. Leads already in the CRM are skipped (same lead id).
+ */
+async function runLeadImport(logId: string) {
+  const { token, businessId: pageId } = await contextFor("FACEBOOK");
+  const forms: { id: string; name?: string }[] = [];
+  let next: string | undefined = `${pageId}/leadgen_forms?fields=id,name&limit=50`;
+  try {
+    while (next && forms.length < 500) {
+      const res: any = await graphGet(next, token);
+      forms.push(...(res?.data ?? []));
+      next = res?.paging?.next ? `${pageId}/leadgen_forms?fields=id,name&limit=50&after=${encodeURIComponent(res.paging.cursors.after)}` : undefined;
+    }
+  } catch (e) {
+    throw new Error(`Lead forms could not be read. Reconnect Facebook with a Page token that has leads_retrieval. (${(e as Error).message})`);
+  }
+  let found = 0;
+  let imported = 0;
+  for (const form of forms) {
+    let after: string | undefined;
+    do {
+      const query = new URLSearchParams({ fields: LEAD_FIELDS, limit: "100" });
+      if (after) query.set("after", after);
+      const res: any = await graphGet(`${form.id}/leads?${query}`, token);
+      for (const raw of res?.data ?? []) {
+        found++;
+        if (!(await processInboundLead(toInboundLead(raw), { silent: true })).duplicate) imported++;
+        if (found >= MAX_LEADS) break;
+      }
+      after = res?.paging?.next && found < MAX_LEADS ? res.paging.cursors?.after : undefined;
+      await prisma.integrationLog.update({ where: { id: logId }, data: { payload: { forms: forms.length, leads: found, imported, inProgress: true } } });
+    } while (after);
+    if (found >= MAX_LEADS) break;
+  }
+  return { forms: forms.length, leads: found, imported, alreadyInCrm: found - imported };
+}
+
+/** Imports earlier Lead Ads leads in the background; returns its log entry id. */
+export async function startLeadImport() {
+  await contextFor("FACEBOOK");
+  if (running.has("FACEBOOK_LEADS")) throw ApiError.conflict("A lead import is already running");
+  const log = await prisma.integrationLog.create({ data: { channel: "FACEBOOK", direction: "INBOUND", eventType: "history.import", status: "RECEIVED", payload: { kind: "leads" } } });
+  running.add("FACEBOOK_LEADS");
+  runLeadImport(log.id)
+    .then((r) => prisma.integrationLog.update({ where: { id: log.id }, data: { status: "PROCESSED", payload: { kind: "leads", ...r }, processedAt: new Date() } }))
+    .catch(async (e) => {
+      logger.error({ error: (e as Error).message?.slice(0, 500) }, "Lead Ads import failed");
+      await prisma.integrationLog.update({ where: { id: log.id }, data: { status: "FAILED", error: (e as Error).message?.slice(0, 1000), processedAt: new Date() } }).catch(() => undefined);
+    })
+    .finally(() => running.delete("FACEBOOK_LEADS"));
+  return { logId: log.id };
 }
 
 /** Starts the import in the background (it can outlast the proxy timeout) and returns its log entry id. */

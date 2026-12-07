@@ -277,6 +277,25 @@ function ChannelCard({ conn, onChanged }) {
       onChanged();
     } catch (e) { toast.error(e); } finally { setBusy(""); }
   };
+  // Facebook Lead Ads: copy earlier form submissions (Meta keeps about 90 days). Runs on the server.
+  const importLeads = async () => {
+    setBusy("leads");
+    try {
+      const { logId } = await api.post("/channels/facebook/import-leads");
+      toast.success("Importing earlier Lead Ads leads. This can take a few minutes; you can keep working.");
+      for (let i = 0; i < 300; i++) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const s = await api.get(`/channels/FACEBOOK/import-history/${logId}`);
+        if (s.status === "PROCESSED") {
+          const p = s.payload ?? {};
+          toast.success(`Found ${p.leads ?? 0} leads in ${p.forms ?? 0} lead forms and added ${p.imported ?? 0} new leads.${p.alreadyInCrm ? ` ${p.alreadyInCrm} were already in the CRM.` : ""} See Leads or the Meta / Facebook page.`);
+          break;
+        }
+        if (s.status === "FAILED") { toast.error(s.error ?? "Import failed", "Lead import failed"); break; }
+      }
+      onChanged();
+    } catch (e) { toast.error(e); } finally { setBusy(""); }
+  };
   const gmailAppPassword = conn.channel === "GMAIL" && conn.fields?.some((f) => f.key === "appPassword" && f.hasValue);
   const mainField = (f) => !f.optional || f.key === "address" || (conn.channel === "GMAIL" && f.key === "appPassword");
   const canConnectGmail = conn.fields?.filter((f) => ["clientId", "clientSecret"].includes(f.key)).every((f) => f.hasValue);
@@ -310,6 +329,7 @@ function ChannelCard({ conn, onChanged }) {
           <Button variant="solid" icon={Plug} loading={busy === "save"} disabled={!dirty} onClick={() => run("save", () => api.put(`/channels/${conn.channel}`, { credentials: changed }))}>Save & verify</Button>
           {conn.channel === "GMAIL" && !gmailAppPassword && <Button icon={Plug} loading={busy === "oauth"} disabled={!canConnectGmail || busy !== ""} onClick={connectGmail}>Connect Gmail</Button>}
           {(["FACEBOOK", "INSTAGRAM"].includes(conn.channel) || gmailAppPassword) && conn.status === "CONNECTED" && <Button icon={History} loading={busy === "import"} disabled={busy !== ""} onClick={importHistory}>{conn.channel === "GMAIL" ? "Import old emails" : "Import old chats"}</Button>}
+          {conn.channel === "FACEBOOK" && conn.status === "CONNECTED" && <Button icon={History} loading={busy === "leads"} disabled={busy !== ""} onClick={importLeads}>Import old ad leads</Button>}
           <Button icon={RotateCw} loading={busy === "verify"} disabled={!conn.configured} onClick={() => run("verify", () => api.post(`/channels/${conn.channel}/verify`))}>Re-verify</Button>
           {conn.configured && <Button variant="danger-ghost" icon={Trash2} onClick={() => setConfirm(true)}>Disconnect</Button>}
         </div>

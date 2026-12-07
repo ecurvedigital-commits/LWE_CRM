@@ -420,7 +420,8 @@ export async function processInboundMessage(m: InboundMessage) {
   return { duplicate: false, conversationId: conv.id, leadId: lead.id };
 }
 
-export async function processInboundLead(l: InboundLead) {
+/** silent: imported earlier leads – no "new lead" notification, and the lead keeps its submission date. */
+export async function processInboundLead(l: InboundLead, opts: { silent?: boolean } = {}) {
   const existing = await prisma.lead.findUnique({ where: { externalRef: l.externalRef } });
   if (existing) return { duplicate: true, leadId: existing.id };
   let campaignId: string | null = null;
@@ -435,7 +436,11 @@ export async function processInboundLead(l: InboundLead) {
   const patient = await findOrCreatePatient({ contactName: l.fullName, phone: l.phone, email: l.email });
   if (l.country && !patient.country) await prisma.patient.update({ where: { id: patient.id }, data: { country: l.country } });
   const lead = await createLead(null, { patientId: patient.id, channel: l.channel, campaignId, enquiry: l.enquiry, allowDuplicate: true, externalRef: l.externalRef });
-  await notifyPermissionHolders("leads.assign", { type: "lead.new", title: "New Meta Lead Ad submission", body: `${lead.patient.fullName} (${lead.code})`, link: `/leads/${lead.id}` });
+  if (opts.silent) {
+    if (l.submittedAt) await prisma.lead.update({ where: { id: lead.id }, data: { createdAt: l.submittedAt } });
+  } else {
+    await notifyPermissionHolders("leads.assign", { type: "lead.new", title: "New Meta Lead Ad submission", body: `${lead.patient.fullName} (${lead.code})`, link: `/leads/${lead.id}` });
+  }
   await touchSync(l.channel);
   return { duplicate: false, leadId: lead.id };
 }

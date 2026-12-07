@@ -156,8 +156,16 @@ export function parseLeadgenWebhook(payload: any): { leadgenId: string; formId?:
   return out;
 }
 
+export const LEAD_FIELDS = "id,field_data,created_time,campaign_id,campaign_name,form_id,ad_name";
+
 export async function fetchLeadgen(leadgenId: string, pageToken: string, campaignExternalId?: string): Promise<InboundLead> {
-  const data = await graphGet(`${leadgenId}?fields=field_data,created_time,campaign_id,campaign_name,form_id,ad_name`, pageToken);
+  const data = await graphGet(`${leadgenId}?fields=${LEAD_FIELDS}`, pageToken);
+  return toInboundLead({ ...data, id: data.id ?? leadgenId }, campaignExternalId);
+}
+
+/** Converts a Lead Ads lead object (webhook lookup or form leads list) into a CRM lead. */
+export function toInboundLead(data: any, campaignExternalId?: string): InboundLead {
+  const leadgenId = String(data.id);
   const fields = new Map<string, string>((data.field_data ?? []).map((f: any) => [String(f.name).toLowerCase(), f.values?.[0]]));
   const pick = (...keys: string[]) => keys.map((k) => fields.get(k)).find(Boolean);
   const enquiry = [...fields.entries()]
@@ -174,5 +182,6 @@ export async function fetchLeadgen(leadgenId: string, pageToken: string, campaig
     campaignExternalId: data.campaign_id ?? campaignExternalId,
     campaignName: data.campaign_name,
     enquiry: enquiry || undefined,
+    submittedAt: data.created_time ? new Date(data.created_time) : undefined,
   };
 }
