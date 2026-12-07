@@ -195,7 +195,7 @@ function Thread({ id, onBack, onChanged }) {
           <Select className="h-8 w-32 text-xs" value={conv.status} onChange={(e) => update("status", { status: e.target.value }, "Conversation status updated.")} disabled={!can("inbox.reply")} aria-label="Status">
             {["OPEN", "PENDING", "RESOLVED", "CLOSED"].map((s) => <option key={s} value={s}>{s.charAt(0) + s.slice(1).toLowerCase()}</option>)}
           </Select>
-          {conv.channel === "PHONE" && can("inbox.reply") && (
+          {conv.channel === "PHONE" && conv.callEnabled && can("inbox.reply") && (
             <Button size="sm" icon={PhoneCall} loading={calling} disabled={!conv.callEnabled} title={!conv.callEnabled ? "Connect Twilio Voice in Settings first" : "Call this patient through Twilio"} onClick={startCall}>Call patient</Button>
           )}
           {can("inbox.assign") && (
