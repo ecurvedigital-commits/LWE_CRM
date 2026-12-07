@@ -25,9 +25,22 @@ export class ApiError extends Error {
   }
 }
 
+// 502/503/504 come from the Netlify proxy when the API answers too slowly (restart after a deploy, cold
+// database connection). Retry requests that are safe to repeat: reads, login and session refresh.
+const GATEWAY_ERRORS = new Set([502, 503, 504]);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function fetchWithGatewayRetry(url, init, retryable) {
+  for (let attempt = 0; ; attempt += 1) {
+    const res = await fetch(url, init);
+    if (!retryable || attempt >= 2 || !GATEWAY_ERRORS.has(res.status)) return res;
+    await sleep(1500 * (attempt + 1));
+  }
+}
+const isRepeatable = (method, path) => method === "GET" || path.startsWith("/auth/login") || path.startsWith("/auth/refresh");
+
 export async function refreshSession() {
   if (!refreshPromise) {
-    refreshPromise = fetch(`${API_URL}/auth/refresh`, { method: "POST", credentials: "include" })
+    refreshPromise = fetchWithGatewayRetry(`${API_URL}/auth/refresh`, { method: "POST", credentials: "include" }, true)
       .then(async (r) => {
         const json = await r.json().catch(() => null);
         if (!r.ok || !json?.success) throw new ApiError(r.status, json?.error?.code ?? "UNAUTHORIZED", json?.error?.message ?? "Session expired");
@@ -62,10 +75,10 @@ async function request(method, path, { body, params, raw = false, retry = true, 
 
   let res;
   try {
-    res = await fetch(buildUrl(path, params), {
+    res = await fetchWithGatewayRetry(buildUrl(path, params), {
       method, headers, credentials: "include", signal,
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
-    });
+    }, isRepeatable(method, path));
   } catch (e) {
     if (e.name === "AbortError") throw e;
     throw new ApiError(0, "NETWORK", "Cannot reach the server. Check your connection or that the API is running.");
@@ -83,7 +96,8 @@ async function request(method, path, { body, params, raw = false, retry = true, 
   if (raw && res.ok) return res;
   const json = await res.json().catch(() => null);
   if (!res.ok || !json?.success) {
-    throw new ApiError(res.status, json?.error?.code ?? "ERROR", json?.error?.message ?? `Request failed (${res.status})`, json?.error?.details);
+    const fallback = GATEWAY_ERRORS.has(res.status) ? "The server is taking too long to respond. Wait a few seconds and try again." : `Request failed (${res.status})`;
+    throw new ApiError(res.status, json?.error?.code ?? "ERROR", json?.error?.message ?? fallback, json?.error?.details);
   }
   return json.meta ? { data: json.data, meta: json.meta } : json.data;
 }
