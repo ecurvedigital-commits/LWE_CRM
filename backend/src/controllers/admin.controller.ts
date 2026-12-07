@@ -135,7 +135,7 @@ export async function verifyChannel(req: Request, res: Response) {
 }
 export async function importChannelHistory(req: Request, res: Response) {
   const channel = channelParam(req);
-  if (channel !== "FACEBOOK" && channel !== "INSTAGRAM") throw ApiError.badRequest("History import is available for Facebook and Instagram");
+  if (channel !== "FACEBOOK" && channel !== "INSTAGRAM" && channel !== "GMAIL") throw ApiError.badRequest("History import is available for Facebook, Instagram and Gmail");
   const result = await startMetaHistoryImport(channel);
   await audit(req, "channel.history_import", "ChannelConnection", channel);
   ok(res, result, undefined, 202);

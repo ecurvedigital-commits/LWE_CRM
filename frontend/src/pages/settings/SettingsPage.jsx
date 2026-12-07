@@ -253,20 +253,20 @@ function ChannelCard({ conn, onChanged }) {
       window.location.assign(url);
     } catch (e) { toast.error(e); setBusy(""); }
   };
-  // Facebook / Instagram: copy earlier chats from Meta. Runs on the server; poll until it finishes.
+  // Facebook / Instagram / Gmail (app password): copy earlier chats. Runs on the server; poll until it finishes.
   const importHistory = async () => {
     setBusy("import");
     try {
       const { logId } = await api.post(`/channels/${conn.channel}/import-history`);
-      toast.success("Importing earlier chats from Meta. This can take a few minutes; you can keep working.");
-      for (let i = 0; i < 120; i++) {
+      toast.success(conn.channel === "GMAIL" ? "Importing emails from the last 90 days. This can take a few minutes; you can keep working." : "Importing earlier chats from Meta. This can take a few minutes; you can keep working.");
+      for (let i = 0; i < 300; i++) {
         await new Promise((r) => setTimeout(r, 4000));
         const s = await api.get(`/channels/${conn.channel}/import-history/${logId}`);
         if (s.status === "PROCESSED") {
           const p = s.payload ?? {};
           const hidden = p.withoutContent ? ` Meta withheld the text of ${p.withoutContent} messages (needs Advanced Access).` : "";
           const known = p.alreadyInCrm ? ` ${p.alreadyInCrm} were already in the CRM.` : "";
-          toast.success(`Found ${p.conversations ?? 0} chats and imported ${p.messages ?? 0} new messages.${known}${hidden} Imported chats are in the inbox under Resolved.`);
+          toast.success(`Found ${p.conversations ?? 0} ${conn.channel === "GMAIL" ? "email threads" : "chats"} and imported ${p.messages ?? 0} new messages.${known}${hidden} Imported chats are in the inbox under Resolved.`);
           break;
         }
         if (s.status === "FAILED") { toast.error(s.error ?? "Import failed", "Import failed"); break; }
@@ -274,6 +274,8 @@ function ChannelCard({ conn, onChanged }) {
       onChanged();
     } catch (e) { toast.error(e); } finally { setBusy(""); }
   };
+  const gmailAppPassword = conn.channel === "GMAIL" && conn.fields?.some((f) => f.key === "appPassword" && f.hasValue);
+  const mainField = (f) => !f.optional || f.key === "address" || (conn.channel === "GMAIL" && f.key === "appPassword");
   const canConnectGmail = conn.fields?.filter((f) => ["clientId", "clientSecret"].includes(f.key)).every((f) => f.hasValue);
   return (
     <Card>
@@ -284,27 +286,27 @@ function ChannelCard({ conn, onChanged }) {
         {conn.lastError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{conn.lastError}</p>}
         {(conn.warnings ?? []).map((w) => <p key={w} className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{w}</p>)}
         {conn.channel === "WHATSAPP" && <WhatsAppConnectBox conn={conn} onChanged={onChanged} />}
-        {(conn.fields ?? []).filter((f) => (!f.optional || f.key === "address") && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
+        {(conn.fields ?? []).filter((f) => mainField(f) && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
           <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />
         ))}
-        {(conn.fields ?? []).some((f) => f.optional && f.key !== "address") && (
+        {(conn.fields ?? []).some((f) => !mainField(f)) && (
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-            <p className="text-[11px] font-semibold uppercase text-slate-500">{conn.channel === "WHATSAPP" ? "Webhook and Connect with Meta settings" : "Webhook settings – needed to receive incoming messages"}</p>
-            {(conn.fields ?? []).filter((f) => f.optional && f.key !== "address" && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
+            <p className="text-[11px] font-semibold uppercase text-slate-500">{conn.channel === "WHATSAPP" ? "Webhook and Connect with Meta settings" : conn.channel === "GMAIL" ? "Advanced (optional) – another email provider, or Gmail OAuth instead of an app password" : "Webhook settings – needed to receive incoming messages"}</p>
+            {(conn.fields ?? []).filter((f) => !mainField(f) && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
               <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />
             ))}
           </div>
         )}
-        <div><p className="text-[11px] font-semibold uppercase text-slate-400">Webhook URL</p><p className="break-all font-mono text-xs text-slate-600">{conn.webhookUrl ?? "—"}</p></div>
-        {conn.channel === "GMAIL" && <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        {!gmailAppPassword && <div><p className="text-[11px] font-semibold uppercase text-slate-400">Webhook URL</p><p className="break-all font-mono text-xs text-slate-600">{conn.webhookUrl ?? "—"}</p></div>}
+        {conn.channel === "GMAIL" && !gmailAppPassword && <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
           <p>OAuth redirect URI: <span className="break-all font-mono">{conn.oauthCallbackUrl}</span></p>
           <p className="mt-1">For incoming email, configure the Pub/Sub topic above, grant the Gmail API service agent publisher access, and set up authenticated push to the webhook URL above using that exact URL as its OIDC audience.</p>
         </div>}
         {conn.channel === "PHONE" && <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">Set the Twilio phone number Voice URL to the endpoint above using HTTP POST. Team members must add their E.164 phone numbers to their CRM profiles before placing calls. Call recording is opt-in; obtain the legally required consent.</p>}
         <div className="flex flex-wrap gap-2 pt-1">
           <Button variant="solid" icon={Plug} loading={busy === "save"} disabled={!dirty} onClick={() => run("save", () => api.put(`/channels/${conn.channel}`, { credentials: changed }))}>Save & verify</Button>
-          {conn.channel === "GMAIL" && <Button icon={Plug} loading={busy === "oauth"} disabled={!canConnectGmail || busy !== ""} onClick={connectGmail}>Connect Gmail</Button>}
-          {["FACEBOOK", "INSTAGRAM"].includes(conn.channel) && conn.status === "CONNECTED" && <Button icon={History} loading={busy === "import"} disabled={busy !== ""} onClick={importHistory}>Import old chats</Button>}
+          {conn.channel === "GMAIL" && !gmailAppPassword && <Button icon={Plug} loading={busy === "oauth"} disabled={!canConnectGmail || busy !== ""} onClick={connectGmail}>Connect Gmail</Button>}
+          {(["FACEBOOK", "INSTAGRAM"].includes(conn.channel) || gmailAppPassword) && conn.status === "CONNECTED" && <Button icon={History} loading={busy === "import"} disabled={busy !== ""} onClick={importHistory}>{conn.channel === "GMAIL" ? "Import old emails" : "Import old chats"}</Button>}
           <Button icon={RotateCw} loading={busy === "verify"} disabled={!conn.configured} onClick={() => run("verify", () => api.post(`/channels/${conn.channel}/verify`))}>Re-verify</Button>
           {conn.configured && <Button variant="danger-ghost" icon={Trash2} onClick={() => setConfirm(true)}>Disconnect</Button>}
         </div>

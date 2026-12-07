@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { providerFetch } from "./http.js";
 import type { ChannelAdapter, Credentials, InboundMessage, OutboundAttachment } from "./types.js";
+import { latestMessageIdInThread, sendSmtp, usesAppPassword, verifyImapSmtp } from "./email-imap.js";
 
 async function accessToken(c: Credentials) {
   if (!c.clientId || !c.clientSecret || !c.refreshToken) throw new Error("Connect Gmail with OAuth before verifying or sending");
@@ -119,18 +120,36 @@ export async function stopGmailWatch(c: Credentials) {
 
 export const gmailAdapter: ChannelAdapter = {
   channel: "GMAIL",
-  label: "Gmail API",
+  label: "Gmail / Email",
   webhookPath: "/api/webhooks/gmail",
-  docsUrl: "https://developers.google.com/gmail/api/guides/push",
+  docsUrl: "https://support.google.com/accounts/answer/185833",
   credentialFields: [
     { key: "address", label: "Shared inbox address", secret: false, envVar: "GMAIL_ADDRESS", optional: true },
-    { key: "clientId", label: "OAuth client ID", secret: false, envVar: "GMAIL_CLIENT_ID" },
-    { key: "clientSecret", label: "OAuth client secret", secret: true, envVar: "GMAIL_CLIENT_SECRET" },
+    {
+      key: "appPassword", label: "App password (IMAP/SMTP – simplest)", secret: true, envVar: "GMAIL_APP_PASSWORD", optional: true,
+      help: "Google Account → Security → 2-Step Verification on → App passwords. Paste the 16-letter password here. With this set, the OAuth fields below are not needed.",
+    },
+    { key: "imapHost", label: "IMAP server", secret: false, envVar: "GMAIL_IMAP_HOST", optional: true, help: "Leave blank for Gmail (imap.gmail.com)." },
+    { key: "smtpHost", label: "SMTP server", secret: false, envVar: "GMAIL_SMTP_HOST", optional: true, help: "Leave blank for Gmail (smtp.gmail.com)." },
+    { key: "clientId", label: "OAuth client ID", secret: false, envVar: "GMAIL_CLIENT_ID", optional: true },
+    { key: "clientSecret", label: "OAuth client secret", secret: true, envVar: "GMAIL_CLIENT_SECRET", optional: true },
     { key: "refreshToken", label: "OAuth refresh token", secret: true, envVar: "GMAIL_REFRESH_TOKEN", optional: true },
     { key: "pubsubTopic", label: "Google Cloud Pub/Sub topic", secret: false, envVar: "GMAIL_PUBSUB_TOPIC", optional: true },
     { key: "pubsubServiceAccountEmail", label: "Pub/Sub push service account email", secret: false, envVar: "GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL", optional: true },
   ],
+  isComplete: (c) => (c.appPassword ? !!c.address : !!c.clientId && !!c.clientSecret),
   async verify(c) {
+    if (usesAppPassword(c)) {
+      try {
+        const address = await verifyImapSmtp(c);
+        return { ok: true, accountId: address, displayName: address };
+      } catch (e) {
+        const msg = (e as Error & { authenticationFailed?: boolean; responseText?: string }).authenticationFailed || /auth|credentials|535/i.test((e as Error).message)
+          ? "Login failed: check the address and the App password (2-Step Verification must be on)."
+          : (e as Error).message;
+        return { ok: false, error: msg };
+      }
+    }
     if (!c.clientId || !c.clientSecret || !c.refreshToken) return { ok: false, error: "Set your OAuth client ID and secret, then use Connect Gmail to authorize access" };
     try {
       const token = await accessToken(c);
@@ -141,6 +160,13 @@ export const gmailAdapter: ChannelAdapter = {
     }
   },
   async send(c, to, body, files?: OutboundAttachment[]) {
+    if (usesAppPassword(c)) {
+      let replyTo: string | undefined;
+      if (to.threadId && !to.threadId.startsWith("new:")) {
+        replyTo = /^<.*>$/.test(to.threadId) ? to.threadId : await latestMessageIdInThread(c, to.threadId).catch(() => undefined);
+      }
+      return sendSmtp(c, to, body, files, replyTo);
+    }
     const token = await accessToken(c);
     if (!to.contactHandle) throw new Error("Recipient email is unknown");
     const subject = to.subject ? (to.subject.startsWith("Re:") ? to.subject : `Re: ${to.subject}`) : "LWE Medical Tourism";

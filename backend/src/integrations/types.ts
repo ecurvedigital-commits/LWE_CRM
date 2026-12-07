@@ -83,6 +83,8 @@ export interface ChannelAdapter {
   credentialFields: CredentialField[];
   webhookPath: string;
   docsUrl: string;
+  /** Overrides "every required field is set" when a channel accepts alternative sets of credentials. */
+  isComplete?(creds: Credentials): boolean;
   /** Calls the real provider API with the credentials. Never fakes success. */
   verify(creds: Credentials): Promise<VerifyResult>;
   /** Sends an outbound message. Throws IntegrationError on failure. */

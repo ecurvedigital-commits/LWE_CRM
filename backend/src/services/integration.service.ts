@@ -5,6 +5,7 @@ import { prisma } from "../config/prisma.js";
 import { getAdapter, INTEGRATED_CHANNELS } from "../integrations/registry.js";
 import { fetchLeadgen } from "../integrations/meta.js";
 import { fetchGmailHistory, gmailCurrentHistoryId, startGmailWatch, stopGmailWatch } from "../integrations/gmail.js";
+import { pollImapInbox, usesAppPassword } from "../integrations/email-imap.js";
 import { createTwilioCall, twilioPublicUrl } from "../integrations/phone.js";
 import { IntegrationError, type Credentials, type InboundLead, type InboundMessage, type OutboundAttachment, type StatusUpdate } from "../integrations/types.js";
 import type { AuthUser } from "../models/types.js";
@@ -58,8 +59,11 @@ export async function getCredentials(channel: Channel): Promise<{ creds: Credent
   return { creds, source };
 }
 
-const isComplete = (channel: Channel, creds: Credentials) =>
-  (getAdapter(channel)?.credentialFields ?? []).filter((f) => !f.optional).every((f) => !!creds[f.key]);
+export const isComplete = (channel: Channel, creds: Credentials) => {
+  const adapter = getAdapter(channel);
+  if (adapter?.isComplete) return adapter.isComplete(creds);
+  return (adapter?.credentialFields ?? []).filter((f) => !f.optional).every((f) => !!creds[f.key]);
+};
 
 /** Shows only the last 4 characters of a saved secret so admins can recognise which value is stored. */
 const maskSecret = (v?: string) => (!v ? null : v.length >= 12 ? `••••••••${v.slice(-4)}` : "••••••••");
@@ -77,7 +81,8 @@ function webhookWarnings(channel: Channel, creds: Credentials): string[] {
     if (!creds.verifyToken) w.push("Webhook verify token is not set – Meta cannot verify the webhook URL.");
     w.push("Subscribe this app to the required messaging events in Meta Webhooks and complete App Review/Advanced Access before serving external customers.");
   }
-  if (channel === "GMAIL" && !creds.pubsubTopic) w.push("No Pub/Sub topic set: the CRM checks Gmail for new mail about once a minute. Add a topic for instant delivery.");
+  if (channel === "GMAIL" && creds.appPassword) w.push("App password mode (IMAP/SMTP): the CRM checks the inbox for new mail about once a minute.");
+  else if (channel === "GMAIL" && !creds.pubsubTopic) w.push("No Pub/Sub topic set: the CRM checks Gmail for new mail about once a minute. Add a topic for instant delivery.");
   if (channel === "GMAIL" && creds.pubsubTopic && !creds.pubsubServiceAccountEmail) w.push("Set the Pub/Sub push service-account email so notifications can be authenticated.");
   if (channel === "FACEBOOK") w.push("Subscribe the Page to Messenger message events and Lead Ads leadgen events in Meta.");
   return w;
@@ -140,7 +145,7 @@ export async function verifyConnection(channel: Channel) {
   }
   let result = await adapter.verify(creds);
   let connectionConfig: Record<string, unknown> | undefined;
-  if (result.ok && channel === "GMAIL" && creds.pubsubTopic) {
+  if (result.ok && channel === "GMAIL" && creds.pubsubTopic && !usesAppPassword(creds)) {
     try {
       const watch = await startGmailWatch(creds);
       if (watch) {
@@ -277,6 +282,7 @@ export async function storeHistoricalMessage(m: InboundMessage) {
     const phone = normalizePhone(m.phone);
     const OR: Prisma.PatientWhereInput[] = phone ? [{ phone }, { whatsappNumber: phone }] : [];
     if (m.facebookPsid) OR.push({ facebookPsid: m.facebookPsid });
+    if (m.email) OR.push({ email: { equals: m.email, mode: "insensitive" } });
     const patient = OR.length ? await prisma.patient.findFirst({ where: { OR }, select: { id: true, fullName: true } }) : null;
     try {
       conv = await prisma.conversation.create({
@@ -456,7 +462,17 @@ export async function pollGmailIfNeeded() {
     const row = await prisma.channelConnection.findUnique({ where: { channel: "GMAIL" } });
     if (row?.status !== "CONNECTED") return;
     const { creds } = await getCredentials("GMAIL");
-    if (creds.pubsubTopic || !isComplete("GMAIL", creds) || !creds.refreshToken) return;
+    if (!isComplete("GMAIL", creds)) return;
+    if (usesAppPassword(creds)) {
+      const cfg = (row.config ?? {}) as { imapUidValidity?: string; imapLastUid?: number };
+      const { messages, cursor } = await pollImapInbox(creds, { uidValidity: cfg.imapUidValidity, lastUid: cfg.imapLastUid });
+      for (const m of messages) await processInboundMessage(m);
+      if (cursor.lastUid !== cfg.imapLastUid || cursor.uidValidity !== cfg.imapUidValidity) {
+        await prisma.channelConnection.update({ where: { channel: "GMAIL" }, data: { config: { ...cfg, imapUidValidity: cursor.uidValidity, imapLastUid: cursor.lastUid } } });
+      }
+      return;
+    }
+    if (creds.pubsubTopic || !creds.refreshToken) return;
     const cfg = (row.config ?? {}) as { lastHistoryId?: string };
     const resetTo = async () => {
       const latest = await gmailCurrentHistoryId(creds);

@@ -1,5 +1,6 @@
 import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
+import { fetchImapHistory, usesAppPassword } from "../integrations/email-imap.js";
 import { graphGet } from "../integrations/meta.js";
 import type { InboundMessage } from "../integrations/types.js";
 import { ApiError } from "../utils/errors.js";
@@ -12,12 +13,13 @@ import { getCredentials, isConnected, storeHistoricalMessage } from "./integrati
  * is filed as resolved and reopens (and gets a lead) when the person writes again.
  */
 type MetaChannel = "FACEBOOK" | "INSTAGRAM";
+export type HistoryChannel = MetaChannel | "GMAIL";
 
 const MAX_PAGES = 40; // 40 × 25 = up to 1,000 conversations per run
 const MESSAGE_FIELDS = "id,created_time,from,to,message,attachments{mime_type,name,image_data{url},video_data{url},file_url}";
 const PLACEHOLDER = /^(Facebook|Instagram) user \w{1,4}$/;
 
-const running = new Set<MetaChannel>();
+const running = new Set<HistoryChannel>();
 
 async function contextFor(channel: MetaChannel) {
   if (!(await isConnected(channel))) throw ApiError.badRequest(`Connect ${channel === "FACEBOOK" ? "Facebook" : "Instagram"} first`);
@@ -98,16 +100,42 @@ async function runImport(channel: MetaChannel, logId: string) {
   return { conversations, messages: stored, seen, withoutContent, alreadyInCrm: seen - withoutContent - stored };
 }
 
+async function gmailContext() {
+  if (!(await isConnected("GMAIL"))) throw ApiError.badRequest("Connect Gmail first");
+  const { creds } = await getCredentials("GMAIL");
+  if (!usesAppPassword(creds)) throw ApiError.badRequest("Importing old emails needs the App password (IMAP) connection");
+  return creds;
+}
+
+/** Earlier emails (last 90 days: Primary inbox and sent mail) over IMAP, stored as history. */
+async function runGmailImport(logId: string) {
+  const creds = await gmailContext();
+  const threads = new Set<string>();
+  let stored = 0;
+  let found = 0;
+  const { seen } = await fetchImapHistory(creds, 90, 2000, async (m) => {
+    found++;
+    threads.add(m.threadId);
+    if (await storeHistoricalMessage(m)) stored++;
+    if (found % 50 === 0) {
+      await prisma.integrationLog.update({ where: { id: logId }, data: { payload: { conversations: threads.size, messages: stored, seen: found, withoutContent: 0, inProgress: true } } });
+    }
+  });
+  await prisma.channelConnection.updateMany({ where: { channel: "GMAIL" }, data: { lastSyncAt: new Date() } });
+  return { conversations: threads.size, messages: stored, seen: found, withoutContent: 0, skipped: seen - found, alreadyInCrm: found - stored };
+}
+
 /** Starts the import in the background (it can outlast the proxy timeout) and returns its log entry id. */
-export async function startMetaHistoryImport(channel: MetaChannel) {
-  await contextFor(channel);
+export async function startMetaHistoryImport(channel: HistoryChannel) {
+  if (channel === "GMAIL") await gmailContext();
+  else await contextFor(channel);
   if (running.has(channel)) throw ApiError.conflict("An import is already running for this channel");
   const log = await prisma.integrationLog.create({ data: { channel, direction: "INBOUND", eventType: "history.import", status: "RECEIVED" } });
   running.add(channel);
-  runImport(channel, log.id)
+  (channel === "GMAIL" ? runGmailImport(log.id) : runImport(channel, log.id))
     .then((r) => prisma.integrationLog.update({ where: { id: log.id }, data: { status: "PROCESSED", payload: r, processedAt: new Date() } }))
     .catch(async (e) => {
-      logger.error({ channel, error: (e as Error).message?.slice(0, 500) }, "Meta history import failed");
+      logger.error({ channel, error: (e as Error).message?.slice(0, 500) }, "History import failed");
       await prisma.integrationLog.update({ where: { id: log.id }, data: { status: "FAILED", error: (e as Error).message?.slice(0, 1000), processedAt: new Date() } }).catch(() => undefined);
     })
     .finally(() => running.delete(channel));
