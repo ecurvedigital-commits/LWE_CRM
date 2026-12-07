@@ -195,9 +195,12 @@ function Thread({ id, onBack, onChanged }) {
           <Select className="h-8 w-32 text-xs" value={conv.status} onChange={(e) => update("status", { status: e.target.value }, "Conversation status updated.")} disabled={!can("inbox.reply")} aria-label="Status">
             {["OPEN", "PENDING", "RESOLVED", "CLOSED"].map((s) => <option key={s} value={s}>{s.charAt(0) + s.slice(1).toLowerCase()}</option>)}
           </Select>
-          {conv.channel === "PHONE" && conv.callEnabled && can("inbox.reply") && (
-            <Button size="sm" icon={PhoneCall} loading={calling} disabled={!conv.callEnabled} title={!conv.callEnabled ? "Connect Twilio Voice in Settings first" : "Call this patient through Twilio"} onClick={startCall}>Call patient</Button>
-          )}
+          {conv.channel === "PHONE" && conv.callEnabled && can("inbox.reply") ? (
+            <Button size="sm" icon={PhoneCall} loading={calling} title="Call this patient through Twilio" onClick={startCall}>Call patient</Button>
+          ) : conv.patient?.phone ? (
+            // No Twilio: open the device's dialer (Windows Phone Link, a softphone, or the phone app on mobile).
+            <a href={`tel:${conv.patient.phone}`} title={`Call ${conv.patient.phone}`} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"><PhoneCall className="h-3.5 w-3.5" />Call patient</a>
+          ) : null}
           {can("inbox.assign") && (
             <Select className="h-8 w-40 text-xs" value={conv.assignedToId ?? ""} onChange={(e) => update("assign", { assignedToId: e.target.value || null }, "Conversation reassigned.")} aria-label="Assignee">
               <option value="">Unassigned</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
@@ -266,7 +269,7 @@ function Thread({ id, onBack, onChanged }) {
           <Badge tone={STATUS_TONE[conv.status]} className="mt-2">{conv.status.toLowerCase()}</Badge>
         </div>
         <dl className="mt-5 space-y-3 text-sm">
-          <div><dt className="text-[11px] font-semibold uppercase text-slate-400">Phone</dt><dd>{conv.patient?.phone ?? "—"}</dd></div>
+          <div><dt className="text-[11px] font-semibold uppercase text-slate-400">Phone</dt><dd>{conv.patient?.phone ? <a className="text-brand-600 hover:underline" href={`tel:${conv.patient.phone}`}>{conv.patient.phone}</a> : "—"}</dd></div>
           <div><dt className="text-[11px] font-semibold uppercase text-slate-400">Email</dt><dd className="break-all">{conv.patient?.email ?? "—"}</dd></div>
           <div><dt className="text-[11px] font-semibold uppercase text-slate-400">Assigned to</dt><dd>{conv.assignedTo?.name ?? "Unassigned"}</dd></div>
         </dl>
