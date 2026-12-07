@@ -183,7 +183,8 @@ function Thread({ id, onBack, onChanged }) {
   const failedCalls = (messages ?? []).filter((m) => m.status === "FAILED" && m.kind === "CALL_LOG" && m.direction === "OUTBOUND");
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_300px]">
+    <div className="@container h-full min-h-0">
+    <div className="grid h-full min-h-0 grid-cols-1 @min-[900px]:grid-cols-[minmax(0,1fr)_290px]">
       <div className="flex min-h-0 flex-col">
         <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-3">
           <button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden" onClick={onBack} aria-label="Back"><ArrowLeft className="h-5 w-5" /></button>
@@ -225,7 +226,7 @@ function Thread({ id, onBack, onChanged }) {
           <div className="border-t border-slate-100 bg-white p-3">
             <div className="mb-2 flex flex-wrap items-center gap-2">
               <Tabs value={mode} onChange={setMode} tabs={[
-                { key: "REPLY", label: conv.channel === "PHONE" ? "Log call" : `Reply via ${CHANNELS[conv.channel]?.label}`, icon: conv.channel === "PHONE" ? PhoneCall : Send },
+                { key: "REPLY", label: conv.channel === "PHONE" ? "Log call" : conv.channel === "FACEBOOK" ? "Reply on Messenger" : `Reply via ${CHANNELS[conv.channel]?.label}`, icon: conv.channel === "PHONE" ? PhoneCall : Send },
                 { key: "NOTE", label: "Internal note", icon: StickyNote },
               ]} />
               {conv.lead && can("followups.manage") && <Button size="sm" variant="ghost" icon={CalendarClock} onClick={() => setFollowUp(true)}>Schedule follow-up</Button>}
@@ -261,7 +262,7 @@ function Thread({ id, onBack, onChanged }) {
         )}
       </div>
 
-      <aside className="hidden min-h-0 overflow-y-auto border-l border-slate-100 p-4 scroll-thin 2xl:block">
+      <aside className="hidden min-h-0 overflow-y-auto border-l border-slate-100 p-4 scroll-thin @min-[900px]:block">
         <div className="text-center">
           <Avatar name={conv.patient?.fullName ?? conv.contactName} className="mx-auto h-14 w-14 text-base" />
           <p className="mt-2 font-bold text-slate-900">{conv.patient?.fullName ?? conv.contactName}</p>
@@ -285,6 +286,7 @@ function Thread({ id, onBack, onChanged }) {
       </aside>
       {conv.lead && <FollowUpModal open={followUp} lead={{ id: conv.lead.id, ownerId: conv.lead.ownerId, patient: { fullName: conv.patient?.fullName } }} onClose={() => setFollowUp(false)} onSaved={() => setFollowUp(false)} />}
     </div>
+    </div>
   );
 }
 
@@ -299,7 +301,7 @@ export function InboxWorkspace({ channel, height = "h-[calc(100vh-190px)]" }) {
   const changed = useMemo(() => () => { setRefreshKey((k) => k + 1); reloadInbox(); }, [reloadInbox]);
 
   return (
-    <Card className={cx("grid min-h-[560px] overflow-hidden lg:grid-cols-[340px_minmax(0,1fr)]", height)}>
+    <Card className={cx("grid min-h-[560px] overflow-hidden lg:grid-cols-[320px_minmax(0,1fr)]", height)}>
       <div className={cx("min-h-0 border-r border-slate-100", selected && "hidden lg:block")}>
         <ConversationList channel={channel} selectedId={selected} onSelect={select} refreshKey={refreshKey} />
       </div>

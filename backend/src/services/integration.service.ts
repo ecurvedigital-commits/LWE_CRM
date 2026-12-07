@@ -3,7 +3,7 @@ import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { getAdapter, INTEGRATED_CHANNELS } from "../integrations/registry.js";
-import { fetchLeadgen } from "../integrations/meta.js";
+import { fetchLeadgen, graphGet } from "../integrations/meta.js";
 import { fetchGmailHistory, gmailCurrentHistoryId, startGmailWatch, stopGmailWatch } from "../integrations/gmail.js";
 import { pollImapInbox, usesAppPassword } from "../integrations/email-imap.js";
 import { createTwilioCall, twilioPublicUrl } from "../integrations/phone.js";
@@ -328,12 +328,54 @@ export async function importWhatsAppHistory(messages: InboundMessage[]) {
   return stored;
 }
 
+const META_PLACEHOLDER_NAME = /^(Facebook|Instagram) user \w{1,4}$/;
+
+/**
+ * Messenger / Instagram webhooks carry only the sender's id. Looks up the person's real name: first the
+ * profile endpoint, then the Page's conversation with them (participants carry the name). Null if unknown.
+ */
+async function lookupMetaName(channel: "FACEBOOK" | "INSTAGRAM", userId: string): Promise<string | null> {
+  const { creds } = await getCredentials(channel);
+  const token = channel === "FACEBOOK" ? creds.pageAccessToken : creds.accessToken;
+  if (!token) return null;
+  const id = encodeURIComponent(userId);
+  try {
+    const profile = await graphGet(`${id}?fields=${channel === "FACEBOOK" ? "name,first_name,last_name" : "name,username"}`, token);
+    const name = profile?.name || [profile?.first_name, profile?.last_name].filter(Boolean).join(" ") || (profile?.username ? `@${profile.username}` : "");
+    if (name) return String(name).slice(0, 120);
+  } catch { /* profile access can be withheld; try the conversation */ }
+  try {
+    const platform = channel === "FACEBOOK" ? "messenger" : "instagram";
+    const res = await graphGet(`me/conversations?platform=${platform}&user_id=${id}&fields=participants`, token);
+    const p = (res?.data?.[0]?.participants?.data ?? []).find((x: any) => String(x.id) === userId);
+    const name = p?.name || (p?.username ? `@${p.username}` : "");
+    return name ? String(name).slice(0, 120) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Replaces a "Facebook user 1234" placeholder with the real name in the message and the stored records. */
+async function withRealMetaName(m: InboundMessage, conv: { id: string; contactName: string | null; patientId: string | null } | null): Promise<InboundMessage> {
+  if ((m.channel !== "FACEBOOK" && m.channel !== "INSTAGRAM") || !m.contactHandle) return m;
+  const placeholder = conv ? META_PLACEHOLDER_NAME.test(conv.contactName ?? "") : META_PLACEHOLDER_NAME.test(m.contactName);
+  if (!placeholder) return m;
+  const name = await lookupMetaName(m.channel, m.contactHandle).catch(() => null);
+  if (!name) return m;
+  if (conv) {
+    await prisma.conversation.update({ where: { id: conv.id }, data: { contactName: name } });
+    if (conv.patientId) await prisma.patient.updateMany({ where: { id: conv.patientId, fullName: { startsWith: m.channel === "FACEBOOK" ? "Facebook user " : "Instagram user " } }, data: { fullName: name } });
+  }
+  return { ...m, contactName: name };
+}
+
 export async function processInboundMessage(m: InboundMessage) {
   if (m.historical) {
     const stored = await storeHistoricalMessage(m);
     return { duplicate: !stored };
   }
   let conv = await prisma.conversation.findUnique({ where: { channel_externalThreadId: { channel: m.channel, externalThreadId: m.threadId } } });
+  if ((m.direction ?? "INBOUND") === "INBOUND") m = await withRealMetaName(m, conv);
   const isNewConversation = !conv;
   let patientId = conv?.patientId ?? null;
   if (!patientId) patientId = (await findOrCreatePatient(m)).id;

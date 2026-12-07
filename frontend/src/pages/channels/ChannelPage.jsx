@@ -112,7 +112,7 @@ export default function ChannelPage({ channel }) {
         <p className="mt-5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">{copy.title} is not connected yet, so new messages are not being received and replies can't be sent. An administrator can connect it in Settings › Channels.</p>
       )}
 
-      <div className="mt-5 grid grid-cols-1 gap-5 2xl:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="mt-5 grid grid-cols-1 gap-5 min-[1800px]:grid-cols-[minmax(0,1fr)_340px]">
         <InboxWorkspace channel={channel} height="h-[calc(100vh-260px)]" />
         <Card>
           <CardHeader title={`Latest ${CHANNELS[channel].label} leads`} actions={<Link to={`/leads`} className="text-xs font-bold text-indigo-600">All leads</Link>} />
