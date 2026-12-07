@@ -262,7 +262,13 @@ function ChannelCard({ conn, onChanged }) {
       for (let i = 0; i < 120; i++) {
         await new Promise((r) => setTimeout(r, 4000));
         const s = await api.get(`/channels/${conn.channel}/import-history/${logId}`);
-        if (s.status === "PROCESSED") { toast.success(`Imported ${s.payload?.messages ?? 0} messages from ${s.payload?.conversations ?? 0} chats. Find them in the inbox under Resolved.`); break; }
+        if (s.status === "PROCESSED") {
+          const p = s.payload ?? {};
+          const hidden = p.withoutContent ? ` Meta withheld the text of ${p.withoutContent} messages (needs Advanced Access).` : "";
+          const known = p.alreadyInCrm ? ` ${p.alreadyInCrm} were already in the CRM.` : "";
+          toast.success(`Found ${p.conversations ?? 0} chats and imported ${p.messages ?? 0} new messages.${known}${hidden} Imported chats are in the inbox under Resolved.`);
+          break;
+        }
         if (s.status === "FAILED") { toast.error(s.error ?? "Import failed", "Import failed"); break; }
       }
       onChanged();

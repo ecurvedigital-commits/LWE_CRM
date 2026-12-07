@@ -69,6 +69,8 @@ async function runImport(channel: MetaChannel, logId: string) {
   let after: string | undefined;
   let conversations = 0;
   let stored = 0;
+  let seen = 0; // messages Meta listed
+  let withoutContent = 0; // listed without text/attachments (Meta withholds details, e.g. Standard Access)
   for (let page = 0; page < MAX_PAGES; page++) {
     const query = new URLSearchParams({ platform, limit: "25", fields: `participants,updated_time,messages.limit(20){${MESSAGE_FIELDS}}` });
     if (after) query.set("after", after);
@@ -81,17 +83,19 @@ async function runImport(channel: MetaChannel, logId: string) {
       // Oldest first so the conversation preview ends on the latest message.
       const messages = [...(conv.messages?.data ?? [])].reverse();
       for (const raw of messages) {
+        seen++;
         const msg = toMessage(channel, raw, customer, businessId);
-        if (msg && (await storeHistoricalMessage(msg))) stored++;
+        if (!msg) { withoutContent++; continue; }
+        if (await storeHistoricalMessage(msg)) stored++;
       }
       await fixContactName(channel, customer.id, customer.name);
     }
     after = res?.paging?.next ? res?.paging?.cursors?.after : undefined;
     if (!after) break;
-    await prisma.integrationLog.update({ where: { id: logId }, data: { payload: { conversations, messages: stored, inProgress: true } } });
+    await prisma.integrationLog.update({ where: { id: logId }, data: { payload: { conversations, messages: stored, seen, withoutContent, inProgress: true } } });
   }
   await prisma.channelConnection.updateMany({ where: { channel }, data: { lastSyncAt: new Date() } });
-  return { conversations, messages: stored };
+  return { conversations, messages: stored, seen, withoutContent, alreadyInCrm: seen - withoutContent - stored };
 }
 
 /** Starts the import in the background (it can outlast the proxy timeout) and returns its log entry id. */
