@@ -136,8 +136,9 @@ function TeamTab() {
 }
 
 function CredentialInput({ conn, f, value, onChange, onRemove }) {
+  const sharedFrom = f.source?.startsWith("shared:") ? CHANNELS[f.source.slice(7)]?.label ?? f.source.slice(7) : null;
   const saved = f.hasValue
-    ? `Saved${f.secret && f.preview ? `: ${f.preview}` : ""}${f.source === "env" ? ` (from ${f.envVar} in .env)` : ""}${f.secret ? " – leave blank to keep it" : ""}`
+    ? `Saved${f.secret && f.preview ? `: ${f.preview}` : ""}${f.source === "env" ? ` (from ${f.envVar} in .env)` : ""}${sharedFrom ? ` (same Meta app – using the value saved in ${sharedFrom})` : ""}${f.secret ? " – leave blank to keep it" : ""}`
     : `${f.optional ? "Optional. " : ""}Not set – enter it here, or set ${f.envVar} on the server`;
   return (
     <Field label={f.label} hint={

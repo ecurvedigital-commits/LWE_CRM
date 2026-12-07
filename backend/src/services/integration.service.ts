@@ -18,23 +18,42 @@ import { notifyPermissionHolders } from "./notification.service.js";
 
 // ───────────────────────── Credentials & connection status ─────────────────────────
 
-/** DB-stored (encrypted) credentials take precedence over environment variables. */
-export async function getCredentials(channel: Channel): Promise<{ creds: Credentials; source: Record<string, "db" | "env"> }> {
-  const adapter = getAdapter(channel);
+const META_CHANNELS: Channel[] = ["FACEBOOK", "INSTAGRAM", "WHATSAPP"];
+/** One Meta app serves Facebook, Instagram and WhatsApp, so these values can be shared between them. */
+const SHARED_META_KEYS = ["appSecret", "verifyToken"];
+
+async function storedCredentials(channel: Channel): Promise<Credentials> {
   const conn = await prisma.channelConnection.findUnique({ where: { channel } });
   const decoded = decryptJson<Credentials>(conn?.credentialsEncrypted);
   if (conn?.credentialsEncrypted && !decoded) {
     throw new IntegrationError("Saved channel credentials cannot be decrypted. Confirm CREDENTIALS_ENCRYPTION_KEY is unchanged; the encrypted values have not been deleted.");
   }
-  const stored = decoded ?? {};
+  return decoded ?? {};
+}
+
+export type CredentialSource = "db" | "env" | `shared:${string}`;
+
+/**
+ * DB-stored (encrypted) credentials take precedence over environment variables. A Meta channel with no
+ * App Secret or verify token of its own uses the one saved on another Meta channel (same Meta app).
+ */
+export async function getCredentials(channel: Channel): Promise<{ creds: Credentials; source: Record<string, CredentialSource> }> {
+  const adapter = getAdapter(channel);
+  const stored = await storedCredentials(channel);
   const creds: Credentials = {};
-  const source: Record<string, "db" | "env"> = {};
+  const source: Record<string, CredentialSource> = {};
+  let others: { channel: Channel; creds: Credentials }[] | null = null;
   for (const f of adapter?.credentialFields ?? []) {
     const fromDb = stored[f.key];
     const fromEnv = env.blank(process.env[f.envVar]);
-    if (fromDb) { creds[f.key] = fromDb; source[f.key] = "db"; }
-    else if (fromEnv) { creds[f.key] = fromEnv; source[f.key] = "env"; }
-    else if (f.defaultValue !== undefined) creds[f.key] = f.defaultValue;
+    if (fromDb) { creds[f.key] = fromDb; source[f.key] = "db"; continue; }
+    if (fromEnv) { creds[f.key] = fromEnv; source[f.key] = "env"; continue; }
+    if (META_CHANNELS.includes(channel) && SHARED_META_KEYS.includes(f.key)) {
+      others ??= await Promise.all(META_CHANNELS.filter((c) => c !== channel).map(async (c) => ({ channel: c, creds: await storedCredentials(c).catch(() => ({} as Credentials)) })));
+      const donor = others.find((o) => o.creds[f.key]);
+      if (donor) { creds[f.key] = donor.creds[f.key]; source[f.key] = `shared:${donor.channel}`; continue; }
+    }
+    if (f.defaultValue !== undefined) creds[f.key] = f.defaultValue;
   }
   return { creds, source };
 }
