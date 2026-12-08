@@ -21,6 +21,14 @@ export const whatsappAdapter: ChannelAdapter = {
     if (!c.phoneNumberId || !c.accessToken) return { ok: false, error: "Phone number ID and access token are required" };
     try {
       const r = await graphGet(`${c.phoneNumberId}?fields=display_phone_number,verified_name`, c.accessToken);
+      // Connected by hand (token + IDs, no Embedded Signup): subscribe this app to the WhatsApp account so its webhooks reach the CRM.
+      if (c.wabaId) {
+        try {
+          await graphPost(`${encodeURIComponent(c.wabaId)}/subscribed_apps`, c.accessToken, {});
+        } catch (e) {
+          return { ok: false, error: `Phone number works, but the app could not subscribe to WhatsApp Business Account ${c.wabaId}: ${(e as Error).message}` };
+        }
+      }
       return { ok: true, accountId: c.phoneNumberId, displayName: `${r.verified_name ?? "WhatsApp"} (${r.display_phone_number ?? c.phoneNumberId})` };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
