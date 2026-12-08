@@ -19,19 +19,22 @@ import { FollowUpModal } from "../leads/LeadActions";
 const STATUS_TONE = { OPEN: "emerald", PENDING: "amber", RESOLVED: "slate", CLOSED: "gray" };
 
 function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
-  const [filter, setFilter] = useState("all");
+  // "All" is the default: imported earlier chats are filed as resolved and must still be visible.
+  const [filter, setFilter] = useState("everything");
   const [chan, setChan] = useState(channel ?? "");
   const [q, setQ] = useState("");
+  const [page, setPage] = useState(1);
   const search = useDebounce(q, 300);
   const { inboxCounts } = useRealtime();
-  const params = { channel: channel ?? chan, search, pageSize: 50, _r: refreshKey, ...(filter === "unread" ? { unread: true } : filter === "mine" ? { assigned: "me" } : filter === "unassigned" ? { assigned: "unassigned" } : filter === "resolved" ? { status: "RESOLVED" } : { status: "ACTIVE" }) };
+  useEffect(() => { setPage(1); }, [filter, chan, search]);
+  const params = { channel: channel ?? chan, search, page, pageSize: 100, _r: refreshKey, ...(filter === "unread" ? { unread: true } : filter === "mine" ? { assigned: "me" } : filter === "unassigned" ? { assigned: "unassigned" } : filter === "resolved" ? { status: "RESOLVED" } : filter === "all" ? { status: "ACTIVE" } : {}) };
   const { data, meta, loading, error, reload } = useApi("/conversations", params);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="space-y-2.5 border-b border-slate-100 p-3">
         <Input icon={Search} placeholder="Search conversations…" value={q} onChange={(e) => setQ(e.target.value)} className="h-9" />
         <Tabs value={filter} onChange={setFilter} className="w-full" tabs={[
-          { key: "all", label: "Active" }, { key: "unread", label: "Unread", count: channel ? undefined : inboxCounts?.unreadConversations },
+          { key: "everything", label: "All" }, { key: "all", label: "Active" }, { key: "unread", label: "Unread", count: channel ? undefined : inboxCounts?.unreadConversations },
           { key: "mine", label: "Mine" }, { key: "unassigned", label: "Unassigned" }, { key: "resolved", label: "Resolved" },
         ]} />
         {!channel && (
@@ -69,7 +72,15 @@ function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
               </span>
             </button>
           ))}
-        {meta && meta.total > data?.length && <p className="p-3 text-center text-xs text-slate-400">Showing {data.length} of {meta.total} – refine your search to see more.</p>}
+        {meta && meta.totalPages > 1 && (
+          <div className="flex items-center justify-between gap-2 border-t border-slate-100 p-3 text-xs text-slate-500">
+            <span>{(meta.page - 1) * meta.pageSize + 1}–{Math.min(meta.page * meta.pageSize, meta.total)} of {meta.total}</span>
+            <span className="flex gap-1.5">
+              <Button size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+              <Button size="sm" disabled={page >= meta.totalPages} onClick={() => setPage((p) => p + 1)}>Next</Button>
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );
