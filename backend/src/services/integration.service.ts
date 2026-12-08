@@ -423,7 +423,14 @@ export async function processInboundMessage(m: InboundMessage) {
 /** silent: imported earlier leads – no "new lead" notification, and the lead keeps its submission date. */
 export async function processInboundLead(l: InboundLead, opts: { silent?: boolean } = {}) {
   const existing = await prisma.lead.findUnique({ where: { externalRef: l.externalRef } });
-  if (existing) return { duplicate: true, leadId: existing.id };
+  if (existing) {
+    // Earlier imports filed every ad lead under Facebook; move Instagram-placement leads to Instagram.
+    if (existing.channel !== l.channel && ["FACEBOOK", "INSTAGRAM"].includes(existing.channel)) {
+      const src = await prisma.leadSource.findFirst({ where: { channel: l.channel, isActive: true }, orderBy: { createdAt: "asc" } });
+      await prisma.lead.update({ where: { id: existing.id }, data: { channel: l.channel, sourceId: src?.id ?? null } });
+    }
+    return { duplicate: true, leadId: existing.id };
+  }
   let campaignId: string | null = null;
   if (l.campaignExternalId) {
     const c = await prisma.campaign.upsert({

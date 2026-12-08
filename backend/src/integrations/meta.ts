@@ -156,7 +156,7 @@ export function parseLeadgenWebhook(payload: any): { leadgenId: string; formId?:
   return out;
 }
 
-export const LEAD_FIELDS = "id,field_data,created_time,campaign_id,campaign_name,form_id,ad_name";
+export const LEAD_FIELDS = "id,field_data,created_time,campaign_id,campaign_name,form_id,ad_name,platform";
 
 export async function fetchLeadgen(leadgenId: string, pageToken: string, campaignExternalId?: string): Promise<InboundLead> {
   const data = await graphGet(`${leadgenId}?fields=${LEAD_FIELDS}`, pageToken);
@@ -172,10 +172,12 @@ export function toInboundLead(data: any, campaignExternalId?: string): InboundLe
     .filter(([k]) => !["full_name", "first_name", "last_name", "email", "phone_number", "country"].includes(k))
     .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`)
     .join("\n");
+  // Lead forms run on Facebook and Instagram placements; Meta reports which one in `platform` ("fb" / "ig").
+  const fromInstagram = String(data.platform ?? "").toLowerCase() === "ig";
   return {
-    channel: "FACEBOOK",
+    channel: fromInstagram ? "INSTAGRAM" : "FACEBOOK",
     externalRef: `fb-leadgen:${leadgenId}`,
-    fullName: pick("full_name") || [pick("first_name"), pick("last_name")].filter(Boolean).join(" ") || "Facebook lead",
+    fullName: pick("full_name") || [pick("first_name"), pick("last_name")].filter(Boolean).join(" ") || (fromInstagram ? "Instagram lead" : "Facebook lead"),
     email: pick("email"),
     phone: pick("phone_number", "phone"),
     country: pick("country"),
