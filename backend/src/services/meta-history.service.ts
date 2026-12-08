@@ -4,7 +4,7 @@ import { fetchImapHistory, usesAppPassword } from "../integrations/email-imap.js
 import { graphGet, LEAD_FIELDS, toInboundLead } from "../integrations/meta.js";
 import type { InboundMessage } from "../integrations/types.js";
 import { ApiError } from "../utils/errors.js";
-import { getCredentials, isConnected, processInboundLead, storeHistoricalMessage } from "./integration.service.js";
+import { createLeadsForImportedChats, getCredentials, isConnected, processInboundLead, storeHistoricalMessage } from "./integration.service.js";
 
 /**
  * Backfills earlier Facebook Messenger / Instagram Direct conversations of the connected Page through the
@@ -97,7 +97,9 @@ async function runImport(channel: MetaChannel, logId: string) {
     await prisma.integrationLog.update({ where: { id: logId }, data: { payload: { conversations, messages: stored, seen, withoutContent, inProgress: true } } });
   }
   await prisma.channelConnection.updateMany({ where: { channel }, data: { lastSyncAt: new Date() } });
-  return { conversations, messages: stored, seen, withoutContent, alreadyInCrm: seen - withoutContent - stored };
+  await prisma.integrationLog.update({ where: { id: logId }, data: { payload: { conversations, messages: stored, seen, withoutContent, inProgress: true } } });
+  const leadsCreated = await createLeadsForImportedChats(channel);
+  return { conversations, messages: stored, seen, withoutContent, alreadyInCrm: seen - withoutContent - stored, leadsCreated };
 }
 
 async function gmailContext() {

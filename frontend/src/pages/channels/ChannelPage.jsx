@@ -156,7 +156,7 @@ export default function ChannelPage({ channel }) {
       </div>
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <StatCard icon={Users} tone="indigo" label={`Leads (${monthLabel(month)})`} value={stats ? fmtNum(stats.leads) : "—"} sub={stats ? <span className="text-xs text-slate-400">{stats.sharePct}% share</span> : null} />
+        <StatCard icon={Users} tone="indigo" label={`Leads (${monthLabel(month)})`} value={stats ? fmtNum(stats.leads) : "—"} sub={stats ? <span className="text-xs text-slate-400">{stats.sharePct}% share{recentMeta ? ` · ${fmtNum(recentMeta.total)} all time` : ""}</span> : null} />
         <StatCard icon={TrendingUp} tone="emerald" label="Conversion" value={stats ? `${stats.conversionPct}%` : "—"} />
         <StatCard icon={Wallet} tone="amber" label="Pipeline value" value={stats ? fmtInr(stats.revenueInr) : "—"} />
         {manual ? <StatCard icon={Phone} tone="violet" label="All phone leads" value={recentMeta ? fmtNum(recentMeta.total) : "—"} /> : <StatCard icon={MessageSquare} tone="violet" label="Open conversations" value={fmtNum(inboxCounts?.channels?.[channel]?.open ?? 0)} sub={inboxCounts?.channels?.[channel]?.unread ? <Badge tone="indigo">{inboxCounts.channels[channel].unread} unread</Badge> : null} />}
@@ -171,7 +171,7 @@ export default function ChannelPage({ channel }) {
       <div className="mt-5 grid grid-cols-1 gap-5 min-[1800px]:grid-cols-[minmax(0,1fr)_340px]">
         <InboxWorkspace channel={channel} height="h-[calc(100vh-260px)]" />
         <Card>
-          <CardHeader title={`Latest ${CHANNELS[channel].label} leads`} actions={<Link to={`/leads`} className="text-xs font-bold text-indigo-600">All leads</Link>} />
+          <CardHeader title={`Latest ${CHANNELS[channel].label} leads${recentMeta ? ` (${fmtNum(recentMeta.total)})` : ""}`} actions={<Link to={`/leads?channel=${channel}`} className="text-xs font-bold text-indigo-600">All leads</Link>} />
           <div className="divide-y divide-slate-100 p-2">
             {leadsLoading && !recentLeads ? <Skeleton className="m-3 h-40" /> : !recentLeads?.length ? <EmptyState title="No leads from this channel yet" /> : recentLeads.map((l) => (
               <Link key={l.id} to={`/leads/${l.id}`} className={cx("flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-slate-50")}>

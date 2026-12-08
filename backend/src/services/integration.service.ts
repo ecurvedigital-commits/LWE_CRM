@@ -318,6 +318,41 @@ export async function storeHistoricalMessage(m: InboundMessage) {
   return true;
 }
 
+/**
+ * Gives every imported chat (FB / IG / WhatsApp history) that has a message from the contact a patient and a lead, so earlier
+ * enquiries count as leads. The lead keeps the date of the contact's first message; no notifications are sent.
+ * Returns how many new leads were created.
+ */
+export async function createLeadsForImportedChats(channel: Channel) {
+  if (channel === "GMAIL") return 0; // old mailboxes are full of newsletters: e-mail leads come from live mail only
+  const convs = await prisma.conversation.findMany({
+    where: { channel, leadId: null, messages: { some: { direction: "INBOUND" } } },
+    select: { id: true, contactName: true, contactHandle: true, patientId: true },
+    take: 5000,
+  });
+  let created = 0;
+  for (const c of convs) {
+    const first = await prisma.message.findFirst({ where: { conversationId: c.id, direction: "INBOUND" }, orderBy: { createdAt: "asc" }, select: { body: true, createdAt: true } });
+    if (!first) continue;
+    const patientId = c.patientId ?? (await findOrCreatePatient({
+      contactName: c.contactName || `${channel.charAt(0)}${channel.slice(1).toLowerCase()} contact`,
+      facebookPsid: channel === "FACEBOOK" ? c.contactHandle ?? undefined : undefined,
+      phone: channel === "WHATSAPP" ? c.contactHandle ?? undefined : undefined,
+    })).id;
+    const open = await prisma.lead.findFirst({ where: { patientId, deletedAt: null, status: { notIn: [...CLOSED_LOST, "TREATMENT_DONE"] } }, orderBy: { createdAt: "desc" }, select: { id: true } });
+    let leadId = open?.id;
+    if (!leadId) {
+      const lead = await createLead(null, { patientId, channel, enquiry: (first.body || "Earlier chat").slice(0, 2000), allowDuplicate: true });
+      await prisma.lead.update({ where: { id: lead.id }, data: { createdAt: first.createdAt } });
+      leadId = lead.id;
+      created++;
+    }
+    await prisma.conversation.update({ where: { id: c.id }, data: { patientId, leadId } });
+  }
+  if (created) await touchSync(channel);
+  return created;
+}
+
 /** Imports one chunk of WhatsApp chat history. Returns how many new messages were stored. */
 export async function importWhatsAppHistory(messages: InboundMessage[]) {
   let stored = 0;
@@ -325,6 +360,7 @@ export async function importWhatsAppHistory(messages: InboundMessage[]) {
     if (await storeHistoricalMessage({ ...m, timestamp: new Date(m.timestamp), historical: true })) stored++;
   }
   if (messages.length) await touchSync("WHATSAPP");
+  if (stored) await createLeadsForImportedChats("WHATSAPP");
   return stored;
 }
 

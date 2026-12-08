@@ -39,7 +39,9 @@ export default function LeadsPage() {
   const { channels } = useRealtime();
   const startConversation = useStartConversation();
   const [params] = useSearchParams();
-  const [filters, setFilters] = useState(() => initialFilters(params.get("search") ?? ""));
+  // Opened from a channel page (/leads?channel=INSTAGRAM): that channel's leads from every date.
+  const channelParam = params.get("channel") || "";
+  const [filters, setFilters] = useState(() => (channelParam ? { ...initialFilters(params.get("search") ?? ""), preset: "all", from: "", to: "" } : initialFilters(params.get("search") ?? "")));
   const [chip, setChip] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -57,7 +59,7 @@ export default function LeadsPage() {
 
   const query = {
     from: filters.from, to: filters.to, sourceId: filters.sourceId, country: filters.country, ownerId: filters.ownerId, hospitalId: filters.hospitalId,
-    category: filters.category, campaignId: filters.campaignId, search, status: chip || filters.status, _r: refresh,
+    category: filters.category, campaignId: filters.campaignId, search, status: chip || filters.status, channel: channelParam || undefined, _r: refresh,
   };
   const listQ = { ...query, page, pageSize, ...sort };
   const { data: rows, meta, loading, error, reload } = useApi("/leads", listQ);

@@ -269,7 +269,7 @@ function ChannelCard({ conn, onChanged }) {
           const p = s.payload ?? {};
           const hidden = p.withoutContent ? ` Meta withheld the text of ${p.withoutContent} messages (needs Advanced Access).` : "";
           const known = p.alreadyInCrm ? ` ${p.alreadyInCrm} were already in the CRM.` : "";
-          toast.success(`Found ${p.conversations ?? 0} ${conn.channel === "GMAIL" ? "email threads" : "chats"} and imported ${p.messages ?? 0} new messages.${known}${hidden} Imported chats are in the inbox under Resolved.`);
+          toast.success(`Found ${p.conversations ?? 0} ${conn.channel === "GMAIL" ? "email threads" : "chats"} and imported ${p.messages ?? 0} new messages.${known}${p.leadsCreated ? ` Created ${p.leadsCreated} leads from these chats.` : ""}${hidden} Imported chats are in the inbox under All.`);
           break;
         }
         if (s.status === "FAILED") { toast.error(s.error ?? "Import failed", "Import failed"); break; }
