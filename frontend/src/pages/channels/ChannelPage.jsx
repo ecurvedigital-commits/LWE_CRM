@@ -6,7 +6,7 @@ import { ChannelIcon } from "../../components/ChannelIcon";
 import { ConnectionBadge, LeadStatusBadge } from "../../components/StatusBadge";
 import { CHANNELS } from "../../constants/crm";
 import { useAuth } from "../../contexts/AuthContext";
-import { useRealtime } from "../../contexts/RealtimeContext";
+import { useRealtime, useRealtimeEvent } from "../../contexts/RealtimeContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useApi, useDebounce } from "../../hooks/useApi";
 import { api } from "../../services/api";
@@ -121,8 +121,11 @@ export default function ChannelPage({ channel }) {
   // Phone leads are logged manually (Twilio is hidden), so the phone page needs no provider connection.
   const manual = channel === "PHONE";
   const conn = channels.find((c) => c.channel === channel);
-  const { data: attr } = useApi("/dashboard/channel-attribution", { month }, { enabled: can("dashboard.read") });
-  const { data: recentLeads, meta: recentMeta, loading: leadsLoading, reload: reloadRecent } = useApi("/leads", { channel, pageSize: 8, sortBy: "createdAt", sortDir: "desc" });
+  const [liveKey, setLiveKey] = useState(0);
+  const { data: attr } = useApi("/dashboard/channel-attribution", { month, _r: liveKey }, { enabled: can("dashboard.read") });
+  const { data: recentLeads, meta: recentMeta, loading: leadsLoading, reload: reloadRecent } = useApi("/leads", { channel, pageSize: 8, sortBy: "createdAt", sortDir: "desc", _r: liveKey });
+  // Live: new leads, status changes and messages refresh the cards and the latest-leads list without a page reload.
+  useRealtimeEvent(["lead:created", "lead:updated", "lead:status", "lead:assigned", "lead:deleted", "conversation:new"], () => setLiveKey((k) => k + 1), { debounce: 1500 });
   const stats = attr?.channels?.find((c) => c.channel === channel);
   const copy = COPY[channel];
 

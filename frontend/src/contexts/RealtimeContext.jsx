@@ -37,11 +37,20 @@ export function RealtimeProvider({ children }) {
       setNotifications((st) => ({ items: [n, ...st.items].slice(0, 30), unread: st.unread + 1 }));
       toastRef.current.info(n.body ?? "", n.title);
     });
-    const refreshInbox = () => loadInbox();
+    let inboxTimer = null;
+    const refreshInbox = () => { clearTimeout(inboxTimer); inboxTimer = setTimeout(loadInbox, 800); };
     s.on("conversation:new", refreshInbox);
     s.on("message:new", refreshInbox);
     s.on("conversation:updated", refreshInbox);
-    return () => { s.disconnect(); setSocket(null); setConnected(false); };
+    // Channel cards (last event, status) follow new activity too.
+    let channelTimer = null;
+    const refreshChannels = () => { clearTimeout(channelTimer); channelTimer = setTimeout(loadChannels, 3000); };
+    s.on("conversation:new", refreshChannels);
+    s.on("message:new", refreshChannels);
+    s.on("lead:created", refreshChannels);
+    // After a reconnect, catch up on anything missed while offline.
+    s.io.on("reconnect", () => { loadChannels(); loadInbox(); loadNotifications(); });
+    return () => { clearTimeout(inboxTimer); clearTimeout(channelTimer); s.disconnect(); setSocket(null); setConnected(false); };
   }, [user, loadChannels, loadInbox, loadNotifications]);
 
   const markAllRead = useCallback(async () => {
@@ -58,8 +67,12 @@ export function RealtimeProvider({ children }) {
 
 export const useRealtime = () => useContext(RealtimeContext);
 
-/** Subscribe to one or more socket events for the lifetime of a component. */
-export function useRealtimeEvent(events, handler) {
+/**
+ * Subscribe to one or more socket events for the lifetime of a component.
+ * With { debounce: ms } a burst of events (an import adds hundreds of leads) runs the handler once,
+ * after the burst goes quiet, and at least every 5 s while it lasts.
+ */
+export function useRealtimeEvent(events, handler, { debounce = 0 } = {}) {
   const { socket } = useRealtime();
   const ref = useRef(handler);
   ref.current = handler;
@@ -67,8 +80,17 @@ export function useRealtimeEvent(events, handler) {
   useEffect(() => {
     if (!socket) return undefined;
     const list = key.split("|");
-    const fn = (payload) => ref.current(payload);
+    let timer = null;
+    let firstAt = 0;
+    const fn = (payload) => {
+      if (!debounce) return ref.current(payload);
+      const now = Date.now();
+      if (!timer) firstAt = now;
+      clearTimeout(timer);
+      const wait = Math.max(0, Math.min(debounce, firstAt + 5000 - now));
+      timer = setTimeout(() => { timer = null; ref.current(payload); }, wait);
+    };
     list.forEach((e) => socket.on(e, fn));
-    return () => list.forEach((e) => socket.off(e, fn));
-  }, [socket, key]);
+    return () => { clearTimeout(timer); list.forEach((e) => socket.off(e, fn)); };
+  }, [socket, key, debounce]);
 }

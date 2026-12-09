@@ -417,6 +417,14 @@ export async function processInboundMessage(m: InboundMessage) {
   }
   let conv = await prisma.conversation.findUnique({ where: { channel_externalThreadId: { channel: m.channel, externalThreadId: m.threadId } } });
   if ((m.direction ?? "INBOUND") === "INBOUND") m = await withRealMetaName(m, conv);
+  // Echo of a reply the CRM is still sending (its message id is saved right after the API call returns): skip it.
+  if (m.direction === "OUTBOUND" && conv && (m.channel === "FACEBOOK" || m.channel === "INSTAGRAM")) {
+    const pending = await prisma.message.findFirst({
+      where: { conversationId: conv.id, direction: "OUTBOUND", externalId: null, body: m.body, status: { in: ["QUEUED", "SENT"] }, createdAt: { gte: new Date(Date.now() - 2 * 60_000) } },
+      select: { id: true },
+    });
+    if (pending) return { duplicate: true, conversationId: conv.id };
+  }
   const isNewConversation = !conv;
   let patientId = conv?.patientId ?? null;
   if (!patientId) patientId = (await findOrCreatePatient(m)).id;
@@ -642,7 +650,14 @@ export async function sendViaChannel(
   try {
     const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: conv.contactHandle, subject: conv.subject }, body, files);
     await markLog(log.id, "PROCESSED");
-    return prisma.message.update({ where: { id: msg.id }, data: { status: "SENT", externalId: r.externalId ?? null } });
+    try {
+      return await prisma.message.update({ where: { id: msg.id }, data: { status: "SENT", externalId: r.externalId ?? null } });
+    } catch (e) {
+      // The provider's echo of this very message got stored first: drop that copy and keep ours.
+      if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") || !r.externalId) throw e;
+      await prisma.message.deleteMany({ where: { conversationId, externalId: r.externalId, id: { not: msg.id }, senderUserId: null } });
+      return prisma.message.update({ where: { id: msg.id }, data: { status: "SENT", externalId: r.externalId } });
+    }
   } catch (e) {
     await markLog(log.id, "FAILED", (e as Error).message);
     return prisma.message.update({ where: { id: msg.id }, data: { status: "FAILED", errorMessage: (e as Error).message.slice(0, 500) } });

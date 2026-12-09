@@ -107,8 +107,12 @@ export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]
   return { messages, statuses, history };
 }
 
-/** Instagram / Messenger webhook (object: "instagram" | "page") → messages. Echoes of our own sends are skipped. */
-export function parseMessagingWebhook(payload: any, channel: "INSTAGRAM" | "FACEBOOK"): { messages: InboundMessage[]; statuses: StatusUpdate[] } {
+/**
+ * Instagram / Messenger webhook (object: "instagram" | "page") → messages. Echoes (`is_echo`) are messages the
+ * business sent: replies typed in the Page inbox, Business Suite or the phone app are kept as OUTBOUND messages;
+ * echoes of the CRM's own sends (app_id = this app) are skipped because the CRM already stored them.
+ */
+export function parseMessagingWebhook(payload: any, channel: "INSTAGRAM" | "FACEBOOK", ownAppId?: string): { messages: InboundMessage[]; statuses: StatusUpdate[] } {
   const messages: InboundMessage[] = [];
   const statuses: StatusUpdate[] = [];
   for (const entry of payload?.entry ?? []) {
@@ -121,15 +125,19 @@ export function parseMessagingWebhook(payload: any, channel: "INSTAGRAM" | "FACE
         statuses.push({ status: "READ", threadId: String(threadId), channel, timestamp: new Date(Number(ev.read.watermark)) });
       }
       const msg = ev.message;
-      if (!msg || msg.is_echo) continue;
-      const psid = threadId;
+      if (!msg) continue;
+      const echo = !!msg.is_echo;
+      if (echo && ownAppId && msg.app_id && String(msg.app_id) === String(ownAppId)) continue;
+      // On an echo the business is the sender and the customer the recipient.
+      const psid = echo ? ev.recipient?.id : threadId;
       if (!psid || !msg.mid) continue;
       const attachments = (msg.attachments ?? []).map((a: any) => ({ name: a.type ?? "attachment", url: a.payload?.url }));
       messages.push({
         channel,
+        ...(echo ? { direction: "OUTBOUND" as const } : {}),
         externalEventId: msg.mid,
         threadId: psid,
-        contactName: ev.sender?.name || ev.sender?.username || (channel === "INSTAGRAM" ? `Instagram user ${psid.slice(-4)}` : `Facebook user ${psid.slice(-4)}`),
+        contactName: echo ? (channel === "INSTAGRAM" ? `Instagram user ${String(psid).slice(-4)}` : `Facebook user ${String(psid).slice(-4)}`) : ev.sender?.name || ev.sender?.username || (channel === "INSTAGRAM" ? `Instagram user ${psid.slice(-4)}` : `Facebook user ${psid.slice(-4)}`),
         contactHandle: psid,
         ...(channel === "INSTAGRAM" ? { instagramHandle: undefined } : {}),
         facebookPsid: channel === "FACEBOOK" ? psid : undefined,

@@ -68,7 +68,7 @@ export default function LeadsPage() {
   const { data: saved, reload: reloadSaved } = useApi("/saved-filters", { module: "leads" });
 
   useEffect(() => { setPage(1); setSelected(new Set()); }, [JSON.stringify(query)]); // eslint-disable-line react-hooks/exhaustive-deps
-  useRealtimeEvent(["lead:created", "lead:updated", "lead:status", "lead:assigned", "lead:deleted"], () => setRefresh((r) => r + 1));
+  useRealtimeEvent(["lead:created", "lead:updated", "lead:status", "lead:assigned", "lead:deleted"], () => setRefresh((r) => r + 1), { debounce: 1500 });
 
   const counts = summary?.counts ?? {};
   const setF = (k) => (e) => setFilters((f) => ({ ...f, [k]: e.target.value }));

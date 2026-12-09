@@ -1,6 +1,6 @@
 import { createHmac, generateKeyPairSync, sign } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { graphPost, parseWhatsAppWebhook, verifyMetaSignature } from "../src/integrations/meta.js";
+import { graphPost, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../src/integrations/meta.js";
 import { verifyGooglePubSubToken } from "../src/integrations/google-pubsub.js";
 import { facebookAdapter } from "../src/integrations/facebook.js";
 
@@ -125,7 +125,7 @@ describe("Facebook Page connection", () => {
     expect(result.ok).toBe(true);
     expect(result.displayName).toContain("messages only");
     const subscribe = calls.find((c) => c.url.includes("/subscribed_apps"));
-    expect(JSON.parse(subscribe!.body!).subscribed_fields).toBe("messages,messaging_postbacks,message_deliveries,message_reads");
+    expect(JSON.parse(subscribe!.body!).subscribed_fields).toBe("messages,message_echoes,messaging_postbacks,message_deliveries,message_reads");
   });
 });
 
@@ -163,5 +163,22 @@ describe("Google Pub/Sub authentication", () => {
       "https://other.example.com/api/webhooks/gmail",
       "pubsub@example.iam.gserviceaccount.com",
     )).resolves.toBe(false);
+  });
+});
+
+describe("Messenger / Instagram echoes", () => {
+  const payload = (message: Record<string, unknown>) => ({
+    entry: [{ messaging: [{ sender: { id: "PAGE" }, recipient: { id: "USER123" }, timestamp: 1700000000000, message }] }],
+  });
+
+  it("keeps a reply typed in the Page inbox or phone app as an outbound message on the customer's thread", () => {
+    const { messages } = parseMessagingWebhook(payload({ mid: "m1", text: "Hello from the phone", is_echo: true, app_id: 263902037430900 }), "FACEBOOK", "1507271714657574");
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ direction: "OUTBOUND", threadId: "USER123", contactHandle: "USER123", facebookPsid: "USER123", body: "Hello from the phone" });
+  });
+
+  it("skips the echo of a message the CRM itself sent", () => {
+    const { messages } = parseMessagingWebhook(payload({ mid: "m2", text: "Sent from CRM", is_echo: true, app_id: 1507271714657574 }), "FACEBOOK", "1507271714657574");
+    expect(messages).toHaveLength(0);
   });
 });

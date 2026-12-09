@@ -26,7 +26,7 @@ export const facebookAdapter: ChannelAdapter = {
         leadAds = false;
       }
       // Subscribe the Page to this app's webhooks; without it Meta delivers no Messenger, Instagram or leadgen events.
-      const fields = ["messages", "messaging_postbacks", "message_deliveries", "message_reads", ...(leadAds ? ["leadgen"] : [])];
+      const fields = ["messages", "message_echoes", "messaging_postbacks", "message_deliveries", "message_reads", ...(leadAds ? ["leadgen"] : [])];
       try {
         await graphPost(`${c.pageId}/subscribed_apps`, c.pageAccessToken, { subscribed_fields: fields.join(",") });
       } catch (e) {

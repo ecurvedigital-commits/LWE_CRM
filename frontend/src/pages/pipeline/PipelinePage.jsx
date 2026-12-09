@@ -46,7 +46,7 @@ export default function PipelinePage() {
   const { users = [], treatments = [], countries = [], sources = [] } = useLookups("users", "treatments", "countries", "sources");
   const { data: columns, setData, loading, error, reload } = useApi("/leads/pipeline", { ...filters, perColumn: 60, _r: refresh });
   const canMove = can("leads.update");
-  useRealtimeEvent(["lead:created", "lead:status", "lead:assigned", "lead:deleted"], () => setRefresh((r) => r + 1));
+  useRealtimeEvent(["lead:created", "lead:status", "lead:assigned", "lead:deleted"], () => setRefresh((r) => r + 1), { debounce: 1500 });
 
   const move = async (lead, from, to) => {
     if (from === to) return;

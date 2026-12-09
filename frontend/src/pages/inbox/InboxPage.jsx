@@ -308,7 +308,7 @@ export function InboxWorkspace({ channel, height = "h-[calc(100vh-190px)]" }) {
   const [refreshKey, setRefreshKey] = useState(0);
   const { reloadInbox } = useRealtime();
   const select = (cid) => setParams((p) => { const n = new URLSearchParams(p); cid ? n.set("c", cid) : n.delete("c"); return n; });
-  useRealtimeEvent(["conversation:new", "message:new", "conversation:updated"], () => setRefreshKey((k) => k + 1));
+  useRealtimeEvent(["conversation:new", "message:new", "conversation:updated"], () => setRefreshKey((k) => k + 1), { debounce: 700 });
   const changed = useMemo(() => () => { setRefreshKey((k) => k + 1); reloadInbox(); }, [reloadInbox]);
 
   return (

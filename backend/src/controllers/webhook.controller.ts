@@ -74,7 +74,8 @@ export async function whatsapp(req: Request, res: Response) {
 export function messaging(channel: "INSTAGRAM" | "FACEBOOK") {
   return async (req: Request, res: Response) => {
     await requireMetaSignature(req, channel);
-    const { messages, statuses } = parseMessagingWebhook(req.body, channel);
+    const ownAppId = env.META_APP_ID || (await getCredentials("WHATSAPP").catch(() => null))?.creds?.appId || undefined;
+    const { messages, statuses } = parseMessagingWebhook(req.body, channel, ownAppId);
     const processed = await ingestMessages(messages);
     await ingestStatuses(channel, statuses);
     let leads = 0;

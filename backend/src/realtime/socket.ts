@@ -57,6 +57,8 @@ export const realtime = {
     if (!io) return;
     const target = conv.assignedToId ? rooms("inbox:all", `user:${conv.assignedToId}`, conv.leadOwnerId && `user:${conv.leadOwnerId}`) : rooms("inbox:pool");
     io.to(target).emit(event, { conversationId: conv.id, ...extra });
+    // The dashboard shows unread conversations and the latest chats (aggregate ping only, no PII).
+    if (event !== "conversation:updated" || extra.read) io.to("dashboard").emit("dashboard:refresh", { reason: event });
   },
   toUser(userId: string, event: string, payload: unknown) {
     io?.to(`user:${userId}`).emit(event, payload);
