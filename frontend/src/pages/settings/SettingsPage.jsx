@@ -296,6 +296,21 @@ function ChannelCard({ conn, onChanged }) {
       onChanged();
     } catch (e) { toast.error(e); } finally { setBusy(""); }
   };
+  // Gmail: imported e-mails create no leads by themselves (newsletters); this turns real senders into leads.
+  const gmailLeads = async () => {
+    setBusy("gmailLeads");
+    try {
+      const { logId } = await api.post("/channels/gmail/create-leads");
+      toast.success("Creating leads from imported emails. Newsletters and no-reply senders are skipped.");
+      for (let i = 0; i < 300; i++) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const s = await api.get(`/channels/GMAIL/import-history/${logId}`);
+        if (s.status === "PROCESSED") { toast.success(`Created ${s.payload?.leadsCreated ?? 0} leads from imported emails. See Leads or the Gmail page.`); break; }
+        if (s.status === "FAILED") { toast.error(s.error ?? "Failed", "Could not create leads"); break; }
+      }
+      onChanged();
+    } catch (e) { toast.error(e); } finally { setBusy(""); }
+  };
   const gmailAppPassword = conn.channel === "GMAIL" && conn.fields?.some((f) => f.key === "appPassword" && f.hasValue);
   const mainField = (f) => !f.optional || f.key === "address" || (conn.channel === "GMAIL" && f.key === "appPassword");
   const canConnectGmail = conn.fields?.filter((f) => ["clientId", "clientSecret"].includes(f.key)).every((f) => f.hasValue);
@@ -329,6 +344,7 @@ function ChannelCard({ conn, onChanged }) {
           <Button variant="solid" icon={Plug} loading={busy === "save"} disabled={!dirty} onClick={() => run("save", () => api.put(`/channels/${conn.channel}`, { credentials: changed }))}>Save & verify</Button>
           {conn.channel === "GMAIL" && !gmailAppPassword && <Button icon={Plug} loading={busy === "oauth"} disabled={!canConnectGmail || busy !== ""} onClick={connectGmail}>Connect Gmail</Button>}
           {(["FACEBOOK", "INSTAGRAM"].includes(conn.channel) || gmailAppPassword) && conn.status === "CONNECTED" && <Button icon={History} loading={busy === "import"} disabled={busy !== ""} onClick={importHistory}>{conn.channel === "GMAIL" ? "Import old emails" : "Import old chats"}</Button>}
+          {conn.channel === "GMAIL" && conn.status === "CONNECTED" && <Button icon={Users} loading={busy === "gmailLeads"} disabled={busy !== ""} onClick={gmailLeads}>Create leads from old emails</Button>}
           {conn.channel === "FACEBOOK" && conn.status === "CONNECTED" && <Button icon={History} loading={busy === "leads"} disabled={busy !== ""} onClick={importLeads}>Import old ad leads</Button>}
           <Button icon={RotateCw} loading={busy === "verify"} disabled={!conn.configured} onClick={() => run("verify", () => api.post(`/channels/${conn.channel}/verify`))}>Re-verify</Button>
           {conn.configured && <Button variant="danger-ghost" icon={Trash2} onClick={() => setConfirm(true)}>Disconnect</Button>}

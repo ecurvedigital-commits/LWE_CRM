@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     environment: "node",
     setupFiles: ["./tests/env.ts"],
-    include: ["tests/integrations.test.ts", "tests/lead-hospital.test.ts", "tests/audit-logs.test.ts"],
+    include: ["tests/integrations.test.ts", "tests/lead-hospital.test.ts", "tests/audit-logs.test.ts", "tests/meta-history.test.ts"],
     fileParallelism: false,
   },
 });

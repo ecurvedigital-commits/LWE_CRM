@@ -145,6 +145,15 @@ export async function importFacebookLeads(req: Request, res: Response) {
   await audit(req, "channel.leads_import", "ChannelConnection", "FACEBOOK");
   ok(res, result, undefined, 202);
 }
+/** Turns imported e-mail threads into leads (skips automated senders). Runs in the background; poll import-history/:logId. */
+export async function createGmailLeads(req: Request, res: Response) {
+  const log = await prisma.integrationLog.create({ data: { channel: "GMAIL", direction: "INBOUND", eventType: "history.import", status: "RECEIVED", payload: { kind: "email-leads" } } });
+  integrations.createLeadsForImportedChats("GMAIL", { includeEmail: true })
+    .then((leadsCreated) => prisma.integrationLog.update({ where: { id: log.id }, data: { status: "PROCESSED", payload: { kind: "email-leads", leadsCreated }, processedAt: new Date() } }))
+    .catch((e) => prisma.integrationLog.update({ where: { id: log.id }, data: { status: "FAILED", error: (e as Error).message?.slice(0, 1000), processedAt: new Date() } }).catch(() => undefined));
+  await audit(req, "channel.gmail_leads", "ChannelConnection", "GMAIL");
+  ok(res, { logId: log.id }, undefined, 202);
+}
 export async function channelHistoryImportStatus(req: Request, res: Response) {
   const row = await prisma.integrationLog.findFirst({ where: { id: String(req.params.logId), eventType: "history.import" }, select: { status: true, payload: true, error: true } });
   if (!row) throw ApiError.notFound("Import");

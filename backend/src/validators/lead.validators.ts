@@ -81,3 +81,20 @@ export const listLeadsSchema = z.object({
   format: z.enum(["csv", "xlsx"]).optional(),
 });
 export type ListLeadsQuery = z.infer<typeof listLeadsSchema>;
+
+/** CSV import (Meta Leads Center export or any spreadsheet). The browser parses the file and sends rows in chunks. */
+export const importLeadsSchema = z.object({
+  rows: z.array(z.object({
+    externalId: z.string().trim().max(200).optional(),
+    fullName: z.string().trim().max(200).optional(),
+    email: z.string().trim().max(200).optional(),
+    phone: z.string().trim().max(50).optional(),
+    country: z.string().trim().max(100).optional(),
+    channel: channelEnum.optional(),
+    campaignId: z.string().trim().max(100).optional(),
+    campaignName: z.string().trim().max(300).optional(),
+    enquiry: z.string().max(4000).optional(),
+    createdAt: z.string().trim().max(60).optional(),
+  })).min(1).max(500),
+  defaultChannel: channelEnum.default("FACEBOOK"),
+});

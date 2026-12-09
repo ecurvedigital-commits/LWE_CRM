@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowDownUp, Bookmark, Building2, CalendarClock, CheckCircle2, ChevronDown, Download, Edit3, Eye, FileClock, FileText, Filter, Mail, MessageCircle,
-  MoreHorizontal, Phone, PlaneLanding, RotateCcw, Send, Star, StickyNote, Trash2, UserPlus, Users, X,
+  MoreHorizontal, Phone, PlaneLanding, RotateCcw, Send, Star, StickyNote, Trash2, Upload, UserPlus, Users, X,
 } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, cx, EmptyState, ErrorState, Field, Input, Menu, MenuItem, Modal, PageHeader, Pagination, Select, Skeleton, StatCard } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
@@ -16,6 +16,7 @@ import { useLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
 import { DATE_PRESETS, datePreset, fmtDate, fmtDateTime, fmtNum, timeAgo } from "../../utils/format";
 import LeadFormModal from "./LeadFormModal";
+import ImportLeadsModal from "./ImportLeadsModal";
 import { AssignHospitalModal, AssignModal, FollowUpModal, NoteModal, StatusModal, useStartConversation } from "./LeadActions";
 
 const CHIP_STATUSES = ["NEW_LEAD", "CONTACTED", "REPORTS_PENDING", "REPORTS_RECEIVED", "TP_PENDING", "TP_SHARED", "VIL_PENDING", "VIL_SHARED", "ARRIVAL", "TREATMENT_IN_PROGRESS", "TREATMENT_DONE", "DROPPED", "INVALID"];
@@ -114,6 +115,7 @@ export default function LeadsPage() {
           <Select className="w-44 font-semibold" value={filters.preset} onChange={(e) => setPreset(e.target.value)} aria-label="Date period">
             {DATE_PRESETS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
           </Select>
+          {can("leads.create") && <Button icon={Upload} onClick={() => setModal({ type: "importCsv" })}>Import CSV</Button>}
           {can("leads.export") && (
             <Menu width="w-44" trigger={<Button icon={Download}>Export<ChevronDown className="h-3.5 w-3.5" /></Button>}>
               <MenuItem icon={FileText} onClick={() => exportAs("csv")}>CSV</MenuItem>
@@ -268,6 +270,7 @@ export default function LeadsPage() {
       <ConfirmDialog open={modal?.type === "delete"} onClose={() => setModal(null)} onConfirm={remove} danger title="Delete lead?" confirmLabel="Delete lead"
         message={<>This removes <b>{modal?.lead?.patient.fullName}</b> ({modal?.lead?.code}) from all lists and cancels its pending follow-ups. The action is recorded in the audit log.</>} />
       <SaveFilterModal open={modal?.type === "saveFilter"} onClose={() => setModal(null)} onSave={saveFilter} />
+      <ImportLeadsModal open={modal?.type === "importCsv"} onClose={() => setModal(null)} onDone={() => setRefresh((r) => r + 1)} />
       <BulkAssignModal open={modal?.type === "bulkAssign"} users={users} count={selected.size} onClose={() => setModal(null)} onSave={(ownerId) => bulk((id) => api.post(`/leads/${id}/assign`, { ownerId: ownerId || null }), "Assigned")} />
       <BulkStatusModal open={modal?.type === "bulkStatus"} count={selected.size} onClose={() => setModal(null)} onSave={(status, lostReason) => bulk((id) => api.patch(`/leads/${id}/status`, { status, lostReason: lostReason || undefined, note: "Bulk update" }), "Updated")} />
     </div>

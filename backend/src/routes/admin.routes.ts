@@ -25,6 +25,7 @@ adminRoutes.get("/countries", c.catalog.countries);
 adminRoutes.get("/channels", c.listChannels);
 adminRoutes.put("/channels/:channel", requirePermission("channels.manage"), c.saveChannel);
 adminRoutes.post("/channels/:channel/verify", requirePermission("channels.manage"), c.verifyChannel);
+adminRoutes.post("/channels/gmail/create-leads", requirePermission("channels.manage"), c.createGmailLeads);
 adminRoutes.post("/channels/facebook/import-leads", requirePermission("channels.manage"), c.importFacebookLeads);
 adminRoutes.post("/channels/:channel/import-history", requirePermission("channels.manage"), c.importChannelHistory);
 adminRoutes.get("/channels/:channel/import-history/:logId", requirePermission("channels.manage"), c.channelHistoryImportStatus);

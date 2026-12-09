@@ -25,11 +25,27 @@ async function contextFor(channel: MetaChannel) {
   if (!(await isConnected(channel))) throw ApiError.badRequest(`Connect ${channel === "FACEBOOK" ? "Facebook" : "Instagram"} first`);
   if (channel === "FACEBOOK") {
     const { creds } = await getCredentials("FACEBOOK");
-    return { token: creds.pageAccessToken, businessId: String(creds.pageId) };
+    return { token: creds.pageAccessToken, pageId: String(creds.pageId), businessId: String(creds.pageId) };
   }
-  const { creds } = await getCredentials("INSTAGRAM");
-  return { token: creds.accessToken, businessId: String(creds.accountId) };
+  const [{ creds: instagram }, { creds: facebook }] = await Promise.all([
+    getCredentials("INSTAGRAM"),
+    getCredentials("FACEBOOK"),
+  ]);
+  if (!facebook.pageId || !facebook.pageAccessToken) {
+    throw ApiError.badRequest("Connect the Facebook Page linked to this Instagram account before importing Instagram chats");
+  }
+  const page = await graphGet(`${encodeURIComponent(facebook.pageId)}?fields=instagram_business_account`, facebook.pageAccessToken);
+  if (String(page.instagram_business_account?.id ?? "") !== String(instagram.accountId)) {
+    throw ApiError.badRequest("The connected Facebook Page is not linked to this Instagram professional account");
+  }
+  return {
+    token: facebook.pageAccessToken,
+    pageId: String(facebook.pageId),
+    businessId: String(instagram.accountId),
+  };
 }
+
+type MetaHistoryContext = Awaited<ReturnType<typeof contextFor>>;
 
 function toMessage(channel: MetaChannel, m: any, customer: { id: string; name: string }, businessId: string): InboundMessage | null {
   if (!m?.id) return null;
@@ -65,8 +81,8 @@ async function fixContactName(channel: MetaChannel, threadId: string, name: stri
   if (conv.patientId) await prisma.patient.updateMany({ where: { id: conv.patientId, fullName: { startsWith: channel === "FACEBOOK" ? "Facebook user " : "Instagram user " } }, data: { fullName: name } });
 }
 
-async function runImport(channel: MetaChannel, logId: string) {
-  const { token, businessId } = await contextFor(channel);
+async function runImport(channel: MetaChannel, logId: string, context?: MetaHistoryContext) {
+  const { token, pageId, businessId } = context ?? await contextFor(channel);
   const platform = channel === "FACEBOOK" ? "messenger" : "instagram";
   let after: string | undefined;
   let conversations = 0;
@@ -76,7 +92,7 @@ async function runImport(channel: MetaChannel, logId: string) {
   for (let page = 0; page < MAX_PAGES; page++) {
     const query = new URLSearchParams({ platform, limit: "25", fields: `participants,updated_time,messages.limit(20){${MESSAGE_FIELDS}}` });
     if (after) query.set("after", after);
-    const res = await graphGet(`me/conversations?${query}`, token);
+    const res = await graphGet(`${encodeURIComponent(pageId)}/conversations?${query}`, token);
     for (const conv of res?.data ?? []) {
       const participant = (conv.participants?.data ?? []).find((p: any) => String(p.id) !== businessId);
       if (!participant?.id) continue;
@@ -185,12 +201,13 @@ export async function startLeadImport() {
 
 /** Starts the import in the background (it can outlast the proxy timeout) and returns its log entry id. */
 export async function startMetaHistoryImport(channel: HistoryChannel) {
+  let context: MetaHistoryContext | undefined;
   if (channel === "GMAIL") await gmailContext();
-  else await contextFor(channel);
+  else context = await contextFor(channel);
   if (running.has(channel)) throw ApiError.conflict("An import is already running for this channel");
   const log = await prisma.integrationLog.create({ data: { channel, direction: "INBOUND", eventType: "history.import", status: "RECEIVED" } });
   running.add(channel);
-  (channel === "GMAIL" ? runGmailImport(log.id) : runImport(channel, log.id))
+  (channel === "GMAIL" ? runGmailImport(log.id) : runImport(channel, log.id, context))
     .then((r) => prisma.integrationLog.update({ where: { id: log.id }, data: { status: "PROCESSED", payload: r, processedAt: new Date() } }))
     .catch(async (e) => {
       logger.error({ channel, error: (e as Error).message?.slice(0, 500) }, "History import failed");

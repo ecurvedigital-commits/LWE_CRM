@@ -8,6 +8,8 @@ import { created, ok, paginationMeta } from "../utils/response.js";
 import { skipTake } from "../utils/pagination.js";
 import { ApiError } from "../utils/errors.js";
 import { can } from "../middleware/auth.js";
+import { createHash } from "node:crypto";
+import { processInboundLead } from "../services/integration.service.js";
 import type { ListLeadsQuery } from "../validators/lead.validators.js";
 
 const listInclude = {
@@ -154,3 +156,43 @@ export async function pipeline(req: Request, res: Response) {
   );
   ok(res, columns);
 }
+
+/** Imports one chunk of CSV rows. Meta lead ids map to the webhook's key, so a lead is never added twice. */
+export async function importRows(req: Request, res: Response) {
+  const { rows, defaultChannel } = req.body as { rows: Record<string, string | undefined>[]; defaultChannel: LeadChannel };
+  let imported = 0;
+  let duplicates = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+  for (const [i, r] of rows.entries()) {
+    const fullName = r.fullName?.trim();
+    if (!fullName && !r.phone && !r.email) { skipped++; continue; }
+    const metaId = r.externalId?.replace(/^l:/i, "").trim();
+    const date = r.createdAt ? new Date(r.createdAt) : undefined;
+    const submittedAt = date && !Number.isNaN(date.getTime()) ? date : undefined;
+    const externalRef = metaId && /^\d{6,}$/.test(metaId)
+      ? `fb-leadgen:${metaId}`
+      : `csv:${createHash("sha256").update([fullName, r.phone, r.email, r.createdAt, metaId].map((v) => (v ?? "").toLowerCase()).join("|")).digest("hex").slice(0, 32)}`;
+    try {
+      const result = await processInboundLead({
+        channel: (r.channel as LeadChannel) ?? defaultChannel,
+        externalRef,
+        fullName: fullName || r.phone || r.email || "Imported lead",
+        email: r.email || undefined,
+        phone: r.phone || undefined,
+        country: r.country || undefined,
+        campaignExternalId: r.campaignId || undefined,
+        campaignName: r.campaignName || undefined,
+        enquiry: r.enquiry || undefined,
+        submittedAt,
+      }, { silent: true });
+      if (result.duplicate) duplicates++; else imported++;
+    } catch (e) {
+      skipped++;
+      if (errors.length < 5) errors.push(`Row ${i + 1}: ${(e as Error).message}`.slice(0, 200));
+    }
+  }
+  await audit(req, "lead.csv_import", "Lead", undefined, { imported, duplicates, skipped });
+  ok(res, { imported, duplicates, skipped, errors });
+}
+type LeadChannel = import("@prisma/client").Channel;

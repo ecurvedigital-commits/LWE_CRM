@@ -323,8 +323,11 @@ export async function storeHistoricalMessage(m: InboundMessage) {
  * enquiries count as leads. The lead keeps the date of the contact's first message; no notifications are sent.
  * Returns how many new leads were created.
  */
-export async function createLeadsForImportedChats(channel: Channel) {
-  if (channel === "GMAIL") return 0; // old mailboxes are full of newsletters: e-mail leads come from live mail only
+const AUTOMATED_SENDER = /(^|[._+-])(no-?reply|do-?not-?reply|notifications?|notify|mailer-daemon|postmaster|bounce[s]?|newsletter|news|updates?|alerts?|marketing|promo(tions)?|info@.*(google|facebook|meta|linkedin|amazon)|billing|invoice|receipts?|support@.*(google|microsoft|apple|render|github|supabase|hostinger))[@._+-]/i;
+
+export async function createLeadsForImportedChats(channel: Channel, opts: { includeEmail?: boolean } = {}) {
+  // Old mailboxes are full of newsletters: e-mail leads from history only when asked for, and never from automated senders.
+  if (channel === "GMAIL" && !opts.includeEmail) return 0;
   const convs = await prisma.conversation.findMany({
     where: { channel, leadId: null, messages: { some: { direction: "INBOUND" } } },
     select: { id: true, contactName: true, contactHandle: true, patientId: true },
@@ -332,12 +335,14 @@ export async function createLeadsForImportedChats(channel: Channel) {
   });
   let created = 0;
   for (const c of convs) {
+    if (channel === "GMAIL" && (!c.contactHandle || AUTOMATED_SENDER.test(c.contactHandle))) continue;
     const first = await prisma.message.findFirst({ where: { conversationId: c.id, direction: "INBOUND" }, orderBy: { createdAt: "asc" }, select: { body: true, createdAt: true } });
     if (!first) continue;
     const patientId = c.patientId ?? (await findOrCreatePatient({
       contactName: c.contactName || `${channel.charAt(0)}${channel.slice(1).toLowerCase()} contact`,
       facebookPsid: channel === "FACEBOOK" ? c.contactHandle ?? undefined : undefined,
       phone: channel === "WHATSAPP" ? c.contactHandle ?? undefined : undefined,
+      email: channel === "GMAIL" ? c.contactHandle ?? undefined : undefined,
     })).id;
     const open = await prisma.lead.findFirst({ where: { patientId, deletedAt: null, status: { notIn: [...CLOSED_LOST, "TREATMENT_DONE"] } }, orderBy: { createdAt: "desc" }, select: { id: true } });
     let leadId = open?.id;
