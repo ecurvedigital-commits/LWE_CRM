@@ -13,12 +13,26 @@ const ALLOWED: Record<string, string[]> = {
   "image/jpeg": [".jpg", ".jpeg"],
   "image/png": [".png"],
   "image/webp": [".webp"],
+  "image/gif": [".gif"],
   "image/heic": [".heic"],
+  "video/mp4": [".mp4"],
+  "video/quicktime": [".mov"],
+  "video/webm": [".webm"],
+  "audio/mpeg": [".mp3"],
+  "audio/ogg": [".ogg"],
+  "audio/mp4": [".m4a"],
+  "audio/wav": [".wav"],
+  "audio/webm": [".weba"],
   "application/msword": [".doc"],
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
   "application/vnd.ms-excel": [".xls"],
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
+  "application/vnd.ms-powerpoint": [".ppt"],
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": [".pptx"],
   "text/plain": [".txt"],
+  "text/csv": [".csv"],
+  "application/rtf": [".rtf"],
+  "text/rtf": [".rtf"],
   "application/dicom": [".dcm"],
   "application/zip": [".zip"],
 };
@@ -32,7 +46,7 @@ export const upload = multer({
   limits: { fileSize: env.MAX_UPLOAD_MB * 1024 * 1024, files: 5 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (!ALLOWED[file.mimetype]?.includes(ext)) return cb(ApiError.badRequest(`File type not allowed: ${file.originalname}. Allowed: PDF, images, Word, Excel, text, DICOM, ZIP.`));
+    if (!ALLOWED[file.mimetype]?.includes(ext)) return cb(ApiError.badRequest(`File type not allowed: ${file.originalname}. Allowed: PDF, images, video, audio, Office docs, CSV, text, DICOM, ZIP.`));
     cb(null, true);
   },
 });

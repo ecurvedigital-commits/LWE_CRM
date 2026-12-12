@@ -108,8 +108,8 @@ export async function sendMessage(req: Request, res: Response) {
     const conv = await getConversation(req.user!, req.params.id as string);
     const { body, kind } = res.locals.body as { body: string; kind: "REPLY" | "NOTE" | "CALL_LOG" };
     if (!body && !files.length) throw ApiError.badRequest("Message cannot be empty");
-    if (kind === "REPLY" && files.length && !["WHATSAPP", "GMAIL", "PHONE"].includes(conv.channel)) {
-      throw ApiError.badRequest("Attachments can be sent only through WhatsApp or Gmail. Attach files to an internal note instead – they are saved to the patient's documents.");
+    if (kind === "REPLY" && files.length && !["WHATSAPP", "GMAIL", "FACEBOOK", "INSTAGRAM", "PHONE"].includes(conv.channel)) {
+      throw ApiError.badRequest("Attachments cannot be sent on this channel. Attach files to an internal note instead.");
     }
     if (kind === "REPLY" && conv.channel === "WHATSAPP" && files.length > 1) throw ApiError.badRequest("WhatsApp supports one media attachment per message");
 

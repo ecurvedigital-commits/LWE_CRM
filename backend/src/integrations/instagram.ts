@@ -1,4 +1,4 @@
-import { graphGet, graphPost } from "./meta.js";
+import { graphGet, sendMetaMessages } from "./meta.js";
 import type { ChannelAdapter } from "./types.js";
 
 export const instagramAdapter: ChannelAdapter = {
@@ -23,8 +23,7 @@ export const instagramAdapter: ChannelAdapter = {
       return { ok: false, error: (e as Error).message };
     }
   },
-  async send(c, to, body) {
-    const r = await graphPost(`${c.accountId}/messages`, c.accessToken, { recipient: { id: to.threadId }, message: { text: body } });
-    return { externalId: r?.message_id };
+  async send(c, to, body, attachments) {
+    return sendMetaMessages(`${c.accountId}/messages`, c.accessToken, to.threadId, body, attachments);
   },
 };

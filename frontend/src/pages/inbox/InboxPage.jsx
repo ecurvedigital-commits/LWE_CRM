@@ -86,6 +86,43 @@ function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
   );
 }
 
+const isImage = (a) => a.mimeType?.startsWith("image/") || /\.(jpe?g|png|gif|webp|heic)$/i.test(a.name || "") || a.name === "image";
+const isVideo = (a) => a.mimeType?.startsWith("video/") || /\.(mp4|mov|webm)$/i.test(a.name || "") || a.name === "video";
+const isAudio = (a) => a.mimeType?.startsWith("audio/") || /\.(mp3|ogg|m4a|wav|weba)$/i.test(a.name || "") || a.name === "audio";
+const canOpenInline = (a) => isImage(a) || isVideo(a) || isAudio(a) || a.mimeType === "application/pdf" || /\.pdf$/i.test(a.name || "") || a.mimeType === "text/plain";
+
+function AttachmentItem({ a, channel, externalId, toast }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const openOrDownload = () => {
+    const action = a.documentId
+      ? (canOpenInline(a) ? api.open(`/documents/${a.documentId}/download`) : api.download(`/documents/${a.documentId}/download`, undefined, a.name))
+      : channel === "GMAIL" && a.providerMessageId && a.providerMediaId
+        ? api.download(`/channels/gmail/messages/${encodeURIComponent(a.providerMessageId)}/attachments/${encodeURIComponent(a.providerMediaId)}`, undefined, a.name)
+        : channel === "WHATSAPP" && a.providerMediaId && externalId
+          ? api.download(`/channels/whatsapp/messages/${encodeURIComponent(externalId)}/media/${encodeURIComponent(a.providerMediaId)}`, undefined, a.name)
+          : a.url ? Promise.resolve(window.open(a.url, "_blank", "noopener")) : Promise.resolve();
+    Promise.resolve(action).catch((e) => toast.error(e));
+  };
+  if (a.url && isImage(a) && !imgFailed) {
+    return (
+      <a href={a.url} target="_blank" rel="noopener noreferrer" className="mt-2 block overflow-hidden rounded-lg border border-black/10">
+        <img src={a.url} alt={a.name || "attachment"} onError={() => setImgFailed(true)} className="max-h-60 w-auto rounded-lg object-contain" />
+      </a>
+    );
+  }
+  if (a.url && isVideo(a)) {
+    return <video controls src={a.url} className="mt-2 max-h-60 w-full rounded-lg bg-black/10" />;
+  }
+  if (a.url && isAudio(a)) {
+    return <audio controls src={a.url} className="mt-2 w-full" />;
+  }
+  return (
+    <button onClick={openOrDownload} className="mt-2 flex w-full items-center gap-2 rounded-lg bg-black/5 px-2.5 py-1.5 text-left text-xs font-semibold hover:bg-black/10">
+      <FileText className="h-4 w-4 shrink-0" /><span className="truncate">{a.name}</span>{a.size ? <span className="opacity-60">{fileSize(a.size)}</span> : null}
+    </button>
+  );
+}
+
 function MessageBubble({ m, channel }) {
   const toast = useToast();
   if (m.kind === "SYSTEM") return <p className="my-3 text-center text-xs text-slate-400">{m.body} · {fmtTime(m.createdAt)}</p>;
@@ -102,17 +139,7 @@ function MessageBubble({ m, channel }) {
           {(note || call) && <p className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide opacity-70">{note ? <><Lock className="h-3 w-3" />Internal note</> : <><PhoneCall className="h-3 w-3" />Call log</>}</p>}
           <p className="whitespace-pre-wrap break-words">{m.body}</p>
           {Array.isArray(m.attachments) && m.attachments.map((a, i) => (
-            <button key={i} onClick={() => {
-              const action = a.documentId
-                ? api.download(`/documents/${a.documentId}/download`, undefined, a.name)
-                : channel === "GMAIL" && a.providerMessageId && a.providerMediaId
-                  ? api.download(`/channels/gmail/messages/${encodeURIComponent(a.providerMessageId)}/attachments/${encodeURIComponent(a.providerMediaId)}`, undefined, a.name)
-                  : channel === "WHATSAPP" && a.providerMediaId && m.externalId
-                    ? api.download(`/channels/whatsapp/messages/${encodeURIComponent(m.externalId)}/media/${encodeURIComponent(a.providerMediaId)}`, undefined, a.name)
-                    : a.url ? Promise.resolve(window.open(a.url, "_blank", "noopener")) : Promise.resolve();
-              Promise.resolve(action).catch((e) => toast.error(e));
-            }}
-              className="mt-2 flex w-full items-center gap-2 rounded-lg bg-black/5 px-2.5 py-1.5 text-left text-xs font-semibold"><FileText className="h-4 w-4" /><span className="truncate">{a.name}</span>{a.size ? <span className="opacity-60">{fileSize(a.size)}</span> : null}</button>
+            <AttachmentItem key={i} a={a} channel={channel} externalId={m.externalId} toast={toast} />
           ))}
         </div>
         <p className={cx("mt-1 flex items-center gap-1 text-[11px] text-slate-400", !inbound && "justify-end")}>
@@ -256,7 +283,7 @@ function Thread({ id, onBack, onChanged }) {
                 )}
                 {conv.channel === "WHATSAPP" && files.length > 0 && <p className="mb-1 text-xs text-slate-500">WhatsApp supports one image or document per message.</p>}
                 <div className="flex items-end gap-2">
-                  {(mode === "NOTE" || conv.channel === "PHONE" || ["WHATSAPP", "GMAIL"].includes(conv.channel)) && can("documents.write") && (
+                  {(mode === "NOTE" || ["WHATSAPP", "GMAIL", "FACEBOOK", "INSTAGRAM", "PHONE"].includes(conv.channel)) && can("documents.write") && (
                     <>
                       <input ref={fileRef} type="file" multiple hidden onChange={(e) => { setFiles((fs) => [...fs, ...e.target.files].slice(0, 5)); e.target.value = ""; }} />
                       <Button size="icon" variant="ghost" icon={Paperclip} onClick={() => fileRef.current?.click()} aria-label="Attach files" title="Attach files (saved to patient documents)" />

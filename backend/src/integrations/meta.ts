@@ -1,7 +1,8 @@
+import fs from "node:fs";
 import { env } from "../config/env.js";
 import { hmacSha256Hex, safeEqual } from "../utils/crypto.js";
 import { providerFetch } from "./http.js";
-import type { InboundLead, InboundMessage, StatusUpdate } from "./types.js";
+import type { InboundLead, InboundMessage, OutboundAttachment, StatusUpdate } from "./types.js";
 
 export const graphUrl = (path: string) => `https://graph.facebook.com/${env.META_GRAPH_VERSION}/${path.replace(/^\//, "")}`;
 
@@ -10,6 +11,40 @@ export const graphGet = (path: string, token: string) =>
 
 export const graphPost = (path: string, token: string, body: unknown) =>
   providerFetch(graphUrl(path), { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }, { retries: 0 });
+
+function metaMediaType(mimeType: string) {
+  if (mimeType.startsWith("image/")) return "image";
+  if (mimeType.startsWith("video/")) return "video";
+  if (mimeType.startsWith("audio/")) return "audio";
+  return "file";
+}
+
+/** Sends a Messenger or Instagram message with optional file attachments via Meta's multipart upload. */
+export async function sendMetaMessages(
+  path: string,
+  token: string,
+  recipientId: string,
+  body: string,
+  attachments?: OutboundAttachment[],
+  extraBody: Record<string, unknown> = {},
+) {
+  let externalId: string | undefined;
+  if (body.trim()) {
+    const r = await graphPost(path, token, { ...extraBody, recipient: { id: recipientId }, message: { text: body } });
+    externalId = r?.message_id;
+  }
+  for (const file of attachments ?? []) {
+    const bytes = await fs.promises.readFile(file.path);
+    const form = new FormData();
+    form.set("recipient", JSON.stringify({ id: recipientId }));
+    form.set("message", JSON.stringify({ attachment: { type: metaMediaType(file.mimeType), payload: { is_reusable: true } } }));
+    for (const [k, v] of Object.entries(extraBody)) form.set(k, typeof v === "string" ? v : JSON.stringify(v));
+    form.set("filedata", new Blob([bytes], { type: file.mimeType }), file.name);
+    const r = await providerFetch(graphUrl(path), { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form }, { retries: 0 });
+    externalId = r?.message_id ?? externalId;
+  }
+  return { externalId: externalId ?? "" };
+}
 
 /** Validates Meta's X-Hub-Signature-256 header against the raw request body. */
 export function verifyMetaSignature(rawBody: Buffer | undefined, header: string | undefined, appSecret: string | undefined) {

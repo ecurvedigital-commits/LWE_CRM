@@ -1,4 +1,4 @@
-import { graphGet, graphPost } from "./meta.js";
+import { graphGet, graphPost, sendMetaMessages } from "./meta.js";
 import type { ChannelAdapter } from "./types.js";
 
 /** Facebook Page: Messenger conversations + Lead Ads (leadgen) submissions. */
@@ -37,8 +37,7 @@ export const facebookAdapter: ChannelAdapter = {
       return { ok: false, error: (e as Error).message };
     }
   },
-  async send(c, to, body) {
-    const r = await graphPost(`${c.pageId}/messages`, c.pageAccessToken, { recipient: { id: to.threadId }, messaging_type: "RESPONSE", message: { text: body } });
-    return { externalId: r?.message_id };
+  async send(c, to, body, attachments) {
+    return sendMetaMessages(`${c.pageId}/messages`, c.pageAccessToken, to.threadId, body, attachments, { messaging_type: "RESPONSE" });
   },
 };
