@@ -10,6 +10,7 @@ webhookRoutes.post("/whatsapp", c.whatsapp);
 webhookRoutes.post("/instagram", c.messaging("INSTAGRAM"));
 webhookRoutes.post("/facebook", c.messaging("FACEBOOK"));
 webhookRoutes.post("/gmail", c.gmail);
+webhookRoutes.post("/website", c.website);
 webhookRoutes.post("/phone", c.phone);
 webhookRoutes.post("/phone/twilio/voice", c.twilioVoice);
 webhookRoutes.post("/phone/twilio/ivr", c.twilioIvr);

@@ -44,6 +44,7 @@ const schema = z.object({
   TWILIO_IVR_GREETING: z.string().optional(),
   TWILIO_RECORD_CALLS: z.enum(["true", "false"]).optional(),
   PHONE_WEBHOOK_SECRET: z.string().optional(),
+  WEBSITE_WEBHOOK_SECRET: z.string().optional(),
 }).superRefine((config, ctx) => {
   if (config.NODE_ENV !== "production") return;
   const url = new URL(config.PUBLIC_API_URL);

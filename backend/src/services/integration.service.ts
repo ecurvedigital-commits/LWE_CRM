@@ -541,6 +541,46 @@ export async function handleLeadgen(items: { leadgenId: string; campaignId?: str
   }
 }
 
+export interface WebsiteLeadInput {
+  fullName: string;
+  email?: string;
+  phone?: string;
+  country?: string;
+  city?: string;
+  enquiry?: string;
+  notes?: string;
+  externalRef?: string;
+}
+
+/** Creates a patient (or matches an existing one by phone/email) and opens a WEBSITE lead. */
+export async function handleWebsiteLead(input: WebsiteLeadInput) {
+  if (input.externalRef) {
+    const existing = await prisma.lead.findUnique({ where: { externalRef: input.externalRef } });
+    if (existing) return { duplicate: true, leadId: existing.id, code: existing.code };
+  }
+  const patient = await findOrCreatePatient({ contactName: input.fullName, phone: input.phone, email: input.email });
+  const updates: Prisma.PatientUpdateInput = {};
+  if (input.country && !patient.country) updates.country = input.country;
+  if (input.city && !patient.city) updates.city = input.city;
+  if (Object.keys(updates).length) await prisma.patient.update({ where: { id: patient.id }, data: updates });
+  const lead = await createLead(null, {
+    patientId: patient.id,
+    channel: "WEBSITE",
+    enquiry: input.enquiry?.slice(0, 2000),
+    notes: input.notes?.slice(0, 5000),
+    allowDuplicate: true,
+    ...(input.externalRef ? { externalRef: input.externalRef } : {}),
+  });
+  await notifyPermissionHolders("leads.assign", {
+    type: "lead.new",
+    title: "New website enquiry",
+    body: `${lead.patient.fullName} (${lead.code})`,
+    link: `/leads/${lead.id}`,
+  });
+  await touchSync("WEBSITE");
+  return { duplicate: false, leadId: lead.id, code: lead.code };
+}
+
 export async function handleGmailPush(historyId: string) {
   if (!(await isConnected("GMAIL"))) throw new IntegrationError("Gmail is disconnected");
   const { creds } = await getCredentials("GMAIL");

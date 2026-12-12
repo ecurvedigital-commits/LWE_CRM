@@ -1,7 +1,8 @@
 import type { Request, Response } from "express";
 import type { Channel } from "@prisma/client";
+import { z } from "zod";
 import { prisma } from "../config/prisma.js";
-import { getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, applyStatusUpdates, importWhatsAppHistory, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
+import { getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, handleWebsiteLead, applyStatusUpdates, importWhatsAppHistory, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
 import { parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../integrations/meta.js";
 import twilio from "twilio";
 import { parsePhoneEvent, twilioPublicUrl, verifyPhoneSignature, verifyTwilioSignature } from "../integrations/phone.js";
@@ -110,6 +111,66 @@ export async function gmail(req: Request, res: Response) {
   const log = await recordInbound("GMAIL", "history", msg.messageId ?? msg.message_id, data);
   if (log) await runLogged(log.id, () => handleGmailPush(String(data.historyId)));
   ok(res, { accepted: true });
+}
+
+const websiteLeadSchema = z.object({
+  fullName: z.string().trim().min(1).max(120).optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+  email: z.string().trim().email().max(200).optional().or(z.literal("")),
+  phone: z.string().trim().max(50).optional(),
+  whatsapp: z.string().trim().max(50).optional(),
+  country: z.string().trim().max(100).optional(),
+  city: z.string().trim().max(100).optional(),
+  treatment: z.string().trim().max(200).optional(),
+  enquiry: z.string().trim().max(2000).optional(),
+  message: z.string().trim().max(2000).optional(),
+  notes: z.string().trim().max(5000).optional(),
+  pageUrl: z.string().trim().max(500).optional(),
+  utmCampaign: z.string().trim().max(200).optional(),
+  externalId: z.string().trim().max(200).optional(),
+});
+
+/** Public endpoint for website contact/enquiry forms, authenticated by WEBSITE_WEBHOOK_SECRET. */
+export async function website(req: Request, res: Response) {
+  if (!env.WEBSITE_WEBHOOK_SECRET) {
+    throw new ApiError(503, "Website webhook not configured: set WEBSITE_WEBHOOK_SECRET in the backend environment", "NOT_CONFIGURED");
+  }
+  const token = req.get("x-webhook-secret") || req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] || (typeof req.query.secret === "string" ? req.query.secret : "");
+  if (!token || !safeEqual(token, env.WEBSITE_WEBHOOK_SECRET)) throw new ApiError(401, "Invalid website webhook secret", "BAD_SIGNATURE");
+
+  const parsed = websiteLeadSchema.safeParse(req.body);
+  if (!parsed.success) throw ApiError.badRequest(parsed.error.issues[0]?.message ?? "Invalid website lead payload");
+  const d = parsed.data;
+  const fullName = d.fullName || d.name;
+  const phone = d.phone || d.whatsapp;
+  const email = d.email || undefined;
+  const rawEnquiry = [d.treatment ? `Treatment: ${d.treatment}` : "", d.enquiry || d.message || ""].filter(Boolean).join("\n");
+  if (!fullName || (!phone && !email && !rawEnquiry)) {
+    throw ApiError.badRequest("Payload must include name/fullName and at least one of phone, email, or message/enquiry");
+  }
+  const metaNotes = [d.notes, d.pageUrl ? `Page: ${d.pageUrl}` : "", d.utmCampaign ? `Campaign: ${d.utmCampaign}` : ""].filter(Boolean).join("\n") || undefined;
+  const externalRef = d.externalId ? `web:${d.externalId}` : undefined;
+  const payload = {
+    fullName,
+    email,
+    phone,
+    country: d.country,
+    city: d.city,
+    enquiry: rawEnquiry || undefined,
+    notes: metaNotes,
+    externalRef,
+  };
+  const log = await recordInbound("WEBSITE", "website.lead", d.externalId, payload);
+  if (!log) return ok(res, { accepted: true, duplicate: true });
+  let outcome: Awaited<ReturnType<typeof handleWebsiteLead>> | undefined;
+  await runLogged(log.id, async () => {
+    outcome = await handleWebsiteLead(payload);
+  });
+  if (!outcome) {
+    const failed = await prisma.integrationLog.findUnique({ where: { id: log.id }, select: { error: true } });
+    throw ApiError.badRequest(failed?.error ?? "Website lead could not be stored");
+  }
+  ok(res, { accepted: true, ...outcome });
 }
 
 export async function phone(req: Request, res: Response) {
@@ -253,6 +314,7 @@ export async function retryEvent(req: Request, res: Response) {
     else if (log.eventType === "call.ivr") await updateTwilioCallMessage(String(p.messageId), { note: String(p.digit) });
     else if (log.eventType === "call.status") await updateTwilioCallMessage(String(p.messageId), { status: String(p.status), duration: p.duration, error: p.error });
     else if (log.eventType === "call.recording") await updateTwilioCallMessage(String(p.messageId), { recordingUrl: p.recordingUrl, duration: p.duration });
+  else if (log.eventType === "website.lead") await handleWebsiteLead(p);
   });
   ok(res, await prisma.integrationLog.findUnique({ where: { id: log.id }, select: { id: true, status: true, error: true, attempts: true } }));
 }
