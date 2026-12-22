@@ -6,6 +6,7 @@ import { getAdapter, INTEGRATED_CHANNELS } from "../integrations/registry.js";
 import { fetchLeadgen, graphGet } from "../integrations/meta.js";
 import { fetchGmailHistory, gmailCurrentHistoryId, startGmailWatch, stopGmailWatch } from "../integrations/gmail.js";
 import { pollImapInbox, usesAppPassword } from "../integrations/email-imap.js";
+import type { FormLead } from "../integrations/form-lead-email.js";
 import { createTwilioCall, twilioPublicUrl } from "../integrations/phone.js";
 import { IntegrationError, type Credentials, type InboundLead, type InboundMessage, type OutboundAttachment, type StatusUpdate } from "../integrations/types.js";
 import type { AuthUser } from "../models/types.js";
@@ -574,7 +575,7 @@ export interface WebsiteLeadInput {
 }
 
 /** Creates a patient (or matches an existing one by phone/email) and opens a WEBSITE lead. */
-export async function handleWebsiteLead(input: WebsiteLeadInput) {
+export async function handleWebsiteLead(input: WebsiteLeadInput, opts: { silent?: boolean } = {}) {
   if (input.externalRef) {
     const existing = await prisma.lead.findUnique({ where: { externalRef: input.externalRef } });
     if (existing) return { duplicate: true, leadId: existing.id, code: existing.code };
@@ -592,14 +593,30 @@ export async function handleWebsiteLead(input: WebsiteLeadInput) {
     allowDuplicate: true,
     ...(input.externalRef ? { externalRef: input.externalRef } : {}),
   });
-  await notifyPermissionHolders("leads.assign", {
-    type: "lead.new",
-    title: "New website enquiry",
-    body: `${lead.patient.fullName} (${lead.code})`,
-    link: `/leads/${lead.id}`,
-  });
+  if (!opts.silent) {
+    await notifyPermissionHolders("leads.assign", {
+      type: "lead.new",
+      title: "New website enquiry",
+      body: `${lead.patient.fullName} (${lead.code})`,
+      link: `/leads/${lead.id}`,
+    });
+  }
   await touchSync("WEBSITE");
   return { duplicate: false, leadId: lead.id, code: lead.code };
+}
+
+/**
+ * A website-form email (subject "[New Lead] …") read from the connected inbox becomes a WEBSITE lead. The email's
+ * Message-ID is the lead's externalRef, so the same email never creates two leads (inbox and sent copies included).
+ * Returns true when a new lead was created.
+ */
+export async function importFormLeadEmail(l: FormLead, opts: { silent?: boolean } = {}) {
+  if (await prisma.lead.findUnique({ where: { externalRef: l.externalRef }, select: { id: true } })) return false;
+  const log = await recordInbound("WEBSITE", "website.lead", l.externalRef, l);
+  if (!log) return false;
+  let created = false;
+  await runLogged(log.id, async () => { created = !(await handleWebsiteLead(l, opts)).duplicate; });
+  return created;
 }
 
 export async function handleGmailPush(historyId: string) {
@@ -629,8 +646,9 @@ export async function pollGmailIfNeeded() {
     if (!isComplete("GMAIL", creds)) return;
     if (usesAppPassword(creds)) {
       const cfg = (row.config ?? {}) as { imapUidValidity?: string; imapLastUid?: number };
-      const { messages, cursor } = await pollImapInbox(creds, { uidValidity: cfg.imapUidValidity, lastUid: cfg.imapLastUid });
+      const { messages, formLeads, cursor } = await pollImapInbox(creds, { uidValidity: cfg.imapUidValidity, lastUid: cfg.imapLastUid });
       for (const m of messages) await processInboundMessage(m);
+      for (const l of formLeads) await importFormLeadEmail(l);
       if (cursor.lastUid !== cfg.imapLastUid || cursor.uidValidity !== cfg.imapUidValidity) {
         await prisma.channelConnection.update({ where: { channel: "GMAIL" }, data: { config: { ...cfg, imapUidValidity: cursor.uidValidity, imapLastUid: cursor.lastUid } } });
       }

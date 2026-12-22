@@ -14,6 +14,7 @@ import { useDebounce } from "../hooks/useApi";
 import { api, API_URL } from "../services/api";
 import { timeAgo } from "../utils/format";
 import LeadFormModal from "../pages/leads/LeadFormModal";
+import CopilotChat from "../components/CopilotChat";
 
 const MAIN = [
   { to: "/dashboard", label: "Overview", icon: LayoutDashboard, perms: ["dashboard.read"] },
@@ -311,6 +312,7 @@ export default function AppLayout() {
         </main>
       </div>
       <LeadFormModal open={quickAdd} onClose={() => setQuickAdd(false)} onSaved={(lead) => { setQuickAdd(false); navigate(`/leads/${lead.id}`); }} />
+      <CopilotChat />
     </div>
   );
 }

@@ -134,6 +134,8 @@ export async function aiDashboard(days: number) {
     prisma.job.groupBy({ by: ["status"], where: { createdAt: { gte: since } }, _count: true }),
     prisma.leadActivity.count({ where: { createdAt: { gte: since }, type: "MESSAGE", metadata: { path: ["followUpRule"], equals: true } } }),
   ]);
+  // CRM Assistant chats keep a running total, so chats active in the period are counted whole.
+  const chatCost = await prisma.copilotChat.aggregate({ where: { updatedAt: { gte: since } }, _sum: { costUsd: true, inputTokens: true, outputTokens: true } });
   const count = (s: string) => byStatus.find((r) => r.status === s)?._count ?? 0;
   const sent = count("SENT");
   return {
@@ -142,9 +144,10 @@ export async function aiDashboard(days: number) {
     messagesRead: analyses, handoffs, emergencies, revivedLeads: revived, conversions, followUpsSent,
     jobs: Object.fromEntries(jobs.map((j) => [j.status, j._count])),
     cost: {
-      usd: Number(analysisCost._sum.costUsd ?? 0) + Number(draftCost._sum.costUsd ?? 0),
-      inputTokens: (analysisCost._sum.inputTokens ?? 0) + (draftCost._sum.inputTokens ?? 0),
-      outputTokens: (analysisCost._sum.outputTokens ?? 0) + (draftCost._sum.outputTokens ?? 0),
+      usd: Number(analysisCost._sum.costUsd ?? 0) + Number(draftCost._sum.costUsd ?? 0) + Number(chatCost._sum.costUsd ?? 0),
+      inputTokens: (analysisCost._sum.inputTokens ?? 0) + (draftCost._sum.inputTokens ?? 0) + (chatCost._sum.inputTokens ?? 0),
+      outputTokens: (analysisCost._sum.outputTokens ?? 0) + (draftCost._sum.outputTokens ?? 0) + (chatCost._sum.outputTokens ?? 0),
+      assistantChatUsd: Number(chatCost._sum.costUsd ?? 0),
     },
   };
 }

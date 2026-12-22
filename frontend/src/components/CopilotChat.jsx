@@ -1,0 +1,216 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { Bot, Check, CheckCircle2, MessageSquarePlus, Send, X, XCircle } from "lucide-react";
+import { cx } from "./ui";
+import { api } from "../services/api";
+import { useAuth } from "../contexts/AuthContext";
+
+/**
+ * CRM Assistant: a floating chat for staff. Questions are answered from CRM data; changes Claude proposes appear
+ * as a card and happen only after "Confirm". All rules (permissions, what it may change) are enforced on the server.
+ */
+
+const SUGGESTIONS = [
+  "Aaj ke follow-ups dikhao",
+  "Is hafte kitne naye leads aaye, channel wise?",
+  "Mere overdue follow-ups kaun se hain?",
+  "Unassigned naye leads dikhao",
+];
+
+// Inline formatting: [text](/relative-link) and **bold**. Only links inside the CRM are made clickable.
+function Inline({ text, onNavigate }) {
+  const parts = [];
+  const re = /\[([^\]]+)\]\((\/[^)\s]*)\)|\*\*([^*]+)\*\*/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    if (m[1] && m[2] && !m[2].startsWith("//")) {
+      parts.push(<Link key={m.index} to={m[2]} onClick={onNavigate} className="font-semibold text-indigo-600 underline-offset-2 hover:underline">{m[1]}</Link>);
+    } else if (m[3]) {
+      parts.push(<strong key={m.index} className="font-semibold">{m[3]}</strong>);
+    } else {
+      parts.push(m[0]);
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function RichText({ text, onNavigate }) {
+  const lines = text.split("\n");
+  const out = [];
+  let list = [];
+  const flush = () => {
+    if (list.length) out.push(<ul key={`ul${out.length}`} className="my-1 list-disc space-y-0.5 pl-5">{list}</ul>);
+    list = [];
+  };
+  lines.forEach((line, i) => {
+    const bullet = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/);
+    if (bullet) { list.push(<li key={i}><Inline text={bullet[1]} onNavigate={onNavigate} /></li>); return; }
+    flush();
+    if (line.trim()) out.push(<p key={i} className="my-1"><Inline text={line} onNavigate={onNavigate} /></p>);
+  });
+  flush();
+  return <div className="text-sm leading-relaxed">{out}</div>;
+}
+
+function ActionNote({ item, onNavigate }) {
+  const tone = item.status === "done" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : item.status === "failed" ? "border-rose-200 bg-rose-50 text-rose-800" : "border-slate-200 bg-slate-50 text-slate-600";
+  const Icon = item.status === "done" ? CheckCircle2 : XCircle;
+  const label = item.status === "done" ? "Done" : item.status === "failed" ? "Failed" : "Cancelled";
+  return (
+    <div className={cx("rounded-xl border px-3 py-2 text-xs", tone)}>
+      <p className="flex items-center gap-1.5 font-bold"><Icon className="h-3.5 w-3.5" />{label}</p>
+      <p className="mt-0.5 whitespace-pre-line">{item.summary}</p>
+      {item.error && <p className="mt-1 font-semibold">{item.error}</p>}
+      {item.link && <Link to={item.link} onClick={onNavigate} className="mt-1 inline-block font-semibold underline">Open</Link>}
+    </div>
+  );
+}
+
+const errorMessage = (e) =>
+  e?.code === "AI_NOT_CONFIGURED"
+    ? "The assistant is not connected yet. An admin needs to add the Claude API key in Settings › AI Assistant."
+    : e?.message || "Something went wrong. Try again.";
+
+export default function CopilotChat() {
+  const { user, can } = useAuth();
+  const storeKey = `lwe.copilot.${user?.id}`;
+  const [open, setOpen] = useState(false);
+  const [chat, setChat] = useState(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [optimistic, setOptimistic] = useState(null);
+  const endRef = useRef(null);
+  const inputRef = useRef(null);
+
+  // Reopen the last chat of this user.
+  useEffect(() => {
+    if (!open || chat) return;
+    let id = null;
+    try { id = localStorage.getItem(storeKey); } catch { /* storage blocked */ }
+    if (!id) return;
+    api.get(`/copilot/chats/${id}`).then(setChat).catch(() => { try { localStorage.removeItem(storeKey); } catch { /* ignore */ } });
+  }, [open, chat, storeKey]);
+
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [chat, optimistic, busy, open]);
+  useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
+
+  if (!can("ai.chat")) return null;
+
+  const remember = (c) => {
+    setChat(c);
+    try { localStorage.setItem(storeKey, c.id); } catch { /* storage blocked */ }
+  };
+
+  const send = async (message) => {
+    const m = (message ?? text).trim();
+    if (!m || busy) return;
+    setText("");
+    setError("");
+    setOptimistic(m);
+    setBusy(true);
+    try {
+      remember(await api.post("/copilot/chat", { message: m, ...(chat?.id ? { chatId: chat.id } : {}) }));
+    } catch (e) {
+      setError(errorMessage(e));
+      setText(m);
+    } finally {
+      setOptimistic(null);
+      setBusy(false);
+    }
+  };
+
+  const resolve = async (approve) => {
+    if (!chat || busy) return;
+    setError("");
+    setBusy(true);
+    try { remember(await api.post(`/copilot/chats/${chat.id}/confirm`, { approve })); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
+  };
+
+  const newChat = () => {
+    setChat(null);
+    setError("");
+    try { localStorage.removeItem(storeKey); } catch { /* ignore */ }
+    inputRef.current?.focus();
+  };
+
+  const close = () => setOpen(false);
+  const items = chat?.items ?? [];
+
+  return (
+    <>
+      {!open && (
+        <button onClick={() => setOpen(true)} aria-label="Open CRM Assistant"
+          className="fixed bottom-5 right-5 z-40 flex h-14 items-center gap-2 rounded-full bg-indigo-600 px-5 font-bold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-700">
+          <Bot className="h-5 w-5" /> <span className="hidden sm:inline">Ask CRM</span>
+        </button>
+      )}
+      {open && (
+        <div role="dialog" aria-label="CRM Assistant"
+          className="fixed inset-x-0 bottom-0 z-50 flex h-[85vh] flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:inset-x-auto sm:bottom-5 sm:right-5 sm:h-[640px] sm:max-h-[calc(100vh-40px)] sm:w-[420px] sm:rounded-2xl">
+          <div className="flex items-center gap-2 border-b border-slate-100 bg-indigo-600 px-4 py-3 text-white">
+            <Bot className="h-5 w-5" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold">CRM Assistant</p>
+              <p className="truncate text-[11px] text-indigo-100">Ask anything about your leads, or tell it what to do</p>
+            </div>
+            <button onClick={newChat} title="New chat" aria-label="New chat" className="rounded-lg p-1.5 hover:bg-white/15"><MessageSquarePlus className="h-4 w-4" /></button>
+            <button onClick={close} title="Close" aria-label="Close" className="rounded-lg p-1.5 hover:bg-white/15"><X className="h-4 w-4" /></button>
+          </div>
+
+          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+            {!items.length && !optimistic && (
+              <div className="pt-4 text-center">
+                <p className="text-sm font-semibold text-slate-800">Namaste{user?.name ? `, ${user.name.split(" ")[0]}` : ""}! Kya madad karun?</p>
+                <p className="mt-1 text-xs text-slate-500">Hindi, English ya Hinglish mein likhein. Koi bhi change karne se pehle main aapse confirm karwaunga.</p>
+                <div className="mt-4 flex flex-col gap-2">
+                  {SUGGESTIONS.map((s) => (
+                    <button key={s} onClick={() => send(s)} disabled={busy} className="rounded-xl border border-slate-200 px-3 py-2 text-left text-sm text-slate-700 hover:border-indigo-300 hover:bg-indigo-50">{s}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {items.map((it, i) =>
+              it.role === "action" ? <ActionNote key={i} item={it} onNavigate={close} />
+                : it.role === "user" ? (
+                  <div key={i} className="flex justify-end"><div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-indigo-600 px-3.5 py-2 text-sm text-white">{it.text}</div></div>
+                ) : (
+                  <div key={i} className="flex"><div className="max-w-[90%] rounded-2xl rounded-bl-md bg-slate-100 px-3.5 py-2 text-slate-800"><RichText text={it.text} onNavigate={close} /></div></div>
+                ))}
+            {optimistic && <div className="flex justify-end"><div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-indigo-600/80 px-3.5 py-2 text-sm text-white">{optimistic}</div></div>}
+            {busy && (
+              <div className="flex"><div className="flex items-center gap-1 rounded-2xl rounded-bl-md bg-slate-100 px-3.5 py-3">
+                {[0, 150, 300].map((d) => <span key={d} className="h-2 w-2 animate-bounce rounded-full bg-slate-400" style={{ animationDelay: `${d}ms` }} />)}
+              </div></div>
+            )}
+            {chat?.pending && !busy && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                <p className="text-xs font-bold uppercase tracking-wide text-amber-700">Confirm this change</p>
+                <p className="mt-1 whitespace-pre-line text-sm text-slate-800">{chat.pending.summary}</p>
+                <div className="mt-3 flex gap-2">
+                  <button onClick={() => resolve(true)} className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700"><Check className="h-4 w-4" />Confirm</button>
+                  <button onClick={() => resolve(false)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+                </div>
+              </div>
+            )}
+            {error && <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+            <div ref={endRef} />
+          </div>
+
+          <form onSubmit={(e) => { e.preventDefault(); send(); }} className="flex items-end gap-2 border-t border-slate-100 p-3">
+            <textarea ref={inputRef} value={text} onChange={(e) => setText(e.target.value)} rows={1} maxLength={4000}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+              placeholder={chat?.pending ? "Confirm / Cancel karein, ya kuch aur likhein…" : "Kuch bhi poochhein ya likhein…"}
+              className="max-h-32 min-h-[42px] flex-1 resize-none rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
+            <button type="submit" disabled={busy || !text.trim()} aria-label="Send"
+              className="flex h-[42px] w-[42px] items-center justify-center rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"><Send className="h-4 w-4" /></button>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}

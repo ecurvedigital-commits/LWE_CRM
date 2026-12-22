@@ -2,6 +2,7 @@ import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser, type AddressObject } from "mailparser";
 import nodemailer from "nodemailer";
 import type { Credentials, InboundMessage, OutboundAttachment, OutboundTarget } from "./types.js";
+import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
 
 /**
  * Email over IMAP (read) + SMTP (send) with an app password: the simple alternative to Gmail OAuth.
@@ -49,10 +50,27 @@ const hex = (v: unknown) => {
 };
 const firstAddress = (a?: AddressObject | AddressObject[]) => (Array.isArray(a) ? a[0] : a)?.value?.[0];
 
-/** Converts one fetched IMAP message into a CRM message; null for mail that should not appear. */
-async function toInbound(c: Credentials, msg: FetchMessageObject, historical: boolean): Promise<InboundMessage | null> {
-  if (!msg.source) return null;
+type Parsed = Awaited<ReturnType<typeof simpleParser>>;
+
+const textOf = (parsed: Parsed) =>
+  (parsed.text || (typeof parsed.html === "string" ? parsed.html.replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi, "\n").replace(/<\/t[dh]>/gi, "\t").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ") : "") || "")
+    .replace(/\n{3,}/g, "\n\n").trim();
+
+/**
+ * Reads one fetched IMAP message: a website-form submission (subject "[New Lead] …") becomes a lead, anything
+ * else a CRM message. Both are null for mail that should not appear.
+ */
+async function readMessage(c: Credentials, msg: FetchMessageObject, historical: boolean): Promise<{ inbound: InboundMessage | null; formLead: FormLead | null }> {
+  if (!msg.source) return { inbound: null, formLead: null };
   const parsed = await simpleParser(msg.source, { skipHtmlToText: false, skipTextToHtml: true, skipImageLinks: true });
+  const messageId = parsed.messageId || (msg.emailId ? `gm-${hex(msg.emailId)}` : `uid-${msg.uid}`);
+  const formLead = parseFormLeadEmail({ subject: parsed.subject, text: textOf(parsed), messageId, replyTo: firstAddress(parsed.replyTo)?.address, ownAddress: c.address! });
+  if (formLead) return { inbound: null, formLead };
+  return { inbound: toInbound(c, parsed, msg, historical), formLead: null };
+}
+
+/** Converts one parsed message into a CRM message; null for mail that should not appear. */
+function toInbound(c: Credentials, parsed: Parsed, msg: FetchMessageObject, historical: boolean): InboundMessage | null {
   const me = c.address!.toLowerCase();
   const from = firstAddress(parsed.from);
   const fromEmail = from?.address?.toLowerCase();
@@ -68,7 +86,7 @@ async function toInbound(c: Credentials, msg: FetchMessageObject, historical: bo
   const references = ([] as string[]).concat(parsed.references ?? []);
   const threadId = hex(msg.threadId) ?? references[0] ?? parsed.inReplyTo ?? messageId;
   const attachments = (parsed.attachments ?? []).filter((a) => a.contentDisposition !== "inline").map((a) => ({ name: a.filename ?? "attachment", mimeType: a.contentType }));
-  const body = (parsed.text || (typeof parsed.html === "string" ? parsed.html.replace(/<[^>]+>/g, " ") : "") || "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 20000);
+  const body = textOf(parsed).slice(0, 20000);
   return {
     channel: "GMAIL",
     direction: outbound ? "OUTBOUND" : "INBOUND",
@@ -100,31 +118,33 @@ export interface ImapCursor { uidValidity?: string; lastUid?: number }
  * New INBOX mail since the cursor (Primary category only on Gmail). A missing or stale cursor is set to
  * the current end of the mailbox without importing anything.
  */
-export async function pollImapInbox(c: Credentials, cursor: ImapCursor): Promise<{ messages: InboundMessage[]; cursor: ImapCursor }> {
+export async function pollImapInbox(c: Credentials, cursor: ImapCursor): Promise<{ messages: InboundMessage[]; formLeads: FormLead[]; cursor: ImapCursor }> {
   return withImap(c, async (client) => {
     const box = await client.mailboxOpen("INBOX", { readOnly: true });
     const uidValidity = String(box.uidValidity);
     const end = Number(box.uidNext) - 1;
-    if (!cursor.lastUid || cursor.uidValidity !== uidValidity) return { messages: [], cursor: { uidValidity, lastUid: end } };
-    if (end <= cursor.lastUid) return { messages: [], cursor };
+    if (!cursor.lastUid || cursor.uidValidity !== uidValidity) return { messages: [], formLeads: [], cursor: { uidValidity, lastUid: end } };
+    if (end <= cursor.lastUid) return { messages: [], formLeads: [], cursor };
     const range = `${cursor.lastUid + 1}:*`;
     const uids = isGmailHost(c)
       ? (await client.search({ uid: range, gmailraw: "category:primary" }, { uid: true })) || []
       : (await client.search({ uid: range }, { uid: true })) || [];
     const messages: InboundMessage[] = [];
+    const formLeads: FormLead[] = [];
     const wanted = uids.filter((u) => u > cursor.lastUid!);
     if (wanted.length) {
       for await (const msg of client.fetch(wanted.join(","), FETCH, { uid: true })) {
-        const m = await toInbound(c, msg, false);
-        if (m && m.direction === "INBOUND") messages.push(m);
+        const { inbound, formLead } = await readMessage(c, msg, false);
+        if (formLead) formLeads.push(formLead);
+        else if (inbound && inbound.direction === "INBOUND") messages.push(inbound);
       }
     }
-    return { messages, cursor: { uidValidity, lastUid: end } };
+    return { messages, formLeads, cursor: { uidValidity, lastUid: end } };
   });
 }
 
 /** Earlier conversations: Primary inbox mail and sent mail from the last `days` days (Gmail), oldest first. */
-export async function fetchImapHistory(c: Credentials, days = 90, limit = 2000, onMessage: (m: InboundMessage) => Promise<void>) {
+export async function fetchImapHistory(c: Credentials, days = 90, limit = 2000, onMessage: (m: InboundMessage) => Promise<void>, onFormLead?: (l: FormLead) => Promise<void>) {
   return withImap(c, async (client) => {
     let mailbox = "INBOX";
     let query: Parameters<ImapFlow["search"]>[0] = { since: new Date(Date.now() - days * 86_400_000) };
@@ -139,8 +159,9 @@ export async function fetchImapHistory(c: Credentials, days = 90, limit = 2000, 
     for (let i = 0; i < uids.length; i += 100) {
       for await (const msg of client.fetch(uids.slice(i, i + 100).join(","), FETCH, { uid: true })) {
         seen++;
-        const m = await toInbound(c, msg, true);
-        if (m) await onMessage(m);
+        const { inbound, formLead } = await readMessage(c, msg, true);
+        if (formLead) await onFormLead?.(formLead);
+        else if (inbound) await onMessage(inbound);
       }
     }
     return { seen, total: uids.length };

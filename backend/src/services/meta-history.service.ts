@@ -4,7 +4,7 @@ import { fetchImapHistory, usesAppPassword } from "../integrations/email-imap.js
 import { graphGet, LEAD_FIELDS, toInboundLead } from "../integrations/meta.js";
 import type { InboundMessage } from "../integrations/types.js";
 import { ApiError } from "../utils/errors.js";
-import { createLeadsForImportedChats, getCredentials, isConnected, processInboundLead, storeHistoricalMessage } from "./integration.service.js";
+import { createLeadsForImportedChats, getCredentials, importFormLeadEmail, isConnected, processInboundLead, storeHistoricalMessage } from "./integration.service.js";
 
 /**
  * Backfills earlier Facebook Messenger / Instagram Direct conversations of the connected Page through the
@@ -131,16 +131,20 @@ async function runGmailImport(logId: string) {
   const threads = new Set<string>();
   let stored = 0;
   let found = 0;
+  let websiteLeads = 0;
   const { seen } = await fetchImapHistory(creds, 90, 2000, async (m) => {
     found++;
     threads.add(m.threadId);
     if (await storeHistoricalMessage(m)) stored++;
     if (found % 50 === 0) {
-      await prisma.integrationLog.update({ where: { id: logId }, data: { payload: { conversations: threads.size, messages: stored, seen: found, withoutContent: 0, inProgress: true } } });
+      await prisma.integrationLog.update({ where: { id: logId }, data: { payload: { conversations: threads.size, messages: stored, seen: found, withoutContent: 0, websiteLeads, inProgress: true } } });
     }
+  }, async (l) => {
+    // Website-form emails ("[New Lead] …") become leads, without a notification for each old one.
+    if (await importFormLeadEmail(l, { silent: true })) websiteLeads++;
   });
   await prisma.channelConnection.updateMany({ where: { channel: "GMAIL" }, data: { lastSyncAt: new Date() } });
-  return { conversations: threads.size, messages: stored, seen: found, withoutContent: 0, skipped: seen - found, alreadyInCrm: found - stored };
+  return { conversations: threads.size, messages: stored, seen: found, withoutContent: 0, skipped: seen - found, alreadyInCrm: found - stored, websiteLeads };
 }
 
 const MAX_LEADS = 5000;
