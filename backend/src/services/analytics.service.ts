@@ -3,7 +3,7 @@ import { prisma } from "../config/prisma.js";
 import { can } from "../middleware/auth.js";
 import type { AuthUser } from "../models/types.js";
 import { MONTH_SHORT, monthKey, monthRange, shiftMonth } from "../utils/dates.js";
-import { CLOSED_LOST, CONVERTED, STATUS_LABEL } from "./lead.service.js";
+import { CLOSED_LOST, CONVERTED, INACTIVE, STATUS_LABEL } from "./lead.service.js";
 
 export const DASHBOARD_CHANNELS: Channel[] = ["WHATSAPP", "INSTAGRAM", "FACEBOOK", "GMAIL", "PHONE"];
 const CONVERTED_SQL = Prisma.join(CONVERTED.map((s) => Prisma.sql`${s}::"LeadStatus"`));
@@ -90,7 +90,7 @@ export async function dashboardOverview(user: AuthUser, year: number, month: num
     prisma.followUp.count({ where: { ...fuScope, dueAt: { gte: startToday, lt: endToday } } }),
     prisma.followUp.count({ where: { ...fuScope, dueAt: { lt: now } } }),
     prisma.lead.count({ where: { ...scopeWhere(user), isDemo: true } }),
-    prisma.lead.aggregate({ where: { ...scopeWhere(user), status: { notIn: [...CLOSED_LOST, "TREATMENT_DONE"] } }, _sum: { estimatedValueInr: true }, _count: { _all: true } }),
+    prisma.lead.aggregate({ where: { ...scopeWhere(user), status: { notIn: [...CLOSED_LOST, ...INACTIVE, "TREATMENT_DONE"] } }, _sum: { estimatedValueInr: true }, _count: { _all: true } }),
   ]);
   return {
     month: cur.key,
@@ -129,7 +129,7 @@ export async function pipelineRevenue(user: AuthUser, start?: Date, end?: Date) 
   const sum = (pred: (s: string) => boolean) => stages.filter((s) => pred(s.status)).reduce((a, s) => a + s.valueInr, 0);
   return {
     stages,
-    openPipelineInr: sum((s) => !CLOSED_LOST.includes(s as never) && s !== "TREATMENT_DONE"),
+    openPipelineInr: sum((s) => !CLOSED_LOST.includes(s as never) && !INACTIVE.includes(s as never) && s !== "TREATMENT_DONE"),
     wonInr: sum((s) => s === "TREATMENT_DONE"),
     lostInr: sum((s) => CLOSED_LOST.includes(s as never)),
   };

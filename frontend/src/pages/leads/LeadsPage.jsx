@@ -19,7 +19,7 @@ import LeadFormModal from "./LeadFormModal";
 import ImportLeadsModal from "./ImportLeadsModal";
 import { AssignHospitalModal, AssignModal, FollowUpModal, NoteModal, StatusModal, useStartConversation } from "./LeadActions";
 
-const CHIP_STATUSES = ["NEW_LEAD", "CONTACTED", "REPORTS_PENDING", "REPORTS_RECEIVED", "TP_PENDING", "TP_SHARED", "VIL_PENDING", "VIL_SHARED", "ARRIVAL", "TREATMENT_IN_PROGRESS", "TREATMENT_DONE", "DROPPED", "INVALID"];
+const CHIP_STATUSES = ["NEW_LEAD", "CONTACTED", "REPORTS_PENDING", "REPORTS_RECEIVED", "TP_PENDING", "TP_SHARED", "VIL_PENDING", "VIL_SHARED", "ARRIVAL", "TREATMENT_IN_PROGRESS", "TREATMENT_DONE", "DROPPED", "INVALID", "DORMANT", "DEAD", "OPTED_OUT"];
 const FLAGS = { Mozambique: "🇲🇿", Ethiopia: "🇪🇹", Ghana: "🇬🇭", Cameroon: "🇨🇲", Kenya: "🇰🇪", Liberia: "🇱🇷", Zambia: "🇿🇲", Nigeria: "🇳🇬", Tanzania: "🇹🇿", Uganda: "🇺🇬", India: "🇮🇳", Iraq: "🇮🇶", Bangladesh: "🇧🇩", "South Africa": "🇿🇦", Rwanda: "🇷🇼", Somalia: "🇸🇴", Sudan: "🇸🇩", Oman: "🇴🇲", Yemen: "🇾🇪", Afghanistan: "🇦🇫", Uzbekistan: "🇺🇿" };
 
 const initialFilters = (search = "") => ({ preset: "thisMonth", ...datePreset("thisMonth"), sourceId: "", status: "", country: "", ownerId: "", category: "", campaignId: "", hospitalId: "", search });

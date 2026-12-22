@@ -20,6 +20,10 @@ const HospitalsPage = lazy(() => import("./pages/hospitals/HospitalsPage"));
 const ReportsPage = lazy(() => import("./pages/reports/ReportsPage"));
 const SettingsPage = lazy(() => import("./pages/settings/SettingsPage"));
 const ConnectWhatsAppPage = lazy(() => import("./pages/ConnectWhatsAppPage"));
+const AiDashboardPage = lazy(() => import("./pages/ai/AiDashboardPage"));
+const AiInboxPage = lazy(() => import("./pages/ai/AiInboxPage"));
+const AiTemplatesPage = lazy(() => import("./pages/ai/AiTemplatesPage"));
+const AiTasksPage = lazy(() => import("./pages/ai/AiTasksPage"));
 const LegalPage = lazy(() => import("./pages/LegalPage"));
 
 const LEADS = ["leads.read.all", "leads.read.own"];
@@ -62,6 +66,10 @@ export default function App() {
               <Route path="/arrivals" element={guard(<ArrivalsPage />, ["arrivals.read"])} />
               <Route path="/hospitals" element={guard(<HospitalsPage />, ["hospitals.read"])} />
               <Route path="/reports" element={guard(<ReportsPage />, ["reports.read"])} />
+              <Route path="/ai" element={guard(<AiDashboardPage />, ["ai.read"])} />
+              <Route path="/ai-inbox" element={guard(<AiInboxPage />, ["ai.read"])} />
+              <Route path="/ai-templates" element={guard(<AiTemplatesPage />, ["ai.read"])} />
+              <Route path="/tasks" element={guard(<AiTasksPage />, ["ai.read"])} />
               <Route path="/settings" element={<SettingsPage />} />
               {/* Legacy URLs from the previous version */}
               <Route path="/channels/:channel" element={<Navigate to="/inbox" replace />} />

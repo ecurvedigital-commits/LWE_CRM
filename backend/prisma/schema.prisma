@@ -40,6 +40,39 @@ enum LeadStatus {
   TREATMENT_DONE
   DROPPED
   INVALID
+  /// No reply for a while; follow-ups continue. Any reply reopens the lead.
+  DORMANT
+  /// No reply after the follow-up sequence; only re-engagement messages are sent.
+  DEAD
+  /// The patient sent STOP (or staff recorded an opt-out). Nothing automated is ever sent again.
+  OPTED_OUT
+}
+
+/// Whether a patient may receive proactive messages (follow-ups, re-engagement, campaigns).
+/// Replies to a patient who wrote first are allowed unless OPTED_OUT.
+enum MessagingConsent {
+  UNKNOWN
+  OPTED_IN
+  OPTED_OUT
+}
+
+/// How the AI assistant handles a lead: DRAFT = staff approve every reply, AUTO = low-risk replies
+/// are sent automatically, OFF = no AI on this lead.
+enum AiMode {
+  DRAFT
+  AUTO
+  OFF
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  /// The job may have had an external effect (e.g. a message may have been sent) but did not finish:
+  /// it is never retried automatically, a person decides.
+  NEEDS_REVIEW
+  CANCELLED
 }
 
 enum LeadPriority {
@@ -296,11 +329,11 @@ model WhatsAppSignupLink {
 /// One row per real person. Phone (E.164) and email are unique so the same
 /// patient enquiring on several channels is matched instead of duplicated.
 model Patient {
-  id                String    @id @default(cuid())
-  code              String    @unique // PT-000001
+  id                String           @id @default(cuid())
+  code              String           @unique // PT-000001
   fullName          String
-  email             String?   @unique
-  phone             String?   @unique // normalised E.164
+  email             String?          @unique
+  phone             String?          @unique // normalised E.164
   whatsappNumber    String?
   instagramHandle   String?
   facebookPsid      String?
@@ -310,12 +343,17 @@ model Patient {
   dateOfBirth       DateTime?
   passportNumber    String?
   preferredLanguage String?
+  /// IANA time zone (e.g. "Asia/Dubai") used for send windows; derived from the country when unset.
+  timezone          String?
+  messagingConsent  MessagingConsent @default(UNKNOWN)
+  consentSource     String?
+  consentUpdatedAt  DateTime?
   notes             String?
-  isDemo            Boolean   @default(false)
+  isDemo            Boolean          @default(false)
   createdById       String?
-  createdBy         User?     @relation("PatientCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
+  createdBy         User?            @relation("PatientCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
 
   leads         Lead[]
   conversations Conversation[]
@@ -445,6 +483,11 @@ model Lead {
   notes             String?
   lostReason        String?
   isStarred         Boolean      @default(false)
+  aiMode            AiMode       @default(DRAFT)
+  aiAnalyses        AiAnalysis[]
+  aiDrafts          AiDraft[]
+  aiPausedAt        DateTime?
+  handoffReason     String?
   isDemo            Boolean      @default(false)
   externalRef       String?      @unique // e.g. Meta leadgen_id – prevents duplicate imports
   nextFollowUpAt    DateTime?
@@ -516,6 +559,11 @@ model FollowUp {
   autoSentAt       DateTime?
   autoSendError    String?
   autoSendAttempts Int            @default(0)
+  /// Task fields (the task board): AI- or rule-created tasks carry a category such as COLLECT_REPORTS.
+  title            String?
+  priority         LeadPriority   @default(MEDIUM)
+  category         String?
+  source           String         @default("MANUAL")
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 
@@ -635,6 +683,8 @@ model Conversation {
   assignedTo         User?              @relation("ConversationAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
   unreadCount        Int                @default(0)
   lastMessageAt      DateTime           @default(now())
+  /// Last message from the patient: WhatsApp allows free-form replies only within 24 hours of it.
+  lastInboundAt      DateTime?
   lastMessagePreview String?
   isDemo             Boolean            @default(false)
   messages           Message[]
@@ -752,4 +802,222 @@ model SavedFilter {
 model Sequence {
   key   String @id
   value Int    @default(0)
+}
+
+// ───────────────────────── AI assistant & jobs ─────────────────────────
+
+/// Durable background job. idempotencyKey is unique, so enqueueing the same work twice (retries,
+/// restarts, double clicks) creates one job. Rows are claimed with FOR UPDATE SKIP LOCKED.
+model Job {
+  id             String    @id @default(cuid())
+  type           String
+  payload        Json
+  idempotencyKey String    @unique
+  status         JobStatus @default(QUEUED)
+  runAt          DateTime  @default(now())
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5)
+  lockedAt       DateTime?
+  lockedBy       String?
+  lastError      String?
+  result         Json?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, runAt])
+  @@index([type, status])
+}
+
+/// Single row (id "default"): workspace-wide AI switches.
+model AiSettings {
+  id              String    @id @default("default")
+  /// Stops every AI reply, automatic send and follow-up at once.
+  globalPause     Boolean   @default(false)
+  /// Run the whole pipeline but send nothing to patients; outgoing messages are only logged.
+  dryRun          Boolean   @default(true)
+  /// Claude API key entered in Settings › AI Assistant, AES-256-GCM encrypted. Never returned by the API.
+  apiKeyEncrypted String?
+  apiKeyLast4     String?
+  apiKeyUpdatedAt DateTime?
+  /// Optional overrides of AI_REPLY_MODEL / AI_CLASSIFY_MODEL.
+  replyModel      String?
+  classifyModel   String?
+  /// Automatic messages go out only between these hours in the patient's time zone (24h clock, end exclusive).
+  sendWindowStart Int       @default(10)
+  sendWindowEnd   Int       @default(19)
+  updatedById     String?
+  updatedAt       DateTime  @updatedAt
+}
+
+enum AiDraftStatus {
+  PENDING
+  APPROVED
+  SENT
+  REJECTED
+  FAILED
+  /// Not sent because a rule stopped it (opt-out, pause, handoff); kept for the activity log.
+  SKIPPED
+}
+
+enum TemplatePurpose {
+  WELCOME
+  REPORT_REQUEST
+  QUOTE
+  FOLLOW_UP
+  TRAVEL
+  POST_TREATMENT
+  RE_ENGAGEMENT
+}
+
+/// Meta's approval state of the WhatsApp template linked to a CRM template.
+enum TemplateApproval {
+  NOT_SUBMITTED
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum KnowledgeCategory {
+  TREATMENT
+  HOSPITAL
+  PRICE
+  VISA
+  TRAVEL
+  POLICY
+  FAQ
+}
+
+enum FollowUpRuleKind {
+  /// Send a follow-up when the patient has not replied for dayOffset days.
+  NO_REPLY
+  /// Mark the lead DORMANT after dayOffset days without a reply.
+  MARK_DORMANT
+  /// Mark the lead DEAD after dayOffset days without a reply.
+  MARK_DEAD
+  /// Send a re-engagement message dayOffset days after the lead became DEAD.
+  RE_ENGAGE
+}
+
+/// What the AI read from one inbound message.
+model AiAnalysis {
+  id             String   @id @default(cuid())
+  messageId      String   @unique
+  leadId         String
+  lead           Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  conversationId String
+  language       String
+  intent         String
+  urgency        String
+  stage          String
+  summary        String
+  confidence     Float
+  interested     Boolean  @default(false)
+  handoff        Boolean  @default(false)
+  handoffReason  String?
+  emergency      Boolean  @default(false)
+  model          String
+  inputTokens    Int      @default(0)
+  outputTokens   Int      @default(0)
+  costUsd        Decimal  @default(0) @db.Decimal(12, 6)
+  createdAt      DateTime @default(now())
+
+  @@index([leadId, createdAt])
+  @@index([createdAt])
+}
+
+/// A reply the AI wrote. Staff approve, edit or reject it unless the lead is in AUTO mode and it is low risk.
+model AiDraft {
+  id              String        @id @default(cuid())
+  leadId          String
+  lead            Lead          @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  conversationId  String
+  analysisId      String?
+  /// What prompted it: "reply", "onboarding", "emergency".
+  kind            String        @default("reply")
+  body            String
+  language        String
+  riskLevel       String
+  autoSent        Boolean       @default(false)
+  status          AiDraftStatus @default(PENDING)
+  proposedActions Json?
+  reviewedById    String?
+  reviewedAt      DateTime?
+  rejectionReason String?
+  sentMessageId   String?
+  dryRun          Boolean       @default(false)
+  error           String?
+  model           String
+  inputTokens     Int           @default(0)
+  outputTokens    Int           @default(0)
+  costUsd         Decimal       @default(0) @db.Decimal(12, 6)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([status, createdAt])
+  @@index([leadId, createdAt])
+}
+
+/// Approved facts the AI may use (treatments, hospitals, prices, visa, travel). Only approved, active items are sent to Claude.
+model KnowledgeItem {
+  id           String            @id @default(cuid())
+  category     KnowledgeCategory
+  title        String
+  content      String
+  approved     Boolean           @default(false)
+  approvedById String?
+  approvedAt   DateTime?
+  active       Boolean           @default(true)
+  version      Int               @default(1)
+  createdById  String?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([approved, active, category])
+}
+
+model MessageTemplate {
+  id               String                   @id @default(cuid())
+  name             String                   @unique
+  purpose          TemplatePurpose
+  channel          Channel
+  language         String                   @default("en")
+  currentVersion   Int                      @default(1)
+  /// The WhatsApp template's name and language code in Meta (required outside the 24-hour window).
+  metaTemplateName String?
+  metaLanguage     String?
+  metaStatus       TemplateApproval         @default(NOT_SUBMITTED)
+  active           Boolean                  @default(true)
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+  versions         MessageTemplateVersion[]
+
+  @@index([purpose, channel, language])
+}
+
+model MessageTemplateVersion {
+  id          String          @id @default(cuid())
+  templateId  String
+  template    MessageTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  version     Int
+  /// Text with {firstName}, {name}, {treatment}, {leadCode}; for WhatsApp these map, in order, to {{1}}, {{2}}…
+  body        String
+  createdById String?
+  note        String?
+  createdAt   DateTime        @default(now())
+
+  @@unique([templateId, version])
+}
+
+/// Editable follow-up schedule (Settings › AI Assistant).
+model FollowUpRule {
+  id              String           @id @default(cuid())
+  kind            FollowUpRuleKind
+  dayOffset       Int
+  templatePurpose TemplatePurpose?
+  active          Boolean          @default(true)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@unique([kind, dayOffset])
 }

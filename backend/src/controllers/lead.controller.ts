@@ -141,7 +141,7 @@ export async function addNote(req: Request, res: Response) {
 export async function pipeline(req: Request, res: Response) {
   const q = res.locals.query as ListLeadsQuery & { perColumn?: number };
   const where = leads.buildLeadWhere(req.user!, q, { ignoreStatus: true });
-  const statuses: LeadStatus[] = [...leads.STATUS_ORDER, "DROPPED", "INVALID"];
+  const statuses: LeadStatus[] = [...leads.STATUS_ORDER, "DROPPED", "INVALID", ...leads.INACTIVE];
   const perColumn = Math.min(Number(req.query.perColumn) || 50, 200);
   const columns = await Promise.all(
     statuses.map(async (status) => {

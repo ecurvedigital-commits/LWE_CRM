@@ -31,6 +31,9 @@ export const PERMISSIONS = {
   "settings.manage": "Manage catalogues (sources, treatments, campaigns)",
   "audit.read": "View audit logs",
   "audit.delete": "Delete selected audit log entries",
+  "ai.read": "View AI analysis, drafts and activity",
+  "ai.review": "Approve, edit or reject AI-drafted replies",
+  "ai.manage": "Configure the AI assistant (pause, dry-run, rules, templates, knowledge base)",
 } as const;
 
 export type PermissionKey = keyof typeof PERMISSIONS;
@@ -41,18 +44,18 @@ export const ROLES: Record<string, { name: string; level: number; description: s
   ADMIN: { name: "Admin", level: 90, description: "Administers users, channels and data", permissions: ALL.filter((p) => p !== "leads.read.own") },
   SALES_DIRECTOR: {
     name: "Sales Director", level: 80, description: "Oversees all sales and reporting",
-    permissions: ["dashboard.read", "leads.read.all", "leads.create", "leads.update", "leads.assign", "leads.delete", "leads.export", "patients.read", "patients.write", "documents.read", "documents.write", "inbox.read", "inbox.reply", "inbox.assign", "followups.manage", "arrivals.read", "arrivals.write", "hospitals.read", "reports.read", "users.read", "settings.manage", "audit.read"],
+    permissions: ["dashboard.read", "leads.read.all", "leads.create", "leads.update", "leads.assign", "leads.delete", "leads.export", "patients.read", "patients.write", "documents.read", "documents.write", "inbox.read", "inbox.reply", "inbox.assign", "followups.manage", "arrivals.read", "arrivals.write", "hospitals.read", "reports.read", "users.read", "settings.manage", "audit.read", "ai.read", "ai.review"],
   },
   SALES_MANAGER: {
     name: "Sales Manager", level: 60, description: "Manages the sales team and lead distribution",
-    permissions: ["dashboard.read", "leads.read.all", "leads.create", "leads.update", "leads.assign", "leads.export", "patients.read", "patients.write", "documents.read", "documents.write", "inbox.read", "inbox.reply", "inbox.assign", "followups.manage", "arrivals.read", "hospitals.read", "reports.read", "users.read"],
+    permissions: ["dashboard.read", "leads.read.all", "leads.create", "leads.update", "leads.assign", "leads.export", "patients.read", "patients.write", "documents.read", "documents.write", "inbox.read", "inbox.reply", "inbox.assign", "followups.manage", "arrivals.read", "hospitals.read", "reports.read", "users.read", "ai.read", "ai.review"],
   },
   SALES_EXECUTIVE: {
     name: "Sales Executive", level: 40, description: "Works on leads assigned to them",
-    permissions: ["dashboard.read", "leads.read.own", "leads.create", "leads.update", "patients.read", "patients.write", "documents.read", "documents.write", "inbox.read", "inbox.reply", "followups.manage", "arrivals.read", "hospitals.read", "users.read"],
+    permissions: ["dashboard.read", "leads.read.own", "leads.create", "leads.update", "patients.read", "patients.write", "documents.read", "documents.write", "inbox.read", "inbox.reply", "followups.manage", "arrivals.read", "hospitals.read", "users.read", "ai.read", "ai.review"],
   },
   PATIENT_COORDINATOR: {
     name: "Patient Coordinator", level: 40, description: "Handles arrivals, hospitals and in-country care",
-    permissions: ["dashboard.read", "leads.read.all", "leads.update", "patients.read", "patients.write", "documents.read", "documents.write", "inbox.read", "inbox.reply", "followups.manage", "arrivals.read", "arrivals.write", "hospitals.read", "hospitals.write", "users.read"],
+    permissions: ["dashboard.read", "leads.read.all", "leads.update", "patients.read", "patients.write", "documents.read", "documents.write", "inbox.read", "inbox.reply", "followups.manage", "arrivals.read", "arrivals.write", "hospitals.read", "hospitals.write", "users.read", "ai.read"],
   },
 };

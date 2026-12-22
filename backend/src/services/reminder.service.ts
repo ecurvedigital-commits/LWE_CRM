@@ -1,6 +1,7 @@
 import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { realtime } from "../realtime/socket.js";
+import { planFollowUps } from "./followup-engine.service.js";
 import { sendDueAutoMessages } from "./followup-message.service.js";
 import { pollGmailIfNeeded, renewGmailWatchIfNeeded } from "./integration.service.js";
 import { notify } from "./notification.service.js";
@@ -28,7 +29,10 @@ export async function sendDueReminders() {
 }
 
 export function startReminderScheduler(intervalMs = 60_000) {
+  let ticks = 0;
   const tick = () => {
+    // Rule-based follow-ups (no reply, dormant, dead, re-engagement) are planned every 5 minutes.
+    if (ticks++ % 5 === 0) planFollowUps().catch((err) => logger.error({ error: err instanceof Error ? err.message : "unknown error" }, "Follow-up planning failed"));
     sendDueReminders().catch((err) => logger.error({ err }, "Reminder job failed"));
     sendDueAutoMessages().catch((err) => logger.error({ err }, "Automatic follow-up job failed"));
     renewGmailWatchIfNeeded().catch((err) => logger.error({ error: err instanceof Error ? err.message : "unknown error" }, "Gmail watch renewal failed"));

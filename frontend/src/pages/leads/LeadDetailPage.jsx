@@ -17,6 +17,7 @@ import { api } from "../../services/api";
 import { fileSize, fmtDate, fmtDateTime, fmtInr, isoDate, timeAgo } from "../../utils/format";
 import LeadFormModal from "./LeadFormModal";
 import { AssignModal, CompleteFollowUpModal, FollowUpModal, NoteModal, StatusModal, useStartConversation } from "./LeadActions";
+import LeadAiPanel from "../ai/LeadAiPanel";
 
 const JOURNEY = ["NEW_LEAD", "CONTACTED", "REPORTS_PENDING", "REPORTS_RECEIVED", "TP_PENDING", "TP_SHARED", "VIL_PENDING", "VIL_SHARED", "ARRIVAL", "TREATMENT_IN_PROGRESS", "TREATMENT_DONE"];
 
@@ -240,6 +241,7 @@ export default function LeadDetailPage() {
             </dl>
             {lead.otherLeads.length > 0 && <div className="border-t border-slate-100 px-5 py-3 text-sm">{lead.otherLeads.map((o) => <Link key={o.id} to={`/leads/${o.id}`} className="mr-2 inline-flex items-center gap-1.5 text-indigo-600">{o.code}<LeadStatusBadge status={o.status} /></Link>)}</div>}
           </Card>
+          {can("ai.read") && <LeadAiPanel leadId={lead.id} patientId={lead.patientId} />}
           <Card>
             <CardHeader title="Enquiry" />
             <dl className="grid grid-cols-2 gap-4 p-5">

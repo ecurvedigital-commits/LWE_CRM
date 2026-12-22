@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Building2, Copy, Edit3, History, KeyRound, Link2, Plug, Plus, QrCode, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
+import { Bot, Building2, Copy, Edit3, History, KeyRound, Link2, Plug, Plus, QrCode, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
 import { Avatar, Badge, Button, Card, CardHeader, Checkbox, ConfirmDialog, EmptyState, ErrorState, Field, Input, Modal, PageHeader, Pagination, Select, Skeleton, Tabs } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
 import { ConnectionBadge } from "../../components/StatusBadge";
@@ -13,6 +13,7 @@ import { invalidateLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
 import { fmtDateTime, fmtInr, timeAgo } from "../../utils/format";
 import { HospitalModal } from "../hospitals/HospitalModal";
+import AiSettingsTab from "../ai/AiSettingsTab";
 import { launchWhatsAppSignup, prepareWhatsAppSignup, SignupCancelled } from "../../utils/whatsappSignup";
 
 function ProfileTab() {
@@ -564,6 +565,7 @@ export default function SettingsPage() {
     { key: "profile", label: "Profile", icon: UserCog, show: true },
     { key: "team", label: "Team & roles", icon: Users, show: can("users.manage") },
     { key: "channels", label: "Channels", icon: Plug, show: can("channels.manage") },
+    { key: "ai", label: "AI Assistant", icon: Bot, show: can("ai.manage") },
     { key: "catalogues", label: "Catalogues", icon: Tags, show: can("settings.manage") },
     { key: "audit", label: "Audit log", icon: ScrollText, show: can("audit.read") },
   ].filter((t) => t.show);
@@ -575,6 +577,7 @@ export default function SettingsPage() {
       {tab === "profile" && <ProfileTab />}
       {tab === "team" && <TeamTab />}
       {tab === "channels" && <ChannelsTab />}
+      {tab === "ai" && <AiSettingsTab />}
       {tab === "catalogues" && <div className="grid grid-cols-1 gap-5 xl:grid-cols-4">{Object.keys(CATALOGS).map((k) => <CatalogCard key={k} kind={k} />)}<HospitalCatalogCard /></div>}
       {tab === "audit" && <AuditTab />}
     </div>

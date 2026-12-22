@@ -3,6 +3,8 @@ import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { realtime } from "../realtime/socket.js";
 import { ApiError } from "../utils/errors.js";
+import { automationState } from "./ai-settings.service.js";
+import { messagingDecision } from "./consent.service.js";
 import { sendViaChannel } from "./integration.service.js";
 import { logActivity, syncNextFollowUp } from "./lead.service.js";
 import { notify } from "./notification.service.js";
@@ -71,6 +73,13 @@ export async function sendFollowUpMessage(followUpId: string, actorUserId: strin
   if (fu.status !== "PENDING") throw ApiError.badRequest("This follow-up is already closed");
   if (!fu.sendChannel || !fu.message?.trim()) throw ApiError.badRequest("This follow-up has no message or channel to send");
   if (fu.lead.deletedAt) throw ApiError.badRequest("The lead has been deleted");
+  // Staff-scheduled messages are sent to anyone who has not opted out (the existing behaviour).
+  const decision = messagingDecision(fu.lead.patient.messagingConsent, "REPLY");
+  if (!decision.allowed) {
+    await prisma.followUp.update({ where: { id: fu.id }, data: { status: "CANCELLED", outcome: decision.reason, completedAt: new Date() } });
+    await syncNextFollowUp(prisma, fu.leadId);
+    throw ApiError.badRequest(`Not sent: ${decision.reason.toLowerCase()}`);
+  }
 
   const sender = actorUserId ?? fu.createdById ?? fu.assignedToId;
   const label = CHANNEL_LABEL[fu.sendChannel] ?? fu.sendChannel;
@@ -110,6 +119,8 @@ let running = false;
 /** Scheduler job: sends every automatic follow-up message whose time has come. */
 export async function sendDueAutoMessages() {
   if (running) return 0;
+  // The global AI pause is an emergency stop for every automatic message, including scheduled follow-ups.
+  if ((await automationState()).paused) return 0;
   running = true;
   try {
     const now = Date.now();

@@ -18,12 +18,14 @@ export const STATUS_ORDER: LeadStatus[] = [
 ];
 export const CLOSED_LOST: LeadStatus[] = ["DROPPED", "INVALID"];
 export const CONVERTED: LeadStatus[] = ["ARRIVAL", "TREATMENT_IN_PROGRESS", "TREATMENT_DONE"];
+/** Not lost, but not being worked: excluded from the open pipeline. A reply reopens DORMANT and DEAD leads. */
+export const INACTIVE: LeadStatus[] = ["DORMANT", "DEAD", "OPTED_OUT"];
 
 export const STATUS_LABEL: Record<LeadStatus, string> = {
   NEW_LEAD: "New Lead", CONTACTED: "Contacted", REPORTS_PENDING: "Reports Pending", REPORTS_RECEIVED: "Reports Received",
   TP_PENDING: "TP Pending", TP_SHARED: "TP Shared", VIL_PENDING: "VIL Pending", VIL_SHARED: "VIL Shared",
   ARRIVAL: "Arrival", TREATMENT_IN_PROGRESS: "Treatment in Progress", TREATMENT_DONE: "Treatment Done",
-  DROPPED: "Dropped", INVALID: "Invalid",
+  DROPPED: "Dropped", INVALID: "Invalid", DORMANT: "Dormant", DEAD: "Dead", OPTED_OUT: "Opted Out",
 };
 
 type Tx = Prisma.TransactionClient;
@@ -312,7 +314,7 @@ export async function changeStatus(user: AuthUser, id: string, status: LeadStatu
 /** Advances a lead to `target` only if it is currently earlier in the journey. */
 export async function advanceStatusIfBehind(user: AuthUser, leadId: string, target: LeadStatus, reason: string) {
   const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { status: true } });
-  if (!lead || CLOSED_LOST.includes(lead.status)) return;
+  if (!lead || CLOSED_LOST.includes(lead.status) || lead.status === "OPTED_OUT") return;
   if (STATUS_ORDER.indexOf(lead.status) < STATUS_ORDER.indexOf(target)) await changeStatus(user, leadId, target, reason);
 }
 

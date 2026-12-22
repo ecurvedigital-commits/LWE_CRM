@@ -12,6 +12,9 @@ export const LEAD_STATUSES = [
   { key: "TREATMENT_DONE", label: "Treatment Done", short: "Treatment Done", tone: "emerald" },
   { key: "DROPPED", label: "Dropped", short: "Dropped", tone: "rose" },
   { key: "INVALID", label: "Invalid", short: "Invalid", tone: "gray" },
+  { key: "DORMANT", label: "Dormant", short: "Dormant", tone: "indigo" },
+  { key: "DEAD", label: "Dead", short: "Dead", tone: "gray" },
+  { key: "OPTED_OUT", label: "Opted Out", short: "Opted Out", tone: "rose" },
 ];
 export const STATUS_MAP = Object.fromEntries(LEAD_STATUSES.map((s) => [s.key, s]));
 

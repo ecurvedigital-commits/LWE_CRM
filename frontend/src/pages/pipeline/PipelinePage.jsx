@@ -73,7 +73,7 @@ export default function PipelinePage() {
     } catch { /* ignore foreign drops */ }
   };
   const set = (k) => (e) => setFilters((f) => ({ ...f, [k]: e.target.value }));
-  const totalOpen = (columns ?? []).filter((c) => !["DROPPED", "INVALID", "TREATMENT_DONE"].includes(c.status)).reduce((s, c) => s + c.valueInr, 0);
+  const totalOpen = (columns ?? []).filter((c) => !["DROPPED", "INVALID", "TREATMENT_DONE", "DORMANT", "DEAD", "OPTED_OUT"].includes(c.status)).reduce((s, c) => s + c.valueInr, 0);
 
   return (
     <div>

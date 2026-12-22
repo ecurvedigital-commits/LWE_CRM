@@ -59,6 +59,19 @@ async function main() {
     await prisma.channelConnection.upsert({ where: { channel }, update: {}, create: { channel } });
   }
 
+  // Default follow-up schedule (editable in Settings › AI Assistant). Only when no rules exist yet.
+  if ((await prisma.followUpRule.count()) === 0) {
+    await prisma.followUpRule.createMany({
+      data: [
+        ...[1, 3, 7, 14].map((dayOffset) => ({ kind: "NO_REPLY" as const, dayOffset, templatePurpose: "FOLLOW_UP" as const })),
+        { kind: "MARK_DORMANT" as const, dayOffset: 15 },
+        { kind: "MARK_DEAD" as const, dayOffset: 30 },
+        ...[30, 60, 90].map((dayOffset) => ({ kind: "RE_ENGAGE" as const, dayOffset, templatePurpose: "RE_ENGAGEMENT" as const })),
+      ],
+    });
+  }
+  await prisma.aiSettings.upsert({ where: { id: "default" }, update: {}, create: { id: "default" } });
+
   const email = (process.env.SEED_ADMIN_EMAIL ?? "").trim().toLowerCase();
   const password = process.env.SEED_ADMIN_PASSWORD ?? "";
   if (email && password) {

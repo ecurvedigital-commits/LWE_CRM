@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  BarChart3, Bell, BookOpen, Building2, CalendarClock, ChevronsLeft, ChevronsRight, Columns3, HelpCircle, Inbox, LayoutDashboard,
+  BarChart3, Bell, BookOpen, Bot, Building2, ClipboardList, FileText, PauseCircle, PlayCircle, Sparkles, CalendarClock, ChevronsLeft, ChevronsRight, Columns3, HelpCircle, Inbox, LayoutDashboard,
   LogOut, Menu as MenuIcon, PlaneLanding, Plus, Search, Settings, UserRound, Users, X,
 } from "lucide-react";
 import { BrandLockup } from "../components/Brand";
@@ -35,6 +35,13 @@ const CRM = [
   { to: "/reports", label: "Reports & Analytics", icon: BarChart3, perms: ["reports.read"] },
 ];
 
+const AI = [
+  { to: "/ai", label: "AI Dashboard", icon: Sparkles, perms: ["ai.read"] },
+  { to: "/ai-inbox", label: "AI Inbox", icon: Bot, perms: ["ai.read"], badge: "aiDrafts" },
+  { to: "/tasks", label: "Task Board", icon: ClipboardList, perms: ["ai.read"] },
+  { to: "/ai-templates", label: "Templates", icon: FileText, perms: ["ai.read"] },
+];
+
 const dotFor = (status) => ({ CONNECTED: "bg-emerald-500", ERROR: "bg-rose-500", PENDING: "bg-amber-400" }[status] ?? "bg-slate-300");
 
 function NavItem({ item, collapsed, badge, onNavigate }) {
@@ -63,14 +70,14 @@ function NavItem({ item, collapsed, badge, onNavigate }) {
   );
 }
 
-function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen, followUpsDue }) {
+function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen, followUpsDue, aiDrafts }) {
   const { user, can, logout } = useAuth();
   const { channels, inboxCounts, connected } = useRealtime();
   const navigate = useNavigate();
   // Phone leads are logged manually (no telephony provider needed), so Phone always counts as active.
   const status = { ...Object.fromEntries((channels ?? []).map((c) => [c.channel, c.status])), PHONE: "CONNECTED" };
   const close = () => setMobileOpen(false);
-  const badges = { inbox: inboxCounts?.unreadConversations, followups: followUpsDue };
+  const badges = { inbox: inboxCounts?.unreadConversations, followups: followUpsDue, aiDrafts };
   const connectedCount = Object.values(status).filter((s) => s === "CONNECTED").length;
 
   const body = (
@@ -86,6 +93,13 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen, followUps
 
         {!collapsed ? <p className="px-3 pb-1 pt-4 text-[10px] font-bold uppercase tracking-wider text-slate-400">Patient CRM</p> : <div className="my-3 border-t border-slate-100" />}
         {CRM.filter((i) => can(...i.perms)).map((i) => <NavItem key={i.to} item={i} collapsed={collapsed} badge={badges[i.badge]} onNavigate={close} />)}
+
+        {can("ai.read") && (
+          <>
+            {!collapsed ? <p className="px-3 pb-1 pt-4 text-[10px] font-bold uppercase tracking-wider text-slate-400">AI Assistant</p> : <div className="my-3 border-t border-slate-100" />}
+            {AI.map((i) => <NavItem key={i.to} item={i} collapsed={collapsed} badge={badges[i.badge]} onNavigate={close} />)}
+          </>
+        )}
 
         {can("inbox.read") && (
           <>
@@ -193,6 +207,27 @@ function GlobalSearch() {
   );
 }
 
+/** Global AI pause (admins): stops every AI reply, automatic follow-up and status change at once. */
+function AiPauseButton() {
+  const [s, setS] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const location = useLocation();
+  useEffect(() => { api.get("/ai/settings").then(setS).catch(() => {}); }, [location.pathname]);
+  if (!s) return null;
+  const toggle = async () => {
+    if (!s.globalPause && !window.confirm("Pause the AI? No AI replies, automatic follow-ups or status changes will happen until you resume.")) return;
+    setBusy(true);
+    try { setS(await api.patch("/ai/settings", { globalPause: !s.globalPause })); } catch { /* the settings page shows errors */ } finally { setBusy(false); }
+  };
+  return (
+    <button onClick={toggle} disabled={busy} title={s.globalPause ? "AI paused – click to resume" : s.dryRun ? "AI running in dry-run (nothing is sent) – click to pause" : "AI running – click to pause"}
+      className={cx("hidden h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold sm:flex", s.globalPause ? "border-rose-200 bg-rose-50 text-rose-700" : s.dryRun ? "border-amber-200 bg-amber-50 text-amber-700" : "border-emerald-200 bg-emerald-50 text-emerald-700")}>
+      {s.globalPause ? <PlayCircle className="h-4 w-4" /> : <PauseCircle className="h-4 w-4" />}
+      {s.globalPause ? "AI paused" : s.dryRun ? "AI · dry-run" : "AI live"}
+    </button>
+  );
+}
+
 function NotificationBell() {
   const { notifications, markAllRead } = useRealtime();
   const navigate = useNavigate();
@@ -227,6 +262,7 @@ export default function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [quickAdd, setQuickAdd] = useState(false);
   const [followUpsDue, setFollowUpsDue] = useState(0);
+  const [aiDrafts, setAiDrafts] = useState(0);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -235,10 +271,14 @@ export default function AppLayout() {
     if (!can("followups.manage")) return;
     api.get("/followups/counts", { assignedToId: "me" }).then((c) => setFollowUpsDue(c.today + c.overdue)).catch(() => {});
   }, [can, location.pathname]);
+  useEffect(() => {
+    if (!can("ai.read")) return;
+    api.get("/ai/drafts", { status: "PENDING", pageSize: 1 }).then((r) => setAiDrafts(r.meta?.total ?? 0)).catch(() => {});
+  }, [can, location.pathname]);
 
   return (
     <div className="min-h-screen bg-slate-50/80">
-      <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} followUpsDue={followUpsDue} />
+      <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} followUpsDue={followUpsDue} aiDrafts={aiDrafts} />
       <div className={cx("transition-[padding]", collapsed ? "lg:pl-[76px]" : "lg:pl-64")}>
         <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur">
           <div className="flex h-[68px] items-center gap-3 px-4 sm:px-6">
@@ -247,6 +287,7 @@ export default function AppLayout() {
             <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
               {can("leads.create") && <Button variant="primary" icon={Plus} onClick={() => setQuickAdd(true)} className="hidden sm:inline-flex">Quick Add Lead</Button>}
               {can("leads.create") && <Button variant="primary" size="icon" icon={Plus} onClick={() => setQuickAdd(true)} className="sm:hidden" aria-label="Quick add lead" />}
+              {can("ai.manage") && <AiPauseButton />}
               <NotificationBell />
               <Menu width="w-60" trigger={<button className="hidden h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 sm:flex" aria-label="Help"><HelpCircle className="h-5 w-5" /></button>}>
                 <MenuItem icon={BookOpen} onClick={() => window.open(`${API_URL}/docs`, "_blank", "noopener")}>API documentation</MenuItem>

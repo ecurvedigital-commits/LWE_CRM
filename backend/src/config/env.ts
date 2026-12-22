@@ -45,6 +45,14 @@ const schema = z.object({
   TWILIO_RECORD_CALLS: z.enum(["true", "false"]).optional(),
   PHONE_WEBHOOK_SECRET: z.string().optional(),
   WEBSITE_WEBHOOK_SECRET: z.string().optional(),
+  /** Claude API key: backend only, never sent to the browser or written to logs. */
+  ANTHROPIC_API_KEY: z.string().optional(),
+  /** Drafts replies and templates. */
+  AI_REPLY_MODEL: z.string().default("claude-sonnet-5-5"),
+  /** Reads chats: language, intent, urgency, stage, summary. */
+  AI_CLASSIFY_MODEL: z.string().default("claude-haiku-5-5"),
+  /** "true" forces dry-run on: the AI runs but nothing is sent to patients, whatever the admin setting says. */
+  AI_DRY_RUN: z.enum(["true", "false"]).optional(),
 }).superRefine((config, ctx) => {
   if (config.NODE_ENV !== "production") return;
   const url = new URL(config.PUBLIC_API_URL);

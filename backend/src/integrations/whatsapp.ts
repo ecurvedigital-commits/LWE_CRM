@@ -106,3 +106,22 @@ export async function fetchWhatsAppMedia(creds: Record<string, string>, mediaId:
     mimeType: typeof metadata.mime_type === "string" ? metadata.mime_type : "application/octet-stream",
   };
 }
+
+/**
+ * Sends a Meta-approved template: the only kind of WhatsApp message allowed more than 24 hours after the
+ * patient's last message. `params` fill the body's {{1}}, {{2}}… in order.
+ */
+export async function sendWhatsAppTemplate(c: Record<string, string>, to: string, template: { name: string; language: string; params: string[] }) {
+  const r = await graphPost(`${c.phoneNumberId}/messages`, c.accessToken, {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: to.replace(/^\+/, ""),
+    type: "template",
+    template: {
+      name: template.name,
+      language: { code: template.language },
+      ...(template.params.length ? { components: [{ type: "body", parameters: template.params.map((text) => ({ type: "text", text })) }] } : {}),
+    },
+  });
+  return { externalId: r?.messages?.[0]?.id as string | undefined };
+}

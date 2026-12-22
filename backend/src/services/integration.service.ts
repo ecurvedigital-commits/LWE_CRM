@@ -14,6 +14,9 @@ import { decryptJson, encryptJson } from "../utils/crypto.js";
 import { ApiError } from "../utils/errors.js";
 import { normalizeEmail, normalizePhone } from "../utils/phone.js";
 import { nextCode } from "../utils/sequence.js";
+import { queueInboundForAi } from "./ai-assistant.service.js";
+import { isStopMessage, optOutPatient } from "./consent.service.js";
+import { onPatientReply } from "./followup-engine.service.js";
 import { CLOSED_LOST, createLead, logActivity } from "./lead.service.js";
 import { notifyPermissionHolders } from "./notification.service.js";
 
@@ -101,17 +104,25 @@ export async function listConnections() {
     INTEGRATED_CHANNELS.map(async (channel) => {
       const row = rows.find((r) => r.channel === channel)!;
       const adapter = getAdapter(channel)!;
-      const { creds, source } = await getCredentials(channel);
-      const configured = isComplete(channel, creds);
+      // One unreadable channel (e.g. saved under a different CREDENTIALS_ENCRYPTION_KEY) must not hide the
+      // others: report it as an error so it can be disconnected and reconnected from Settings › Channels.
+      let unreadable: string | null = null;
+      const { creds, source } = await getCredentials(channel).catch((e: unknown) => {
+        if (!(e instanceof IntegrationError)) throw e;
+        unreadable = e.message;
+        logger.error({ channel }, e.message);
+        return { creds: {} as Credentials, source: {} as Record<string, CredentialSource> };
+      });
+      const configured = !unreadable && isComplete(channel, creds);
       return {
         channel,
         label: adapter.label,
-        status: configured ? row.status : row.status === "DISCONNECTED" ? "DISCONNECTED" : "NOT_CONFIGURED",
+        status: unreadable ? "ERROR" : configured ? row.status : row.status === "DISCONNECTED" ? "DISCONNECTED" : "NOT_CONFIGURED",
         displayName: row.displayName,
         accountId: row.accountId,
         lastVerifiedAt: row.lastVerifiedAt,
         lastSyncAt: row.lastSyncAt,
-        lastError: row.lastError,
+        lastError: unreadable ?? row.lastError,
         configured,
         webhookUrl: `${env.PUBLIC_API_URL.replace(/\/$/, "")}${adapter.webhookPath}`,
         oauthCallbackUrl: channel === "GMAIL" ? `${env.PUBLIC_API_URL.replace(/\/$/, "")}/api/channels/gmail/oauth/callback` : undefined,
@@ -440,13 +451,15 @@ export async function processInboundMessage(m: InboundMessage) {
     });
   }
   const direction = m.direction ?? "INBOUND";
+  let messageId: string;
   try {
-    await prisma.message.create({
+    ({ id: messageId } = await prisma.message.create({
+      select: { id: true },
       data: {
         conversationId: conv.id, direction, kind: m.kind ?? "TEXT", body: m.body,
         attachments: m.attachments as Prisma.InputJsonValue | undefined, status: direction === "INBOUND" ? "RECEIVED" : "LOGGED", externalId: m.externalEventId, createdAt: m.timestamp,
       },
-    });
+    }));
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return { duplicate: true, conversationId: conv.id };
     throw e;
@@ -454,7 +467,7 @@ export async function processInboundMessage(m: InboundMessage) {
   conv = await prisma.conversation.update({
     where: { id: conv.id },
     data: {
-      ...(direction === "INBOUND" ? { unreadCount: { increment: 1 } } : {}),
+      ...(direction === "INBOUND" ? { unreadCount: { increment: 1 }, lastInboundAt: m.timestamp } : {}),
       lastMessageAt: m.timestamp, lastMessagePreview: m.body.slice(0, 160),
       ...(direction === "INBOUND" ? { status: conv.status === "RESOLVED" || conv.status === "CLOSED" ? "OPEN" : conv.status } : {}),
       leadId: conv.leadId ?? lead.id, ...(m.subject ? { subject: m.subject } : {}),
@@ -463,6 +476,14 @@ export async function processInboundMessage(m: InboundMessage) {
     },
   });
   await logActivity(prisma, lead.id, null, m.kind === "CALL_LOG" ? "CALL" : "MESSAGE", `${m.kind === "CALL_LOG" ? "Call" : "Message"} ${direction === "INBOUND" ? "received" : "recorded"} via ${m.channel.toLowerCase()}`, { metadata: { conversationId: conv.id } });
+  // "STOP" (and its equivalents) from the patient is a permanent opt-out of automated messages.
+  if (direction === "INBOUND" && isStopMessage(m.body)) await optOutPatient(patientId, `inbound ${m.channel.toLowerCase()}: "${m.body.trim().slice(0, 40)}"`);
+  else if (direction === "INBOUND" && m.kind !== "CALL_LOG") {
+    // Any reply stops automatic follow-ups and reopens a Dormant/Dead lead; then the AI reads the message.
+    await onPatientReply(lead).catch((err) => logger.error({ error: (err as Error).message }, "Follow-up cancellation failed"));
+    const fresh = await prisma.lead.findUnique({ where: { id: lead.id }, select: { id: true, patientId: true, aiMode: true, aiPausedAt: true } });
+    if (fresh) await queueInboundForAi(messageId, fresh);
+  }
   await touchSync(m.channel);
 
   realtime.conversationEvent(isNewConversation ? "conversation:new" : "message:new", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: lead.ownerId });
@@ -700,7 +721,10 @@ export async function sendViaChannel(
     }
   } catch (e) {
     await markLog(log.id, "FAILED", (e as Error).message);
-    return prisma.message.update({ where: { id: msg.id }, data: { status: "FAILED", errorMessage: (e as Error).message.slice(0, 500) } });
+    const failed = await prisma.message.update({ where: { id: msg.id }, data: { status: "FAILED", errorMessage: (e as Error).message.slice(0, 500) } });
+    // A 4xx from the provider means it was not sent. A network error or 5xx may still have delivered it.
+    const uncertain = !(e instanceof IntegrationError && e.status !== undefined && e.status < 500);
+    return Object.assign(failed, { uncertain });
   }
 }
 
