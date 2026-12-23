@@ -159,6 +159,21 @@ export async function channelHistoryImportStatus(req: Request, res: Response) {
   if (!row) throw ApiError.notFound("Import");
   ok(res, row);
 }
+/** The latest import of each kind for a channel (chats / emails, ad leads), shown in Settings with its warnings. */
+export async function latestChannelImports(req: Request, res: Response) {
+  const channel = channelParam(req);
+  const rows = await prisma.integrationLog.findMany({
+    where: { channel, eventType: "history.import" }, orderBy: { createdAt: "desc" }, take: 30,
+    select: { id: true, status: true, payload: true, error: true, createdAt: true, processedAt: true },
+  });
+  const kindOf = (p: unknown) => String((p as { kind?: string } | null)?.kind ?? "chats");
+  const latest: Record<string, (typeof rows)[number]> = {};
+  for (const r of rows) {
+    const k = kindOf(r.payload);
+    if (!latest[k]) latest[k] = { ...r, payload: r.payload && typeof r.payload === "object" ? { ...(r.payload as object), raw: undefined } : r.payload };
+  }
+  ok(res, latest);
+}
 export async function disconnectChannel(req: Request, res: Response) {
   const channel = channelParam(req);
   const result = await integrations.disconnect(channel);

@@ -14,6 +14,16 @@ export const listConversationsSchema = z.object({
 export const sendMessageSchema = z.object({
   body: z.string().trim().max(10000).default(""),
   kind: z.enum(["REPLY", "NOTE", "CALL_LOG"]).default("REPLY"),
+  /** Email replies: recipient and subject (default: the conversation's). */
+  to: z.preprocess((v) => (v === "" ? undefined : v), z.string().trim().toLowerCase().email().max(254).optional()),
+  subject: z.string().trim().max(300).optional(),
+});
+
+/** A new email to any address, from the inbox. Sent as multipart so files can be attached. */
+export const composeEmailSchema = z.object({
+  to: z.string().trim().toLowerCase().email().max(254),
+  subject: z.string().trim().min(1, "Subject is required").max(300),
+  body: z.string().trim().max(10000).default(""),
 });
 
 export const conversationStatusSchema = z.object({ status: z.enum(["OPEN", "PENDING", "RESOLVED", "CLOSED"]) });

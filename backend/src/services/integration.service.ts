@@ -288,7 +288,13 @@ async function ensureOpenLead(patientId: string, channel: Channel, enquiry: stri
  * pointer backwards. New history-only threads are filed as RESOLVED so they do not flood the open queue;
  * a later live message reopens them and links the patient and lead as usual.
  */
-export async function storeHistoricalMessage(m: InboundMessage) {
+const PLACEHOLDER_BODY = /^\[[^\]\n]{1,200}\]$/; // "[image]": the text was withheld when the message was stored
+
+/**
+ * Returns true when the message was stored, "upgraded" when it was already stored without its text (Meta
+ * withheld it, e.g. before Advanced Access) and the text is now filled in, false when it was already there.
+ */
+export async function storeHistoricalMessage(m: InboundMessage): Promise<boolean | "upgraded"> {
   let conv = await prisma.conversation.findUnique({ where: { channel_externalThreadId: { channel: m.channel, externalThreadId: m.threadId } } });
   if (!conv) {
     const phone = normalizePhone(m.phone);
@@ -318,8 +324,13 @@ export async function storeHistoricalMessage(m: InboundMessage) {
       },
     });
   } catch (e) {
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return false;
-    throw e;
+    if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")) throw e;
+    // Same message id: never a second copy. Fill in text that Meta withheld the first time.
+    if (PLACEHOLDER_BODY.test(m.body)) return false;
+    const old = await prisma.message.findUnique({ where: { conversationId_externalId: { conversationId: conv.id, externalId: m.externalEventId } }, select: { id: true, body: true } });
+    if (!old || !PLACEHOLDER_BODY.test(old.body)) return false;
+    await prisma.message.update({ where: { id: old.id }, data: { body: m.body, kind: m.kind ?? "TEXT" } });
+    return "upgraded";
   }
   if (conv.lastMessageAt < m.timestamp) {
     await prisma.conversation.updateMany({
@@ -374,7 +385,7 @@ export async function createLeadsForImportedChats(channel: Channel, opts: { incl
 export async function importWhatsAppHistory(messages: InboundMessage[]) {
   let stored = 0;
   for (const m of messages) {
-    if (await storeHistoricalMessage({ ...m, timestamp: new Date(m.timestamp), historical: true })) stored++;
+    if ((await storeHistoricalMessage({ ...m, timestamp: new Date(m.timestamp), historical: true })) === true) stored++;
   }
   if (messages.length) await touchSync("WHATSAPP");
   if (stored) await createLeadsForImportedChats("WHATSAPP");
@@ -491,16 +502,38 @@ export async function processInboundMessage(m: InboundMessage) {
   return { duplicate: false, conversationId: conv.id, leadId: lead.id };
 }
 
+/** Lead sources for Lead Ads, by placement: Instagram placements are "Instagram Ads". Created when missing. */
+export const AD_SOURCE_NAME: Record<"FACEBOOK" | "INSTAGRAM", string> = { FACEBOOK: "Facebook / Meta Ads", INSTAGRAM: "Instagram Ads" };
+const META_AUTO_SOURCES = ["Facebook / Meta Ads", "Instagram Ads", "Instagram", "Facebook"];
+
+async function adSourceId(channel: Channel) {
+  if (channel !== "FACEBOOK" && channel !== "INSTAGRAM") return undefined;
+  const src = await prisma.leadSource.upsert({ where: { name: AD_SOURCE_NAME[channel] }, update: {}, create: { name: AD_SOURCE_NAME[channel], channel } });
+  return src.id;
+}
+
+/**
+ * Files an existing Lead Ads lead under the placement Meta reports (fb / ig). A source someone set by hand
+ * (anything other than the automatic Meta sources) is kept. Returns true when the lead was changed.
+ */
+export async function applyLeadPlacement(leadId: string, channel: "FACEBOOK" | "INSTAGRAM") {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { channel: true, source: { select: { id: true, name: true } } } });
+  if (!lead || !["FACEBOOK", "INSTAGRAM"].includes(lead.channel)) return false;
+  if (lead.source && !META_AUTO_SOURCES.includes(lead.source.name)) return false;
+  const sourceId = await adSourceId(channel);
+  if (lead.channel === channel && lead.source?.id === sourceId) return false;
+  await prisma.lead.update({ where: { id: leadId }, data: { channel, sourceId } });
+  return true;
+}
+
 /** silent: imported earlier leads – no "new lead" notification, and the lead keeps its submission date. */
 export async function processInboundLead(l: InboundLead, opts: { silent?: boolean } = {}) {
+  const isAd = l.externalRef.startsWith("fb-leadgen:") && (l.channel === "FACEBOOK" || l.channel === "INSTAGRAM");
   const existing = await prisma.lead.findUnique({ where: { externalRef: l.externalRef } });
   if (existing) {
-    // Earlier imports filed every ad lead under Facebook; move Instagram-placement leads to Instagram.
-    if (existing.channel !== l.channel && ["FACEBOOK", "INSTAGRAM"].includes(existing.channel)) {
-      const src = await prisma.leadSource.findFirst({ where: { channel: l.channel, isActive: true }, orderBy: { createdAt: "asc" } });
-      await prisma.lead.update({ where: { id: existing.id }, data: { channel: l.channel, sourceId: src?.id ?? null } });
-    }
-    return { duplicate: true, leadId: existing.id };
+    // Earlier imports filed every ad lead under Facebook: file it under the placement Meta reports.
+    const updated = isAd ? await applyLeadPlacement(existing.id, l.channel as "FACEBOOK" | "INSTAGRAM") : false;
+    return { duplicate: true, leadId: existing.id, updated };
   }
   let campaignId: string | null = null;
   if (l.campaignExternalId) {
@@ -513,14 +546,15 @@ export async function processInboundLead(l: InboundLead, opts: { silent?: boolea
   }
   const patient = await findOrCreatePatient({ contactName: l.fullName, phone: l.phone, email: l.email });
   if (l.country && !patient.country) await prisma.patient.update({ where: { id: patient.id }, data: { country: l.country } });
-  const lead = await createLead(null, { patientId: patient.id, channel: l.channel, campaignId, enquiry: l.enquiry, allowDuplicate: true, externalRef: l.externalRef });
+  const sourceId = isAd ? await adSourceId(l.channel) : undefined;
+  const lead = await createLead(null, { patientId: patient.id, channel: l.channel, ...(sourceId ? { sourceId } : {}), campaignId, enquiry: l.enquiry, allowDuplicate: true, externalRef: l.externalRef });
   if (opts.silent) {
     if (l.submittedAt) await prisma.lead.update({ where: { id: lead.id }, data: { createdAt: l.submittedAt } });
   } else {
-    await notifyPermissionHolders("leads.assign", { type: "lead.new", title: "New Meta Lead Ad submission", body: `${lead.patient.fullName} (${lead.code})`, link: `/leads/${lead.id}` });
+    await notifyPermissionHolders("leads.assign", { type: "lead.new", title: l.channel === "INSTAGRAM" ? "New Instagram Ads lead" : "New Meta Lead Ad submission", body: `${lead.patient.fullName} (${lead.code})`, link: `/leads/${lead.id}` });
   }
   await touchSync(l.channel);
-  return { duplicate: false, leadId: lead.id };
+  return { duplicate: false, leadId: lead.id, updated: false };
 }
 
 export async function applyStatusUpdates(updates: StatusUpdate[]) {
@@ -615,8 +649,41 @@ export async function importFormLeadEmail(l: FormLead, opts: { silent?: boolean 
   const log = await recordInbound("WEBSITE", "website.lead", l.externalRef, l);
   if (!log) return false;
   let created = false;
-  await runLogged(log.id, async () => { created = !(await handleWebsiteLead(l, opts)).duplicate; });
+  await runLogged(log.id, async () => {
+    const r = await handleWebsiteLead(l, opts);
+    created = !r.duplicate;
+    if (created) await showFormLeadInGmail(r.leadId, l, opts);
+  });
   return created;
+}
+
+/**
+ * Files a website-form email in the Gmail inbox as a conversation with the patient, linked to the new lead, so
+ * the team can reply to the patient by email straight away. Needs the patient's email address.
+ */
+async function showFormLeadInGmail(leadId: string, l: FormLead, opts: { silent?: boolean }) {
+  if (!l.source?.body) return;
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, include: { patient: { select: { id: true, fullName: true, email: true } } } });
+  const handle = lead?.patient.email || l.email;
+  if (!lead || !handle) return;
+  const timestamp = new Date(l.source.timestamp);
+  const subject = (l.source.subject ?? "").replace(/^\W*\[\s*new\s+(lead|enquiry|inquiry)\s*\]\s*/i, "").trim() || `Your enquiry with LWE (${lead.code})`;
+  const preview = `Website enquiry: ${l.source.body}`.slice(0, 160);
+  const conv = await prisma.conversation.upsert({
+    where: { channel_externalThreadId: { channel: "GMAIL", externalThreadId: `new:${handle}:${lead.code}` } },
+    update: {},
+    create: {
+      channel: "GMAIL", externalThreadId: `new:${handle}:${lead.code}`, patientId: lead.patientId, leadId: lead.id,
+      contactName: lead.patient.fullName, contactHandle: handle, subject, assignedToId: lead.ownerId,
+      status: opts.silent ? "RESOLVED" : "OPEN", unreadCount: opts.silent ? 0 : 1,
+      lastMessageAt: timestamp, lastInboundAt: timestamp, lastMessagePreview: preview,
+    },
+  });
+  await prisma.message.create({
+    data: { conversationId: conv.id, direction: "INBOUND", kind: "EMAIL", body: `Website enquiry form\n\n${l.source.body}`, status: "RECEIVED", externalId: l.externalRef, createdAt: timestamp },
+  }).catch((e) => { if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")) throw e; });
+  await touchSync("GMAIL");
+  if (!opts.silent) realtime.conversationEvent("conversation:new", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: lead.ownerId });
 }
 
 export async function handleGmailPush(historyId: string) {
@@ -626,8 +693,9 @@ export async function handleGmailPush(historyId: string) {
   const conn = await prisma.channelConnection.findUniqueOrThrow({ where: { channel: "GMAIL" } });
   const cfg = (conn.config ?? {}) as { lastHistoryId?: string };
   const start = cfg.lastHistoryId ?? historyId;
-  const { messages, latestHistoryId } = await fetchGmailHistory(creds, start);
+  const { messages, formLeads, latestHistoryId } = await fetchGmailHistory(creds, start);
   for (const m of messages) await processInboundMessage(m);
+  for (const l of formLeads) await importFormLeadEmail(l);
   await prisma.channelConnection.update({ where: { channel: "GMAIL" }, data: { config: { ...cfg, lastHistoryId: latestHistoryId } } });
 }
 
@@ -703,8 +771,12 @@ export async function sendViaChannel(
   body: string,
   files?: OutboundAttachment[],
   attachmentRefs?: Prisma.InputJsonValue,
+  /** Email only: recipient and subject typed by the user instead of the conversation's. */
+  email?: { to?: string; subject?: string },
 ) {
   const conv = await prisma.conversation.findUniqueOrThrow({ where: { id: conversationId } });
+  const emailTo = conv.channel === "GMAIL" ? email?.to?.trim() || conv.contactHandle : conv.contactHandle;
+  const emailSubject = conv.channel === "GMAIL" && email?.subject?.trim() ? email.subject.trim() : conv.subject;
   const adapter = getAdapter(conv.channel);
   if (!adapter?.send) throw ApiError.badRequest(`Sending messages is not supported for ${conv.channel.toLowerCase()}`);
   if (files?.length && !["WHATSAPP", "GMAIL"].includes(conv.channel)) {
@@ -727,7 +799,7 @@ export async function sendViaChannel(
   });
   const log = await prisma.integrationLog.create({ data: { channel: conv.channel, direction: "OUTBOUND", eventType: "message.send", payload: { messageId: msg.id, conversationId } } });
   try {
-    const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: conv.contactHandle, subject: conv.subject }, body, files);
+    const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: emailTo, subject: emailSubject, exactSubject: !!email?.subject?.trim() }, body, files);
     await markLog(log.id, "PROCESSED");
     try {
       return await prisma.message.update({ where: { id: msg.id }, data: { status: "SENT", externalId: r.externalId ?? null } });

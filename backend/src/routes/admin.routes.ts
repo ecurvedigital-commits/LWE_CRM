@@ -28,6 +28,7 @@ adminRoutes.post("/channels/:channel/verify", requirePermission("channels.manage
 adminRoutes.post("/channels/gmail/create-leads", requirePermission("channels.manage"), c.createGmailLeads);
 adminRoutes.post("/channels/facebook/import-leads", requirePermission("channels.manage"), c.importFacebookLeads);
 adminRoutes.post("/channels/:channel/import-history", requirePermission("channels.manage"), c.importChannelHistory);
+adminRoutes.get("/channels/:channel/import-history", requirePermission("channels.manage"), c.latestChannelImports);
 adminRoutes.get("/channels/:channel/import-history/:logId", requirePermission("channels.manage"), c.channelHistoryImportStatus);
 adminRoutes.delete("/channels/:channel", requirePermission("channels.manage"), c.disconnectChannel);
 adminRoutes.get("/integration-logs", requirePermission("channels.manage"), c.integrationLogs);

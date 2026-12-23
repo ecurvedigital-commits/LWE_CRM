@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, FileText, Lock, MessageSquare, Paperclip, PhoneCall, RotateCw, Search, Send, StickyNote, UserRound, X,
+  AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, FileText, Lock, MessageSquare, Paperclip, PenSquare, PhoneCall, RotateCw, Search, Send, StickyNote, UserRound, X,
 } from "lucide-react";
-import { Avatar, Badge, Button, Card, cx, EmptyState, ErrorState, Input, Select, Skeleton, Tabs, Textarea } from "../../components/ui";
+import { Avatar, Badge, Button, Card, cx, EmptyState, ErrorState, Field, Input, Modal, Select, Skeleton, Tabs, Textarea } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
 import { LeadStatusBadge } from "../../components/StatusBadge";
 import { CHANNELS, DASHBOARD_CHANNELS } from "../../constants/crm";
@@ -18,6 +18,57 @@ import { FollowUpModal } from "../leads/LeadActions";
 
 const STATUS_TONE = { OPEN: "emerald", PENDING: "amber", RESOLVED: "slate", CLOSED: "gray" };
 
+/** A new email to any address: recipient, subject and message, sent from the connected Gmail inbox. */
+function ComposeEmailModal({ open, onClose, onSent }) {
+  const toast = useToast();
+  const [to, setTo] = useState("");
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  const [files, setFiles] = useState([]);
+  const [sending, setSending] = useState(false);
+  const fileRef = useRef(null);
+  useEffect(() => { if (open) { setTo(""); setSubject(""); setBody(""); setFiles([]); } }, [open]);
+  const validTo = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(to.trim());
+  const send = async () => {
+    const fd = new FormData();
+    fd.append("to", to.trim());
+    fd.append("subject", subject.trim());
+    fd.append("body", body.trim());
+    files.forEach((f) => fd.append("files", f));
+    setSending(true);
+    try {
+      const m = await api.post("/conversations/email", fd);
+      if (m.status === "FAILED") toast.error(`Email not delivered: ${m.errorMessage}`);
+      else toast.success("Email sent.");
+      onSent(m.conversationId);
+    } catch (e) { toast.error(e); } finally { setSending(false); }
+  };
+  return (
+    <Modal open={open} onClose={onClose} title="New email" subtitle="Sent from the connected Gmail inbox." footer={(
+      <>
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button variant="primary" icon={Send} loading={sending} disabled={!validTo || !subject.trim() || (!body.trim() && !files.length)} onClick={send}>Send email</Button>
+      </>
+    )}>
+      <div className="space-y-3">
+        <Field label="To (client email)" required><Input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="patient@example.com" autoFocus /></Field>
+        <Field label="Subject" required><Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Your treatment enquiry" maxLength={300} /></Field>
+        <Field label="Message" required><Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={9} placeholder="Write your email…" /></Field>
+        <div>
+          <input ref={fileRef} type="file" multiple hidden onChange={(e) => { setFiles((fs) => [...fs, ...e.target.files].slice(0, 5)); e.target.value = ""; }} />
+          <Button size="sm" variant="ghost" icon={Paperclip} onClick={() => fileRef.current?.click()}>Attach files</Button>
+          <span className="ml-2 text-xs text-slate-400">Only for clients already in the CRM (saved to their documents).</span>
+          {files.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {files.map((f, i) => <span key={i} className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-xs">{f.name}<button onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))} aria-label="Remove"><X className="h-3 w-3" /></button></span>)}
+            </div>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
   // "All" is the default: imported earlier chats are filed as resolved and must still be visible.
   const [filter, setFilter] = useState("everything");
@@ -26,13 +77,19 @@ function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
   const [page, setPage] = useState(1);
   const search = useDebounce(q, 300);
   const { inboxCounts } = useRealtime();
+  const { can } = useAuth();
+  const [composing, setComposing] = useState(false);
   useEffect(() => { setPage(1); }, [filter, chan, search]);
   const params = { channel: channel ?? chan, search, page, pageSize: 100, _r: refreshKey, ...(filter === "unread" ? { unread: true } : filter === "mine" ? { assigned: "me" } : filter === "unassigned" ? { assigned: "unassigned" } : filter === "resolved" ? { status: "RESOLVED" } : filter === "all" ? { status: "ACTIVE" } : {}) };
   const { data, meta, loading, error, reload } = useApi("/conversations", params);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="space-y-2.5 border-b border-slate-100 p-3">
-        <Input icon={Search} placeholder="Search conversations…" value={q} onChange={(e) => setQ(e.target.value)} className="h-9" />
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1"><Input icon={Search} placeholder="Search conversations…" value={q} onChange={(e) => setQ(e.target.value)} className="h-9" /></div>
+          {(!channel || channel === "GMAIL") && can("inbox.reply") && <Button size="sm" variant="primary" icon={PenSquare} onClick={() => setComposing(true)} title="Write a new email">Compose</Button>}
+        </div>
+        <ComposeEmailModal open={composing} onClose={() => setComposing(false)} onSent={(cid) => { setComposing(false); reload(); if (cid) onSelect(cid); }} />
         <Tabs value={filter} onChange={setFilter} className="w-full" tabs={[
           { key: "everything", label: "All" }, { key: "all", label: "Active" }, { key: "unread", label: "Unread", count: channel ? undefined : inboxCounts?.unreadConversations },
           { key: "mine", label: "Mine" }, { key: "unassigned", label: "Unassigned" }, { key: "resolved", label: "Resolved" },
@@ -166,10 +223,15 @@ function Thread({ id, onBack, onChanged }) {
   const [sending, setSending] = useState(false);
   const [calling, setCalling] = useState(false);
   const [followUp, setFollowUp] = useState(false);
+  const [emailTo, setEmailTo] = useState("");
+  const [emailSubject, setEmailSubject] = useState("");
+  const [subjectEdited, setSubjectEdited] = useState(false);
   const endRef = useRef(null);
   const fileRef = useRef(null);
 
   useEffect(() => { setMode("REPLY"); setText(""); setFiles([]); }, [id]);
+  // Email replies go to the conversation's address with its subject unless the user changes them.
+  useEffect(() => { setEmailTo(conv?.contactHandle ?? ""); setEmailSubject(conv?.subject ?? ""); setSubjectEdited(false); }, [conv?.id, conv?.contactHandle, conv?.subject]);
   useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [messages]);
   useRealtimeEvent(["message:new", "conversation:updated"], (p) => { if (p.conversationId === id) setRefreshKey((k) => k + 1); });
 
@@ -177,11 +239,16 @@ function Thread({ id, onBack, onChanged }) {
   if (!conv) return <div className="p-6"><Skeleton className="h-full min-h-[300px]" /></div>;
 
   const replyBlocked = mode === "REPLY" && !conv.channelConnected;
+  const isEmailReply = conv.channel === "GMAIL" && mode === "REPLY";
   const send = async () => {
     if (!text.trim() && !files.length) return;
     const fd = new FormData();
     fd.append("body", text.trim());
     fd.append("kind", mode);
+    if (isEmailReply) {
+      if (emailTo.trim() && emailTo.trim().toLowerCase() !== (conv.contactHandle ?? "").toLowerCase()) fd.append("to", emailTo.trim());
+      if (subjectEdited && emailSubject.trim()) fd.append("subject", emailSubject.trim());
+    }
     files.forEach((f) => fd.append("files", f));
     setSending(true);
     try {
@@ -279,6 +346,14 @@ function Thread({ id, onBack, onChanged }) {
                 {files.length > 0 && (
                   <div className="mb-2 flex flex-wrap gap-1.5">
                     {files.map((f, i) => <span key={i} className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-xs">{f.name}<button onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))} aria-label="Remove"><X className="h-3 w-3" /></button></span>)}
+                  </div>
+                )}
+                {isEmailReply && (
+                  <div className="mb-2 grid gap-2 sm:grid-cols-2">
+                    <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-2.5"><span className="text-xs font-semibold text-slate-500">To</span>
+                      <input type="email" value={emailTo} onChange={(e) => setEmailTo(e.target.value)} placeholder="client@example.com" className="h-9 min-w-0 flex-1 bg-transparent text-sm focus:outline-none" aria-label="To" /></label>
+                    <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-2.5"><span className="text-xs font-semibold text-slate-500">Subject</span>
+                      <input value={emailSubject} onChange={(e) => { setEmailSubject(e.target.value); setSubjectEdited(true); }} placeholder="Subject" maxLength={300} className="h-9 min-w-0 flex-1 bg-transparent text-sm focus:outline-none" aria-label="Subject" /></label>
                   </div>
                 )}
                 {conv.channel === "WHATSAPP" && files.length > 0 && <p className="mb-1 text-xs text-slate-500">WhatsApp supports one image or document per message.</p>}

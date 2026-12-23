@@ -14,6 +14,8 @@ export interface FormLead {
   enquiry?: string;
   notes?: string;
   externalRef: string;
+  /** The form email itself, shown in the Gmail inbox next to the lead. */
+  source?: { subject?: string | null; body: string; timestamp: Date | string };
 }
 
 const SUBJECT = /\[\s*new\s+(?:lead|enquiry|inquiry)\s*\]|^\W*new\s+(?:lead|enquiry|inquiry)\b|new\s+patient\s+consultation\s+request/i;

@@ -106,7 +106,7 @@ export async function sendMessage(req: Request, res: Response) {
   const files = (req.files as Express.Multer.File[] | undefined) ?? [];
   try {
     const conv = await getConversation(req.user!, req.params.id as string);
-    const { body, kind } = res.locals.body as { body: string; kind: "REPLY" | "NOTE" | "CALL_LOG" };
+    const { body, kind, to, subject } = res.locals.body as { body: string; kind: "REPLY" | "NOTE" | "CALL_LOG"; to?: string; subject?: string };
     if (!body && !files.length) throw ApiError.badRequest("Message cannot be empty");
     if (kind === "REPLY" && files.length && !["WHATSAPP", "GMAIL", "FACEBOOK", "INSTAGRAM", "PHONE"].includes(conv.channel)) {
       throw ApiError.badRequest("Attachments cannot be sent on this channel. Attach files to an internal note instead.");
@@ -137,7 +137,12 @@ export async function sendMessage(req: Request, res: Response) {
         body,
         files.map((f) => ({ path: f.path, name: f.originalname, mimeType: f.mimetype, size: f.size })),
         attachments as Prisma.InputJsonValue | undefined,
+        conv.channel === "GMAIL" ? { to, subject } : undefined,
       );
+      // The recipient / subject typed for this email become the conversation's for the next reply.
+      if (conv.channel === "GMAIL" && message.status !== "FAILED" && ((to && to !== conv.contactHandle) || (subject && subject !== conv.subject))) {
+        await prisma.conversation.update({ where: { id: conv.id }, data: { ...(to ? { contactHandle: to } : {}), ...(subject ? { subject } : {}) } });
+      }
     }
 
     const isCustomerFacing = message.kind !== "INTERNAL_NOTE";
@@ -158,6 +163,38 @@ export async function sendMessage(req: Request, res: Response) {
       const kept = await prisma.patientDocument.findUnique({ where: { storageKey: f.filename } });
       if (!kept) removeFile(f.filename);
     }
+    throw e;
+  }
+}
+
+/**
+ * A new email from the inbox to any address. The conversation is linked to the patient with that email (and
+ * their open lead) when there is one; the email is then sent like any reply.
+ */
+export async function composeEmail(req: Request, res: Response) {
+  const { to, subject, body } = res.locals.body as { to: string; subject: string; body: string };
+  const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+  if (!body && !files.length) throw ApiError.badRequest("Write a message or attach a file");
+  const patient = await prisma.patient.findFirst({ where: { email: { equals: to, mode: "insensitive" } }, select: { id: true, fullName: true } });
+  if (files.length && !patient) {
+    for (const f of files) removeFile(f.filename);
+    throw ApiError.badRequest("Attachments can only be sent to a patient already in the CRM (they are saved to the patient's documents)");
+  }
+  const lead = patient
+    ? await prisma.lead.findFirst({ where: { patientId: patient.id, deletedAt: null }, orderBy: { createdAt: "desc" }, select: { id: true, ownerId: true } })
+    : null;
+  const conv = await prisma.conversation.create({
+    data: {
+      channel: "GMAIL", externalThreadId: `new:${to}:${Date.now().toString(36)}`, patientId: patient?.id ?? null, leadId: lead?.id ?? null,
+      contactName: patient?.fullName ?? to, contactHandle: to, subject, assignedToId: req.user!.id,
+    },
+  });
+  req.params.id = conv.id;
+  res.locals.body = { body, kind: "REPLY", to, subject };
+  try {
+    await sendMessage(req, res);
+  } catch (e) {
+    await prisma.conversation.delete({ where: { id: conv.id } }).catch(() => undefined); // nothing was sent: no empty thread
     throw e;
   }
 }

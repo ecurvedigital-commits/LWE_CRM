@@ -15,6 +15,7 @@ export const LEAD_SOURCES: { name: string; channel: Channel }[] = [
   { name: "WhatsApp", channel: "WHATSAPP" },
   { name: "Instagram", channel: "INSTAGRAM" },
   { name: "Facebook / Meta Ads", channel: "FACEBOOK" },
+  { name: "Instagram Ads", channel: "INSTAGRAM" },
   { name: "Gmail", channel: "GMAIL" },
   { name: "Phone", channel: "PHONE" },
   { name: "Website", channel: "WEBSITE" },

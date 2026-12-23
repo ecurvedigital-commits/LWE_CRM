@@ -70,6 +70,8 @@ export interface OutboundTarget {
   threadId: string;
   contactHandle?: string | null;
   subject?: string | null;
+  /** Send the subject exactly as given (no "Re:"): the user typed it, or this email starts a new thread. */
+  exactSubject?: boolean;
 }
 
 export interface OutboundAttachment {

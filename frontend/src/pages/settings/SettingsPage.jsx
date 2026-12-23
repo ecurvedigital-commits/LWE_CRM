@@ -232,8 +232,40 @@ function WhatsAppConnectBox({ conn, onChanged }) {
 // Phone (Twilio Voice) is hidden for now: phone leads are entered manually from the Phone Leads page.
 const HIDDEN_CHANNELS = ["PHONE"];
 
+/** One line describing an import run, from its saved result. */
+function importSummary(channel, kind, p = {}) {
+  if (kind === "leads") {
+    return `Found ${p.leads ?? 0} leads in ${p.forms ?? 0} lead forms and added ${p.imported ?? 0} new leads${p.instagram ? ` (${p.instagram} from Instagram Ads)` : ""}.${p.alreadyInCrm ? ` ${p.alreadyInCrm} were already in the CRM.` : ""}${p.sourceFixed ? ` Moved ${p.sourceFixed} existing leads to their real source (Instagram Ads / Facebook).` : ""}`;
+  }
+  if (kind === "email-leads") return `Created ${p.leadsCreated ?? 0} leads from imported emails.`;
+  const noun = channel === "GMAIL" ? "email threads" : "chats";
+  return `Found ${p.conversations ?? 0} ${noun} and imported ${p.messages ?? 0} new messages.${p.alreadyInCrm ? ` ${p.alreadyInCrm} were already in the CRM.` : ""}${p.upgraded ? ` Filled in the text of ${p.upgraded} messages Meta had withheld before.` : ""}${p.withoutContent ? ` ${p.withoutContent} message text withheld by Meta.` : ""}${p.leadsCreated ? ` Created ${p.leadsCreated} leads.` : ""}${p.websiteLeads ? ` Added ${p.websiteLeads} website-form leads.` : ""}`;
+}
+
+const IMPORT_LABEL = { chats: "Last chat import", "email-leads": "Last leads-from-emails run", leads: "Last ad leads import" };
+
+/** The saved result of the latest imports of a channel, with Meta's warnings, so it stays visible after the toast. */
+function LastImports({ channel, imports }) {
+  const entries = Object.entries(imports ?? {});
+  if (!entries.length) return null;
+  return (
+    <div className="space-y-2">
+      {entries.map(([kind, r]) => (
+        <div key={kind} className="rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs text-slate-600">
+          <p className="font-semibold text-slate-700">{IMPORT_LABEL[kind] ?? (channel === "GMAIL" ? "Last email import" : "Last import")} · {timeAgo(r.processedAt ?? r.createdAt)}
+            {r.status === "FAILED" ? <span className="ml-1 text-rose-600">failed</span> : r.status !== "PROCESSED" ? <span className="ml-1 text-amber-600">running…</span> : null}</p>
+          {r.status === "FAILED" ? <p className="mt-0.5 text-rose-700">{r.error}</p> : r.status === "PROCESSED" && <p className="mt-0.5">{importSummary(channel, kind, r.payload ?? {})}</p>}
+          {(r.payload?.warnings ?? []).map((w) => <p key={w} className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-amber-800">{w}</p>)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ChannelCard({ conn, onChanged }) {
   const toast = useToast();
+  const hasImports = ["FACEBOOK", "INSTAGRAM", "GMAIL"].includes(conn.channel) && conn.status === "CONNECTED";
+  const { data: lastImports, reload: reloadImports } = useApi(`/channels/${conn.channel}/import-history`, undefined, { enabled: hasImports });
   const [values, setValues] = useState({});
   const [busy, setBusy] = useState("");
   const [confirm, setConfirm] = useState(false);
@@ -267,14 +299,12 @@ function ChannelCard({ conn, onChanged }) {
         await new Promise((r) => setTimeout(r, 4000));
         const s = await api.get(`/channels/${conn.channel}/import-history/${logId}`);
         if (s.status === "PROCESSED") {
-          const p = s.payload ?? {};
-          const hidden = p.withoutContent ? ` Meta withheld the text of ${p.withoutContent} messages (needs Advanced Access).` : "";
-          const known = p.alreadyInCrm ? ` ${p.alreadyInCrm} were already in the CRM.` : "";
-          toast.success(`Found ${p.conversations ?? 0} ${conn.channel === "GMAIL" ? "email threads" : "chats"} and imported ${p.messages ?? 0} new messages.${known}${p.leadsCreated ? ` Created ${p.leadsCreated} leads from these chats.` : ""}${p.websiteLeads ? ` Added ${p.websiteLeads} website-form leads ("[New Lead]" emails) to Leads.` : ""}${hidden} Imported chats are in the inbox under All.`);
+          toast.success(`${importSummary(conn.channel, "chats", s.payload ?? {})} Imported chats are in the inbox under All.${s.payload?.warnings?.length ? " See the warnings on this card." : ""}`);
           break;
         }
         if (s.status === "FAILED") { toast.error(s.error ?? "Import failed", "Import failed"); break; }
       }
+      reloadImports();
       onChanged();
     } catch (e) { toast.error(e); } finally { setBusy(""); }
   };
@@ -288,12 +318,12 @@ function ChannelCard({ conn, onChanged }) {
         await new Promise((r) => setTimeout(r, 4000));
         const s = await api.get(`/channels/FACEBOOK/import-history/${logId}`);
         if (s.status === "PROCESSED") {
-          const p = s.payload ?? {};
-          toast.success(`Found ${p.leads ?? 0} leads in ${p.forms ?? 0} lead forms and added ${p.imported ?? 0} new leads.${p.alreadyInCrm ? ` ${p.alreadyInCrm} were already in the CRM.` : ""} See Leads or the Meta / Facebook page.`);
+          toast.success(`${importSummary("FACEBOOK", "leads", s.payload ?? {})} See Leads or the Meta / Facebook page.`);
           break;
         }
         if (s.status === "FAILED") { toast.error(s.error ?? "Import failed", "Lead import failed"); break; }
       }
+      reloadImports();
       onChanged();
     } catch (e) { toast.error(e); } finally { setBusy(""); }
   };
@@ -309,6 +339,7 @@ function ChannelCard({ conn, onChanged }) {
         if (s.status === "PROCESSED") { toast.success(`Created ${s.payload?.leadsCreated ?? 0} leads from imported emails. See Leads or the Gmail page.`); break; }
         if (s.status === "FAILED") { toast.error(s.error ?? "Failed", "Could not create leads"); break; }
       }
+      reloadImports();
       onChanged();
     } catch (e) { toast.error(e); } finally { setBusy(""); }
   };
@@ -323,6 +354,7 @@ function ChannelCard({ conn, onChanged }) {
         {conn.lastVerifiedAt && <p className="text-xs text-slate-500">Last successful verification: {timeAgo(conn.lastVerifiedAt)}</p>}
         {conn.lastError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{conn.lastError}</p>}
         {(conn.warnings ?? []).map((w) => <p key={w} className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{w}</p>)}
+        {hasImports && <LastImports channel={conn.channel} imports={lastImports} />}
         {conn.channel === "WHATSAPP" && <WhatsAppConnectBox conn={conn} onChanged={onChanged} />}
         {(conn.fields ?? []).filter((f) => mainField(f) && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
           <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />

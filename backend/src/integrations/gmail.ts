@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { providerFetch } from "./http.js";
 import type { ChannelAdapter, Credentials, InboundMessage, OutboundAttachment } from "./types.js";
+import { automatedReason } from "./email-filter.js";
+import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
 import { latestMessageIdInThread, sendSmtp, usesAppPassword, verifyImapSmtp } from "./email-imap.js";
 
 async function accessToken(c: Credentials) {
@@ -62,16 +64,40 @@ function parseFrom(from = "") {
 }
 
 /** Pulls messages added since `startHistoryId` (Gmail push notifications only carry a history id). */
-export async function fetchGmailHistory(c: Credentials, startHistoryId: string): Promise<{ messages: InboundMessage[]; latestHistoryId: string }> {
+function htmlText(part: any): string {
+  if (!part) return "";
+  if (part.mimeType === "text/html" && part.body?.data) {
+    return Buffer.from(part.body.data, "base64url").toString("utf8")
+      .replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi, "\n").replace(/<\/t[dh]>/gi, "\t").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\n{3,}/g, "\n\n");
+  }
+  for (const p of part.parts ?? []) {
+    const t = htmlText(p);
+    if (t) return t;
+  }
+  return "";
+}
+
+export async function fetchGmailHistory(c: Credentials, startHistoryId: string): Promise<{ messages: InboundMessage[]; formLeads: FormLead[]; latestHistoryId: string }> {
   const token = await accessToken(c);
   const hist = await gapi(`history?startHistoryId=${encodeURIComponent(startHistoryId)}&historyTypes=messageAdded&labelId=INBOX`, token);
   const ids = new Set<string>();
   for (const h of hist.history ?? []) for (const m of h.messagesAdded ?? []) ids.add(m.message.id);
   const messages: InboundMessage[] = [];
+  const formLeads: FormLead[] = [];
   for (const id of ids) {
     const msg = await gapi(`messages/${id}?format=full`, token);
     const from = parseFrom(header(msg, "From"));
+    const subject = header(msg, "Subject");
+    const text = (textBody(msg.payload) || htmlText(msg.payload) || msg.snippet || "").trim();
+    // Website-form submissions (often sent from the inbox to itself) become website leads.
+    const formLead = parseFormLeadEmail({ subject, text, messageId: header(msg, "Message-ID") || msg.id, replyTo: parseFrom(header(msg, "Reply-To")).email || undefined, ownAddress: c.address || "" });
+    if (formLead) {
+      formLeads.push({ ...formLead, source: { subject, body: text.slice(0, 20000), timestamp: msg.internalDate ? new Date(Number(msg.internalDate)) : new Date() } });
+      continue;
+    }
     if (c.address && from.email === c.address.toLowerCase()) continue; // our own sent mail
+    // Only people writing to the team: notifications, newsletters, receipts and auto-replies are skipped.
+    if (automatedReason({ fromEmail: from.email, fromName: from.name, subject, body: text, labels: msg.labelIds, header: (n) => header(msg, n) })) continue;
     messages.push({
       channel: "GMAIL",
       externalEventId: msg.id,
@@ -79,14 +105,14 @@ export async function fetchGmailHistory(c: Credentials, startHistoryId: string):
       contactName: from.name,
       contactHandle: from.email,
       email: from.email,
-      subject: header(msg, "Subject"),
-      body: (textBody(msg.payload) || msg.snippet || "").trim().slice(0, 20000),
+      subject,
+      body: text.slice(0, 20000),
       kind: "EMAIL",
       attachments: attachments(msg.payload, msg.id),
       timestamp: msg.internalDate ? new Date(Number(msg.internalDate)) : new Date(),
     });
   }
-  return { messages, latestHistoryId: String(hist.historyId ?? startHistoryId) };
+  return { messages, formLeads, latestHistoryId: String(hist.historyId ?? startHistoryId) };
 }
 
 export async function fetchGmailAttachment(c: Credentials, messageId: string, attachmentId: string) {
@@ -169,7 +195,8 @@ export const gmailAdapter: ChannelAdapter = {
     }
     const token = await accessToken(c);
     if (!to.contactHandle) throw new Error("Recipient email is unknown");
-    const subject = to.subject ? (to.subject.startsWith("Re:") ? to.subject : `Re: ${to.subject}`) : "LWE Medical Tourism";
+    const fresh = to.exactSubject || to.threadId.startsWith("new:");
+    const subject = to.subject ? (fresh || /^re:/i.test(to.subject) ? to.subject : `Re: ${to.subject}`) : "LWE Medical Tourism";
     const recipient = safeHeaderValue(to.contactHandle, "recipient");
     const safeSubject = safeHeaderValue(subject, "subject");
     const headers = [`To: ${recipient}`, `Subject: ${safeSubject}`, "MIME-Version: 1.0"];

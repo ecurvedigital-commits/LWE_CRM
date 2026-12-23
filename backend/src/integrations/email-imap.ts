@@ -2,6 +2,7 @@ import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser, type AddressObject } from "mailparser";
 import nodemailer from "nodemailer";
 import type { Credentials, InboundMessage, OutboundAttachment, OutboundTarget } from "./types.js";
+import { automatedReason } from "./email-filter.js";
 import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
 
 /**
@@ -64,8 +65,9 @@ async function readMessage(c: Credentials, msg: FetchMessageObject, historical: 
   if (!msg.source) return { inbound: null, formLead: null };
   const parsed = await simpleParser(msg.source, { skipHtmlToText: false, skipTextToHtml: true, skipImageLinks: true });
   const messageId = parsed.messageId || (msg.emailId ? `gm-${hex(msg.emailId)}` : `uid-${msg.uid}`);
-  const formLead = parseFormLeadEmail({ subject: parsed.subject, text: textOf(parsed), messageId, replyTo: firstAddress(parsed.replyTo)?.address, ownAddress: c.address! });
-  if (formLead) return { inbound: null, formLead };
+  const text = textOf(parsed);
+  const formLead = parseFormLeadEmail({ subject: parsed.subject, text, messageId, replyTo: firstAddress(parsed.replyTo)?.address, ownAddress: c.address! });
+  if (formLead) return { inbound: null, formLead: { ...formLead, source: { subject: parsed.subject, body: text.slice(0, 20000), timestamp: parsed.date ?? msg.internalDate ?? new Date() } } };
   return { inbound: toInbound(c, parsed, msg, historical), formLead: null };
 }
 
@@ -79,8 +81,11 @@ function toInbound(c: Credentials, parsed: Parsed, msg: FetchMessageObject, hist
   const other = outbound ? firstAddress(parsed.to) : from;
   const otherEmail = other?.address?.toLowerCase();
   if (!otherEmail || otherEmail === me) return null;
-  // Do not let automated mail (bounces, newsletters with List-Unsubscribe) open leads.
-  if (!historical && !outbound && (parsed.headers.has("list-unsubscribe") || /mailer-daemon|no-?reply/i.test(otherEmail))) return null;
+  // Only people writing to the team: notifications, newsletters, receipts and auto-replies never reach the CRM.
+  if (outbound ? automatedReason({ fromEmail: otherEmail }) : automatedReason({
+    fromEmail: otherEmail, fromName: other?.name, subject: parsed.subject, body: textOf(parsed),
+    header: (n) => { const v = parsed.headers.get(n); return v == null ? undefined : typeof v === "string" ? v : JSON.stringify(v); },
+  })) return null;
 
   const messageId = parsed.messageId || (msg.emailId ? `gm-${hex(msg.emailId)}` : `uid-${msg.uid}`);
   const references = ([] as string[]).concat(parsed.references ?? []);
@@ -171,7 +176,8 @@ export async function fetchImapHistory(c: Credentials, days = 90, limit = 2000, 
 /** Replies in the same thread when the latest Message-ID of the conversation can be found. */
 export async function sendSmtp(c: Credentials, to: OutboundTarget, body: string, files: OutboundAttachment[] = [], replyTo?: string) {
   if (!to.contactHandle) throw new Error("Recipient email is unknown");
-  const subject = to.subject ? (/^re:/i.test(to.subject) ? to.subject : `Re: ${to.subject}`) : "LWE Medical Tourism";
+  const fresh = to.exactSubject || to.threadId.startsWith("new:");
+  const subject = to.subject ? (fresh || /^re:/i.test(to.subject) ? to.subject : `Re: ${to.subject}`) : "LWE Medical Tourism";
   const totalBytes = files.reduce((t, f) => t + f.size, 0);
   if (totalBytes > 18 * 1024 * 1024) throw new Error("Email attachments must total 18 MB or less");
   const info = await smtpTransport(c).sendMail({

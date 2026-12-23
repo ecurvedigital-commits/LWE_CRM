@@ -4,13 +4,14 @@ import { requirePermission } from "../middleware/auth.js";
 import { upload } from "../middleware/upload.js";
 import { validate } from "../middleware/validate.js";
 import { idParam } from "../validators/common.js";
-import { conversationAssignSchema, conversationStatusSchema, linkLeadSchema, listConversationsSchema, sendMessageSchema, startConversationSchema } from "../validators/inbox.validators.js";
+import { conversationAssignSchema, conversationStatusSchema, linkLeadSchema, listConversationsSchema, composeEmailSchema, sendMessageSchema, startConversationSchema } from "../validators/inbox.validators.js";
 
 export const conversationRoutes = Router();
 conversationRoutes.use(requirePermission("inbox.read"));
 conversationRoutes.get("/", validate({ query: listConversationsSchema }), c.list);
 conversationRoutes.get("/counts", c.counts);
 conversationRoutes.post("/", requirePermission("inbox.reply"), validate({ body: startConversationSchema }), c.start);
+conversationRoutes.post("/email", requirePermission("inbox.reply"), upload.array("files", 5), validate({ body: composeEmailSchema }), c.composeEmail);
 conversationRoutes.get("/:id", validate({ params: idParam }), c.getOne);
 conversationRoutes.get("/:id/messages", validate({ params: idParam }), c.messages);
 conversationRoutes.post("/:id/messages", requirePermission("inbox.reply"), upload.array("files", 5), validate({ params: idParam, body: sendMessageSchema }), c.sendMessage);
