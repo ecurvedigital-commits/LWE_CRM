@@ -22,6 +22,15 @@ export function conversationScope(user: AuthUser): Prisma.ConversationWhereInput
   return { OR: [{ assignedToId: user.id }, { assignedToId: null }, { lead: { ownerId: user.id } }] };
 }
 
+/**
+ * Gmail threads that are not leads (notifications, newsletters, imported mail nobody answered) stay out of the
+ * inbox lists and counts. A thread shows once it is linked to a lead or the team has written in it. Nothing is
+ * deleted: such a thread appears as soon as it gets a lead (e.g. "Create leads from old emails").
+ */
+const HIDE_GMAIL_NON_LEADS: Prisma.ConversationWhereInput = {
+  NOT: { channel: "GMAIL", leadId: null, messages: { none: { direction: "OUTBOUND" } } },
+};
+
 const convInclude = {
   assignedTo: { select: { id: true, name: true } },
   patient: { select: { id: true, code: true, fullName: true, country: true, phone: true, email: true } },
@@ -36,7 +45,7 @@ async function getConversation(user: AuthUser, id: string) {
 
 export async function list(req: Request, res: Response) {
   const q = res.locals.query;
-  const and: Prisma.ConversationWhereInput[] = [conversationScope(req.user!)];
+  const and: Prisma.ConversationWhereInput[] = [conversationScope(req.user!), HIDE_GMAIL_NON_LEADS];
   if (q.channel) and.push({ channel: q.channel });
   if (q.status === "ACTIVE") and.push({ status: { in: ["OPEN", "PENDING"] } });
   else if (q.status) and.push({ status: q.status });
@@ -64,7 +73,7 @@ export async function list(req: Request, res: Response) {
 }
 
 export async function counts(req: Request, res: Response) {
-  const scope = conversationScope(req.user!);
+  const scope: Prisma.ConversationWhereInput = { AND: [conversationScope(req.user!), HIDE_GMAIL_NON_LEADS] };
   const [byChannel, unread, mine, unassigned] = await Promise.all([
     prisma.conversation.groupBy({ by: ["channel"], where: { ...scope, status: { in: ["OPEN", "PENDING"] } }, _count: { _all: true }, _sum: { unreadCount: true } }),
     prisma.conversation.count({ where: { ...scope, unreadCount: { gt: 0 } } }),

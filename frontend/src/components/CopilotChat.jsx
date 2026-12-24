@@ -189,7 +189,7 @@ export default function CopilotChat() {
             )}
             {chat?.pending && !busy && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
-                <p className="text-xs font-bold uppercase tracking-wide text-amber-700">Confirm this change</p>
+                <p className="text-xs font-bold uppercase tracking-wide text-amber-700">{chat.pending.tool === "send_message" ? "Confirm: this message goes to the patient" : "Confirm this change"}</p>
                 <p className="mt-1 whitespace-pre-line text-sm text-slate-800">{chat.pending.summary}</p>
                 <div className="mt-3 flex gap-2">
                   <button onClick={() => resolve(true)} className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700"><Check className="h-4 w-4" />Confirm</button>

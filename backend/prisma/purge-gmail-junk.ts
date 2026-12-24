@@ -1,10 +1,11 @@
 /**
- * Removes Gmail conversations that automated mail opened before the inbox filter existed (Google alerts,
+ * Hides Gmail conversations that automated mail opened before the inbox filter existed (Google alerts,
  * newsletters, no-reply notifications, auto-acknowledgements). Only threads nobody on the team has replied to
- * are touched. A NEW_LEAD lead opened by such a thread (with no other conversation) is moved to the bin.
+ * are touched. Nothing is deleted: the thread is unlinked from its lead (the inbox hides Gmail threads that are
+ * not leads), and a NEW_LEAD lead opened by such a thread (with no other conversation) is moved to the bin.
  *
- *   npm run db:purge-gmail-junk            – list what would be removed (nothing is changed)
- *   npm run db:purge-gmail-junk -- --apply – remove it
+ *   npm run db:purge-gmail-junk            – list what would be hidden (nothing is changed)
+ *   npm run db:purge-gmail-junk -- --apply – hide it
  */
 import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
@@ -42,14 +43,14 @@ async function main() {
   for (const j of junk) console.log(`  ✗ ${j.label}  [${j.reason}]`);
   console.log(`\n${junk.length} of ${convs.length} Gmail conversations are automated mail; ${binLeads.length} lead(s) they opened: ${binLeads.map((l) => l.code).join(", ") || "none"}`);
   if (!apply) {
-    console.log("Nothing changed. Run again with --apply to remove them.");
+    console.log("Nothing changed. Run again with --apply to hide them.");
     return;
   }
   await prisma.$transaction([
-    prisma.conversation.deleteMany({ where: { id: { in: [...junkIds] } } }),
+    prisma.conversation.updateMany({ where: { id: { in: [...junkIds] } }, data: { leadId: null, unreadCount: 0, status: "RESOLVED" } }),
     prisma.lead.updateMany({ where: { id: { in: binLeads.map((l) => l.id) } }, data: { deletedAt: new Date() } }),
   ]);
-  console.log(`✔ Removed ${junk.length} conversations and moved ${binLeads.length} leads to the bin.`);
+  console.log(`✔ Hid ${junk.length} conversations (none deleted) and moved ${binLeads.length} leads to the bin.`);
 }
 
 main().catch((e) => { console.error(e); process.exit(1); }).finally(() => prisma.$disconnect());

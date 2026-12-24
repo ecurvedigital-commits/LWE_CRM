@@ -1,5 +1,5 @@
 import request from "supertest";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * Claude is replaced by a script: each call to callClaude takes the next step, which returns either tool calls or
@@ -28,18 +28,40 @@ vi.mock("../src/services/ai-client.service.js", async (importOriginal) => {
 });
 
 const { prisma } = await import("../src/config/prisma.js");
+const { adapters } = await import("../src/integrations/registry.js");
 const { app, userWithToken, sourceId } = await import("./helpers.js");
 
 let admin: Awaited<ReturnType<typeof userWithToken>>;
 let exec: Awaited<ReturnType<typeof userWithToken>>;
 let other: Awaited<ReturnType<typeof userWithToken>>;
 
+/** WhatsApp and Gmail are marked connected and their adapters' send is replaced: nothing leaves the test. */
+const outbox = { sent: [] as { to: string | null | undefined; body: string }[] };
+const SENDING = ["WHATSAPP", "GMAIL"] as const;
+let savedConnections: { channel: string; status: string }[] = [];
+
 beforeAll(async () => {
   admin = await userWithToken("ADMIN");
   exec = await userWithToken("SALES_EXECUTIVE");
   other = await userWithToken("SALES_EXECUTIVE");
+  savedConnections = await prisma.channelConnection.findMany({ where: { channel: { in: [...SENDING] } }, select: { channel: true, status: true } });
+  for (const channel of SENDING) {
+    await prisma.channelConnection.upsert({ where: { channel }, update: { status: "CONNECTED" }, create: { channel, status: "CONNECTED" } });
+    vi.spyOn(adapters[channel]!, "send").mockImplementation(async (_creds, target, body) => {
+      outbox.sent.push({ to: target.contactHandle, body });
+      return { externalId: `test-${Math.random().toString(36).slice(2)}` };
+    });
+  }
 });
-beforeEach(() => { script.steps = []; script.seen = []; });
+afterAll(async () => {
+  vi.restoreAllMocks();
+  for (const channel of SENDING) {
+    const before = savedConnections.find((c) => c.channel === channel);
+    if (before) await prisma.channelConnection.update({ where: { channel }, data: { status: before.status as "CONNECTED" } });
+    else await prisma.channelConnection.delete({ where: { channel } }).catch(() => undefined);
+  }
+});
+beforeEach(() => { script.steps = []; script.seen = []; outbox.sent = []; });
 
 const uid = () => Math.random().toString(36).slice(2, 8);
 async function makeLead(ownerId: string | null, name = `Copilot Patient ${uid()}`) {
@@ -153,6 +175,88 @@ describe("CRM Assistant chat", () => {
     // An executive's new lead is owned by them.
     expect(lead.ownerId).toBe(exec.user.id);
     expect(done.body.data.items.find((i: { role: string }) => i.role === "action").link).toBe(`/leads/${lead.id}`);
+  });
+
+  it("emails a patient now and schedules a second automatic email, only after Confirm", async () => {
+    const lead = await makeLead(exec.user.id, "Shiva Kumar");
+    await prisma.patient.update({ where: { id: lead.patientId }, data: { email: `shiva.${uid()}@example.com` } });
+    const later = new Date(Date.now() + 30 * 60_000).toISOString();
+    script.steps = [
+      { tools: [{ name: "send_message", input: { leads: [lead.code], channel: "GMAIL", message: "Dear {firstName}, thank you for your enquiry. Team LWE", sendAt: ["now", later] } }] },
+      { text: "Mail bhej diya, aur 30 min baad dobara jayega." },
+    ];
+    const res = await chat(exec, "shiva ko mail bhejo abhi aur 0.5 hr baad bhi");
+    expect(res.body.data.pending.summary).toContain("Dear Shiva, thank you");
+    expect(res.body.data.pending.summary).toContain("2 messages");
+    expect(outbox.sent).toHaveLength(0);
+
+    const done = await confirm(exec, res.body.data.id, true);
+    expect(done.status).toBe(200);
+    expect(outbox.sent).toHaveLength(1);
+    expect(outbox.sent[0].body).toBe("Dear Shiva, thank you for your enquiry. Team LWE");
+    const fus = await prisma.followUp.findMany({ where: { leadId: lead.id }, orderBy: { dueAt: "asc" } });
+    expect(fus).toHaveLength(2);
+    expect(fus[0]).toMatchObject({ status: "COMPLETED", sendChannel: "GMAIL", source: "COPILOT" });
+    expect(fus[1]).toMatchObject({ status: "PENDING", autoSend: true, sendChannel: "GMAIL", dueAt: new Date(later) });
+    const [result] = lastResults();
+    expect(result.data.result).toMatchObject({ sentNow: [lead.code], scheduledMessages: 1 });
+  });
+
+  it("messages several leads in one confirmation and skips those it cannot reach", async () => {
+    const a = await makeLead(exec.user.id);
+    const b = await makeLead(exec.user.id);
+    const optedOut = await makeLead(exec.user.id);
+    await prisma.patient.update({ where: { id: optedOut.patientId }, data: { messagingConsent: "OPTED_OUT" } });
+    script.steps = [{ tools: [{ name: "send_message", input: { leads: [a.code, b.code, optedOut.code], channel: "WHATSAPP", message: "Hi {firstName}", sendAt: ["now"] } }] }, { text: "Sent." }];
+    const res = await chat(exec, "sabko whatsapp bhejo");
+    expect(res.body.data.pending.summary).toContain("2 leads");
+    expect(res.body.data.pending.summary).toMatch(/Skipped: .*opted out/);
+    await confirm(exec, res.body.data.id, true);
+    expect(outbox.sent).toHaveLength(2);
+    expect(await prisma.followUp.count({ where: { leadId: optedOut.id } })).toBe(0);
+  });
+
+  it("does not offer a channel that is not connected", async () => {
+    const lead = await makeLead(exec.user.id);
+    script.steps = [{ tools: [{ name: "send_message", input: { leads: [lead.code], channel: "INSTAGRAM", message: "Hi", sendAt: ["now"] } }] }, { text: "Instagram is not connected." }];
+    const res = await chat(exec, "insta pe bhejo");
+    expect(res.body.data.pending).toBeNull();
+    expect(lastResults()[0].data.error).toMatch(/not connected/);
+  });
+
+  it("schedules one reminder for many leads, and completes or reschedules follow-ups", async () => {
+    const a = await makeLead(exec.user.id);
+    const b = await makeLead(exec.user.id);
+    const due = new Date(Date.now() + 86_400_000).toISOString();
+    script.steps = [{ tools: [{ name: "schedule_followup", input: { leads: [a.code, b.code], dueAt: due, type: "CALL", title: "Call back" } }] }, { text: "Done." }];
+    const res = await chat(exec, "dono ko kal call reminder");
+    expect(res.body.data.pending.summary).toContain("2 leads");
+    await confirm(exec, res.body.data.id, true);
+    const fa = await prisma.followUp.findFirstOrThrow({ where: { leadId: a.id } });
+    expect(await prisma.followUp.count({ where: { leadId: b.id } })).toBe(1);
+
+    const later = new Date(Date.now() + 3 * 86_400_000).toISOString();
+    script.steps = [{ tools: [{ name: "update_followup", input: { followUp: fa.id, action: "reschedule", dueAt: later } }] }, { text: "Moved." }];
+    const moved = await chat(exec, "isko parso karo", res.body.data.id);
+    await confirm(exec, moved.body.data.id, true);
+    expect((await prisma.followUp.findUniqueOrThrow({ where: { id: fa.id } })).dueAt.toISOString()).toBe(later);
+
+    script.steps = [{ tools: [{ name: "update_followup", input: { followUp: fa.id, action: "complete", outcome: "Spoke to patient" } }] }, { text: "Done." }];
+    const doneChat = await chat(exec, "ho gaya", res.body.data.id);
+    await confirm(exec, doneChat.body.data.id, true);
+    expect(await prisma.followUp.findUniqueOrThrow({ where: { id: fa.id } })).toMatchObject({ status: "COMPLETED", outcome: "Spoke to patient" });
+  });
+
+  it("updates lead details after confirmation", async () => {
+    const lead = await makeLead(exec.user.id);
+    const email = `upd.${uid()}@example.com`;
+    script.steps = [{ tools: [{ name: "update_lead", input: { lead: lead.code, priority: "HIGH", email } }] }, { text: "Updated." }];
+    const res = await chat(exec, "priority high karo aur email add karo");
+    expect(res.body.data.pending.summary).toContain("Priority: MEDIUM → HIGH");
+    await confirm(exec, res.body.data.id, true);
+    const l = await prisma.lead.findUniqueOrThrow({ where: { id: lead.id }, include: { patient: true } });
+    expect(l.priority).toBe("HIGH");
+    expect(l.patient.email).toBe(email);
   });
 
   it("keeps chats private to their owner", async () => {
