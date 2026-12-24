@@ -315,7 +315,8 @@ export default function AppLayout() {
             </div>
           </div>
         </header>
-        <main className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8">
+        {/* Extra bottom space when the floating "Ask CRM" button is shown, so it never covers pagination or buttons at the end of a page. */}
+        <main className={cx("mx-auto w-full max-w-[1600px] px-4 pt-6 sm:px-6 lg:px-8", can("ai.chat") ? "pb-24" : "pb-6")}>
           <Outlet />
         </main>
       </div>
