@@ -126,7 +126,9 @@ Safety rules that always apply:
 - Nothing gives medical advice.
 - Human approval is needed for documents, merges, reports sent to hospitals, invoices and large advisories.
 
-Each action is logged with its reason. See [docs/AUTOMATIONS.md](docs/AUTOMATIONS.md) for what each one does and the setup checklist.
+Each action is logged with its reason. To keep spam out of website-form leads, route forms through n8n first; see [docs/N8N.md](docs/N8N.md).
+
+See [docs/AUTOMATIONS.md](docs/AUTOMATIONS.md) for what each one does and the setup checklist.
 
 ## API
 

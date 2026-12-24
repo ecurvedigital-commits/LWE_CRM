@@ -1,0 +1,154 @@
+{
+  "name": "LWE CRM – genuine website leads",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lwe-lead",
+        "responseMode": "onReceived",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "c1a0d6f2-0001-4c55-9a11-6e1f00000001",
+      "name": "Website form",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "lwe-lead"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Genuine-lead check for website / landing-page form submissions, run inside n8n before a lead is sent to LWE CRM.\n// This file is the single source: build-workflow.mjs copies it into the n8n Code node, and the backend tests import it.\n// No imports and no n8n globals here, so the same code runs in n8n, Node and the tests.\n//\n// It is deliberately cautious: patients write from many countries, in many languages and scripts, and often send a\n// one-line message. Only clear signs of bots, spam or test entries reject a lead; anything unsure is let through.\n\nconst DISPOSABLE_DOMAINS = [\n  \"mailinator.com\", \"guerrillamail.com\", \"guerrillamail.info\", \"sharklasers.com\", \"10minutemail.com\", \"10minutemail.net\",\n  \"tempmail.com\", \"temp-mail.org\", \"tempmail.net\", \"tempmailo.com\", \"yopmail.com\", \"yopmail.net\", \"trashmail.com\",\n  \"getnada.com\", \"nada.email\", \"dispostable.com\", \"maildrop.cc\", \"mintemail.com\", \"throwawaymail.com\", \"fakeinbox.com\",\n  \"mohmal.com\", \"emailondeck.com\", \"spamgourmet.com\", \"mailnesia.com\", \"moakt.com\", \"tmail.ws\", \"burnermail.io\",\n];\n\n// Typical contact-form spam (SEO, marketing, crypto, gambling, adult). Each match adds 1 to the spam score.\nconst SPAM_PATTERNS = [\n  /\\bseo\\b/i, /back ?links?/i, /guest ?post/i, /rank(ing)? (your|on) (website|google)/i, /first page of google/i,\n  /web ?(site)? ?design(ing)? (services?|company|agency)/i, /website (development|redesign) (services?|company)/i,\n  /digital marketing (services?|agency|company)/i, /increase (your )?(website )?traffic/i, /lead generation (services?|company)/i,\n  /\\bcrypto(currency)?\\b/i, /\\bbitcoin\\b/i, /\\bforex\\b/i, /\\bcasino\\b/i, /\\bbetting\\b/i, /\\bviagra\\b/i, /\\bcialis\\b/i,\n  /\\bloan offer\\b/i, /\\bunsubscribe\\b/i, /\\bclick here\\b/i, /\\bbuy followers\\b/i,\n];\n\nconst TEST_NAMES = new Set([\"test\", \"testing\", \"tester\", \"asdf\", \"asd\", \"qwerty\", \"abc\", \"abcd\", \"xyz\", \"demo\", \"dummy\", \"sample\", \"na\", \"n/a\", \"none\", \"null\", \"undefined\", \"aaa\"]);\nconst TEST_MESSAGES = new Set([\"test\", \"testing\", \"test message\", \"this is a test\", \"asdf\", \"qwerty\", \"hello test\", \"abc\", \"demo\"]);\nconst HONEYPOT_FIELDS = [\"_gotcha\", \"honeypot\", \"hp\", \"hp_field\"];\nconst MIN_FILL_MS = 3000;\n\nconst str = (v, max = 2000) => (typeof v === \"string\" ? v.trim().slice(0, max) : typeof v === \"number\" ? String(v) : \"\");\nconst first = (body, keys, max) => { for (const k of keys) { const v = str(body[k], max); if (v) return v; } return \"\"; };\n\nfunction fnv1a(text) {\n  let h = 0x811c9dc5;\n  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }\n  return h.toString(16).padStart(8, \"0\");\n}\n\nfunction phoneProblem(phone) {\n  const digits = phone.replace(/\\D/g, \"\");\n  if (digits.length < 8 || digits.length > 15) return \"phone number has the wrong length\";\n  const last10 = digits.slice(-10);\n  if (/^(\\d)\\1+$/.test(last10)) return \"phone number is one repeated digit\";\n  if ([\"0123456789\", \"1234567890\", \"9876543210\", \"0987654321\"].includes(last10)) return \"phone number is a counting sequence\";\n  return \"\";\n}\n\nfunction emailProblem(email) {\n  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) return \"email address is not valid\";\n  const domain = email.split(\"@\")[1].toLowerCase();\n  if (DISPOSABLE_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))) return \"email is a throw-away address\";\n  return \"\";\n}\n\n/**\n * Checks one form submission. `body` is the form's fields (any common naming), `now` is the time in ms.\n * Returns { genuine, score, reasons, warnings, lead } where `lead` matches LWE CRM's /api/webhooks/website payload.\n */\nfunction checkLead(body, now = Date.now()) {\n  const b = body && typeof body === \"object\" ? body : {};\n  const reasons = [];\n  const warnings = [];\n\n  // 1. Bot traps: a hidden field a person never fills in, and a form sent faster than a person can type.\n  if (HONEYPOT_FIELDS.some((f) => str(b[f]))) reasons.push(\"hidden anti-bot field was filled in\");\n  const started = Number(b.formStartedAt);\n  if (Number.isFinite(started) && started > 0 && now - started < MIN_FILL_MS) reasons.push(\"form was sent in under 3 seconds\");\n\n  // 2. Read the fields, whatever the form calls them.\n  const firstName = first(b, [\"firstName\", \"first_name\", \"fname\"], 60);\n  const lastName = first(b, [\"lastName\", \"last_name\", \"lname\"], 60);\n  let fullName = first(b, [\"fullName\", \"full_name\", \"name\", \"your-name\", \"your_name\", \"patientName\", \"patient_name\"], 120) || [firstName, lastName].filter(Boolean).join(\" \");\n  let email = first(b, [\"email\", \"your-email\", \"your_email\", \"emailAddress\", \"email_address\"], 200).toLowerCase();\n  let phone = first(b, [\"phone\", \"whatsapp\", \"mobile\", \"phoneNumber\", \"phone_number\", \"your-phone\", \"contact\", \"tel\"], 50);\n  const message = first(b, [\"message\", \"enquiry\", \"inquiry\", \"your-message\", \"your_message\", \"comments\", \"details\", \"query\"], 2000);\n  const treatment = first(b, [\"treatment\", \"service\", \"speciality\", \"specialty\", \"department\"], 200);\n\n  // 3. Contact details: a lead needs at least one way to reach the patient.\n  if (email) { const p = emailProblem(email); if (p) { if (p.includes(\"throw-away\")) reasons.push(p); else warnings.push(`${p}, removed`); email = p.includes(\"throw-away\") ? email : \"\"; } }\n  if (phone) { const p = phoneProblem(phone); if (p) { warnings.push(`${p}, removed`); phone = \"\"; } }\n  if (!email && !phone) reasons.push(\"no valid phone number or email address\");\n\n  // 4. Names and messages that are clearly tests or spam.\n  if (/https?:\\/\\/|www\\./i.test(fullName)) reasons.push(\"name contains a web link\");\n  const nameKey = fullName.toLowerCase().replace(/[^\\p{L}\\s/]/gu, \"\").trim();\n  if (fullName && (TEST_NAMES.has(nameKey) || /^(.)\\1{2,}$/u.test(nameKey))) reasons.push(\"name looks like a test entry\");\n  if (TEST_MESSAGES.has(message.toLowerCase().replace(/[.!]+$/, \"\"))) reasons.push(\"message looks like a test entry\");\n  if (!fullName) { fullName = email ? email.split(\"@\")[0].replace(/[._-]+/g, \" \").slice(0, 120) : \"Website visitor\"; warnings.push(\"no name given\"); }\n\n  // 5. Spam score: links and spam phrases. Two or more points rejects the lead.\n  const text = `${message} ${treatment}`;\n  const links = (text.match(/https?:\\/\\/|www\\./gi) || []).length;\n  let score = links >= 2 ? 2 : links;\n  for (const re of SPAM_PATTERNS) if (re.test(text)) score++;\n  if (score >= 2) reasons.push(`message looks like spam (score ${score})`);\n\n  // 6. A stable id, so the same person sending the same form twice in one day becomes one lead in the CRM.\n  const day = new Date(now).toISOString().slice(0, 10);\n  const formId = first(b, [\"externalId\", \"submissionId\", \"submission_id\", \"entryId\", \"entry_id\", \"id\"], 150);\n  const externalId = formId ? `form-${formId}` : `n8n-${fnv1a([email, phone.replace(/\\D/g, \"\"), message.toLowerCase(), day].join(\"|\"))}`;\n\n  const notes = [reasons.length ? \"\" : \"Checked by n8n: genuine lead\", ...warnings.map((w) => `Note: ${w}`), str(b.notes, 4000)].filter(Boolean).join(\"\\n\");\n  const lead = {\n    fullName,\n    ...(email ? { email } : {}),\n    ...(phone ? { phone } : {}),\n    ...(str(b.country, 100) ? { country: str(b.country, 100) } : {}),\n    ...(str(b.city, 100) ? { city: str(b.city, 100) } : {}),\n    ...(treatment ? { treatment } : {}),\n    ...(message ? { message } : {}),\n    ...(first(b, [\"pageUrl\", \"page_url\", \"page\", \"url\", \"referrer\"], 500) ? { pageUrl: first(b, [\"pageUrl\", \"page_url\", \"page\", \"url\", \"referrer\"], 500) } : {}),\n    ...(first(b, [\"utmCampaign\", \"utm_campaign\"], 200) ? { utmCampaign: first(b, [\"utmCampaign\", \"utm_campaign\"], 200) } : {}),\n    notes,\n    externalId,\n  };\n  return { genuine: reasons.length === 0, score, reasons, warnings, lead };\n}\n\n// --- n8n runner ---\nreturn $input.all().map((item) => ({ json: checkLead(item.json.body ?? item.json) }));\n"
+      },
+      "id": "c1a0d6f2-0002-4c55-9a11-6e1f00000002",
+      "name": "Check lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "genuine",
+              "leftValue": "={{ $json.genuine }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1a0d6f2-0003-4c55-9a11-6e1f00000003",
+      "name": "Genuine?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-CRM-DOMAIN/api/webhooks/website",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.lead) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "c1a0d6f2-0004-4c55-9a11-6e1f00000004",
+      "name": "Send to LWE CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        -100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {},
+      "id": "c1a0d6f2-0005-4c55-9a11-6e1f00000005",
+      "name": "Spam – not sent",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        720,
+        100
+      ]
+    }
+  ],
+  "connections": {
+    "Website form": {
+      "main": [
+        [
+          {
+            "node": "Check lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check lead": {
+      "main": [
+        [
+          {
+            "node": "Genuine?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Genuine?": {
+      "main": [
+        [
+          {
+            "node": "Send to LWE CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Spam – not sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {}
+}
