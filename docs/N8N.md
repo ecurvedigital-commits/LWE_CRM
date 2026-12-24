@@ -53,7 +53,25 @@ pm2 save
 
 Then add this to the CRM's nginx `server { … }` block, and run `nginx -t && systemctl reload nginx`:
 
+n8n serves its editor under `/n8n/` but listens for webhooks at `/webhook/` without the prefix, so the two webhook blocks strip it. Put them before `location /n8n/`.
+
 ```nginx
+location /n8n/webhook/ {
+  proxy_pass http://127.0.0.1:5678/webhook/;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+location /n8n/webhook-test/ {
+  proxy_pass http://127.0.0.1:5678/webhook-test/;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}
+
 location /n8n/ {
   proxy_pass http://127.0.0.1:5678;
   proxy_http_version 1.1;
