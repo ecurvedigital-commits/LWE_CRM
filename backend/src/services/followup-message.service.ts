@@ -5,6 +5,8 @@ import { realtime } from "../realtime/socket.js";
 import { ApiError } from "../utils/errors.js";
 import { automationState } from "./ai-settings.service.js";
 import { messagingDecision } from "./consent.service.js";
+import type { OutboundAttachment } from "../integrations/types.js";
+import { copyToPatientDocuments } from "./assistant-files.service.js";
 import { sendViaChannel } from "./integration.service.js";
 import { logActivity, syncNextFollowUp } from "./lead.service.js";
 import { notify } from "./notification.service.js";
@@ -65,6 +67,34 @@ export function renderMessage(text: string, lead: { code: string; patient: { ful
   return Object.keys(extra).length ? out.replace(/[ \t]{2,}/g, " ").trim() : out;
 }
 
+/** The ids in a follow-up's attachments JSON ([{ assistantFileId }]). */
+export function attachmentIds(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.map((a) => (a as { assistantFileId?: unknown })?.assistantFileId).filter((v): v is string => typeof v === "string") : [];
+}
+
+async function templateForFollowUp(templateId: string) {
+  const t = await prisma.messageTemplate.findUnique({ where: { id: templateId }, include: { versions: true } });
+  if (!t || !t.active) throw ApiError.badRequest("The message template is no longer available");
+  return { template: t, body: t.versions.find((v) => v.version === t.currentVersion)?.body ?? "" };
+}
+
+/** Copies a follow-up's files into the patient's documents and returns them ready to send. */
+async function filesForSend(raw: unknown, target: { patientId: string; leadId: string; userId: string | null }) {
+  const ids = attachmentIds(raw);
+  const outbound: OutboundAttachment[] = [];
+  const refs: { name: string; mimeType: string; size: number; documentId: string }[] = [];
+  if (!ids.length) return { outbound, refs };
+  const rows = await prisma.assistantFile.findMany({ where: { id: { in: ids } } });
+  for (const id of ids) {
+    const f = rows.find((r) => r.id === id);
+    if (!f) throw new Error("An attached file was deleted, so the message was not sent");
+    const copy = await copyToPatientDocuments(f, target);
+    outbound.push(copy.outbound);
+    refs.push(copy.ref);
+  }
+  return { outbound, refs };
+}
+
 const CHANNEL_LABEL: Record<string, string> = { WHATSAPP: "WhatsApp", GMAIL: "Email", INSTAGRAM: "Instagram", FACEBOOK: "Facebook" };
 
 /**
@@ -78,7 +108,7 @@ export async function sendFollowUpMessage(followUpId: string, actorUserId: strin
   });
   if (!fu) throw ApiError.notFound("Follow-up");
   if (fu.status !== "PENDING") throw ApiError.badRequest("This follow-up is already closed");
-  if (!fu.sendChannel || !fu.message?.trim()) throw ApiError.badRequest("This follow-up has no message or channel to send");
+  if (!fu.sendChannel || (!fu.message?.trim() && !fu.templateId && !attachmentIds(fu.attachments).length)) throw ApiError.badRequest("This follow-up has no message or channel to send");
   if (fu.lead.deletedAt) throw ApiError.badRequest("The lead has been deleted");
   // Staff-scheduled messages are sent to anyone who has not opted out (the existing behaviour).
   const decision = messagingDecision(fu.lead.patient.messagingConsent, "REPLY");
@@ -92,8 +122,18 @@ export async function sendFollowUpMessage(followUpId: string, actorUserId: strin
   const label = CHANNEL_LABEL[fu.sendChannel] ?? fu.sendChannel;
   try {
     const conv = await conversationForLead(fu.lead, fu.sendChannel, fu.assignedToId);
-    const body = renderMessage(fu.message, fu.lead);
-    const msg = await sendViaChannel(sender ? { id: sender } : null, conv.id, body);
+    let msg;
+    const template = fu.templateId ? await templateForFollowUp(fu.templateId) : null;
+    if (template && fu.sendChannel === "WHATSAPP" && template.template.metaStatus === "APPROVED" && template.template.metaTemplateName) {
+      // A Meta-approved WhatsApp template also reaches patients outside the 24-hour window.
+      const { sendTemplateToLead } = await import("./template.service.js");
+      msg = await sendTemplateToLead(fu.lead, template, sender);
+    } else {
+      const text = renderMessage(template?.body ?? fu.message ?? "", fu.lead);
+      const files = await filesForSend(fu.attachments, { patientId: fu.lead.patientId, leadId: fu.leadId, userId: sender });
+      msg = await sendViaChannel(sender ? { id: sender } : null, conv.id, text, files.outbound.length ? files.outbound : undefined, files.refs.length ? files.refs : undefined);
+    }
+    const body = msg.body;
     await prisma.conversation.update({ where: { id: conv.id }, data: { lastMessageAt: new Date(), lastMessagePreview: msg.body.slice(0, 160), ...(conv.leadId ? {} : { leadId: fu.leadId, patientId: fu.lead.patientId }) } });
     realtime.conversationEvent("message:new", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: fu.lead.ownerId }, { messageId: msg.id });
     if (msg.status === "FAILED") throw new Error(msg.errorMessage ?? `${label} rejected the message`);

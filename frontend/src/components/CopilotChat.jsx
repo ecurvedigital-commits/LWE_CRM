@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, Bot, Check, CheckCircle2, History, MessageSquarePlus, Send, Trash2, X, XCircle } from "lucide-react";
+import { ArrowLeft, Bot, Check, CheckCircle2, History, MessageSquarePlus, Paperclip, Send, Trash2, X, XCircle } from "lucide-react";
+import { ACCEPT, DesignCard, PendingFiles, SentFile } from "./copilot/ChatFiles";
 import { ConfirmDialog, cx, Spinner } from "./ui";
 import { timeAgo } from "../utils/format";
 import { api } from "../services/api";
@@ -16,7 +17,10 @@ const SUGGESTIONS = [
   "Is hafte kitne naye leads aaye, channel wise?",
   "Mere overdue follow-ups kaun se hain?",
   "Unassigned naye leads dikhao",
+  "OPD closure notice ki image banao",
+  "Kaunse WhatsApp templates hain?",
 ];
+const MAX_FILES = 5;
 
 // Inline formatting: [text](/relative-link) and **bold**. Only links inside the CRM are made clickable.
 function Inline({ text, onNavigate }) {
@@ -88,6 +92,8 @@ export default function CopilotChat() {
   const [history, setHistory] = useState(null); // null = panel closed; { chats, nextCursor, loading, error }
   const [confirm, setConfirm] = useState(null); // { kind: "leave" | "delete" | "clear", chat? }
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [files, setFiles] = useState([]); // chosen for the next message: { key, id?, name, mimeType, uploading }
+  const fileInputRef = useRef(null);
   const endRef = useRef(null);
   const inputRef = useRef(null);
   const historyRef = useRef(null);
@@ -112,18 +118,43 @@ export default function CopilotChat() {
     try { localStorage.setItem(storeKey, c.id); } catch { /* storage blocked */ }
   };
 
+  /** Uploads chosen or pasted files right away, so sending the message is quick. */
+  const addFiles = async (list) => {
+    const picked = Array.from(list ?? []).slice(0, Math.max(0, MAX_FILES - files.length));
+    if (!picked.length) { if (list?.length) setError(`At most ${MAX_FILES} files per message`); return; }
+    setError("");
+    const entries = picked.map((f) => ({ key: `${Date.now()}-${Math.random()}`, name: f.name || "pasted-image.png", mimeType: f.type, uploading: true }));
+    setFiles((cur) => [...cur, ...entries]);
+    await Promise.all(picked.map(async (f, i) => {
+      const form = new FormData();
+      form.append("files", f, entries[i].name);
+      if (chat?.id) form.append("chatId", chat.id);
+      try {
+        const [saved] = await api.post("/copilot/files", form);
+        setFiles((cur) => cur.map((x) => (x.key === entries[i].key ? { ...x, ...saved, key: x.key, uploading: false } : x)));
+      } catch (e) {
+        setFiles((cur) => cur.filter((x) => x.key !== entries[i].key));
+        setError(`${entries[i].name}: ${errorMessage(e)}`);
+      }
+    }));
+  };
+  const uploading = files.some((f) => f.uploading);
+
   const send = async (message) => {
     const m = (message ?? text).trim();
-    if (!m || busy) return;
+    const ready = message === undefined ? files.filter((f) => f.id && !f.uploading) : [];
+    if ((!m && !ready.length) || busy || (message === undefined && uploading)) return;
     setText("");
+    setFiles([]);
     setError("");
-    setOptimistic(m);
+    setOptimistic(m || ready.map((f) => f.name).join(", "));
     setBusy(true);
     try {
-      remember(await api.post("/copilot/chat", { message: m, ...(chat?.id ? { chatId: chat.id } : {}) }));
+      remember(await api.post("/copilot/chat", { message: m, ...(chat?.id ? { chatId: chat.id } : {}), ...(ready.length ? { fileIds: ready.map((f) => f.id) } : {}) }));
     } catch (e) {
       setError(errorMessage(e));
       setText(m);
+      setFiles(ready);
     } finally {
       setOptimistic(null);
       setBusy(false);
@@ -142,6 +173,7 @@ export default function CopilotChat() {
   /** Starts an empty chat. The previous chat stays in history. */
   const startFresh = () => {
     setChat(null);
+    setFiles([]);
     setError("");
     setText("");
     setHistory(null);
@@ -190,6 +222,8 @@ export default function CopilotChat() {
   };
 
   const close = () => { setOpen(false); setHistory(null); };
+  /** A design finished saving: show it as ready without reloading the chat. */
+  const designReady = (saved) => setChat((c) => (c ? { ...c, items: c.items.map((it) => (it.role === "design" && it.file?.id === saved.id ? { ...it, file: { ...it.file, ...saved } } : it)) } : c));
   const items = chat?.items ?? [];
 
   return (
@@ -243,7 +277,7 @@ export default function CopilotChat() {
             {!items.length && !optimistic && (
               <div className="pt-4 text-center">
                 <p className="text-sm font-semibold text-slate-800">Namaste{user?.name ? `, ${user.name.split(" ")[0]}` : ""}! Kya madad karun?</p>
-                <p className="mt-1 text-xs text-slate-500">Hindi, English ya Hinglish mein likhein. Koi bhi change karne se pehle main aapse confirm karwaunga.</p>
+                <p className="mt-1 text-xs text-slate-500">Hindi, English ya Hinglish mein likhein. Image, PDF ya document bhi bhej sakte hain (📎). Koi bhi change karne se pehle main aapse confirm karwaunga.</p>
                 <div className="mt-4 flex flex-col gap-2">
                   {SUGGESTIONS.map((s) => (
                     <button key={s} onClick={() => send(s)} disabled={busy} className="rounded-xl border border-slate-200 px-3 py-2 text-left text-sm text-slate-700 hover:border-indigo-300 hover:bg-indigo-50">{s}</button>
@@ -253,6 +287,8 @@ export default function CopilotChat() {
             )}
             {items.map((it, i) =>
               it.role === "action" ? <ActionNote key={i} item={it} onNavigate={close} />
+                : it.role === "file" ? <div key={i} className="flex justify-end"><SentFile file={it.file} /></div>
+                : it.role === "design" ? <div key={i} className="flex"><DesignCard file={it.file} onReady={designReady} /></div>
                 : it.role === "user" ? (
                   <div key={i} className="flex justify-end"><div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-indigo-600 px-3.5 py-2 text-sm text-white">{it.text}</div></div>
                 ) : (
@@ -278,14 +314,23 @@ export default function CopilotChat() {
             <div ref={endRef} />
           </div>
 
-          <form onSubmit={(e) => { e.preventDefault(); send(); }} className={cx("flex items-end gap-2 border-t border-slate-100 p-3", history && "hidden")}>
-            <textarea ref={inputRef} value={text} onChange={(e) => setText(e.target.value)} rows={1} maxLength={4000}
-              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
-              placeholder={chat?.pending ? "Confirm / Cancel karein, ya kuch aur likhein…" : "Kuch bhi poochhein ya likhein…"}
-              className="max-h-32 min-h-[42px] flex-1 resize-none rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
-            <button type="submit" disabled={busy || !text.trim()} aria-label="Send"
-              className="flex h-[42px] w-[42px] items-center justify-center rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"><Send className="h-4 w-4" /></button>
-          </form>
+          <div className={cx("border-t border-slate-100", history && "hidden")}
+            onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}>
+            <PendingFiles files={files} onRemove={(key) => setFiles((cur) => cur.filter((f) => f.key !== key))} />
+            <form onSubmit={(e) => { e.preventDefault(); send(); }} className="flex items-end gap-2 p-3">
+              <input ref={fileInputRef} type="file" multiple accept={ACCEPT} className="hidden" aria-label="Attach files"
+                onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+              <button type="button" onClick={() => fileInputRef.current?.click()} disabled={busy || files.length >= MAX_FILES} title="Attach image, PDF or document" aria-label="Attach file"
+                className="flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"><Paperclip className="h-4 w-4" /></button>
+              <textarea ref={inputRef} value={text} onChange={(e) => setText(e.target.value)} rows={1} maxLength={4000}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+                onPaste={(e) => { const pasted = Array.from(e.clipboardData?.files ?? []); if (pasted.length) { e.preventDefault(); addFiles(pasted); } }}
+                placeholder={chat?.pending ? "Confirm / Cancel karein, ya kuch aur likhein…" : files.length ? "File ke baare mein likhein (optional)…" : "Kuch bhi poochhein ya likhein…"}
+                className="max-h-32 min-h-[42px] flex-1 resize-none rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100" />
+              <button type="submit" disabled={busy || uploading || (!text.trim() && !files.some((f) => f.id))} aria-label="Send"
+                className="flex h-[42px] w-[42px] items-center justify-center rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"><Send className="h-4 w-4" /></button>
+            </form>
+          </div>
         </div>
       )}
       <ConfirmDialog open={!!confirm} onClose={() => setConfirm(null)} onConfirm={runConfirm} loading={confirmBusy} danger={confirm?.kind !== "leave"}

@@ -585,6 +585,10 @@ model FollowUp {
   autoSentAt       DateTime?
   autoSendError    String?
   autoSendAttempts Int            @default(0)
+  /// Files sent with the message: [{ assistantFileId }] (CRM Assistant uploads and designs).
+  attachments      Json?
+  /// Message template to send instead of `message` (WhatsApp: the Meta-approved template, valid outside 24 hours).
+  templateId       String?
   /// Task fields (the task board): AI- or rule-created tasks carry a category such as COLLECT_REPORTS.
   title            String?
   priority         LeadPriority   @default(MEDIUM)
@@ -1102,6 +1106,31 @@ model CopilotChat {
 
   @@index([userId, updatedAt])
   @@index([createdAt])
+}
+
+enum AssistantFileKind {
+  UPLOAD
+  DESIGN
+}
+
+/// A file a user gave the CRM Assistant, or a design it made. Private to that user; sent to patients only as a copy.
+model AssistantFile {
+  id         String            @id @default(cuid())
+  userId     String
+  chatId     String?
+  kind       AssistantFileKind
+  fileName   String
+  mimeType   String
+  sizeBytes  Int               @default(0)
+  /// File in UPLOAD_DIR. Empty for a design until the browser has rendered it.
+  storageKey String?
+  /// Design: template, size, texts and colours.
+  spec       Json?
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([chatId])
 }
 
 // ───────────────────────── Automations ─────────────────────────

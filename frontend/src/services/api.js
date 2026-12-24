@@ -121,6 +121,11 @@ export const api = {
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   },
+  /** A protected file as a Blob (previews, images to draw on). */
+  async blob(path, params) {
+    const res = await request("GET", path, { params, raw: true });
+    return res.blob();
+  },
   /** Opens a protected file (PDF/image) in a new tab. */
   async open(path) {
     const win = window.open("", "_blank");

@@ -2,6 +2,7 @@ import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import * as c from "../controllers/copilot.controller.js";
 import { requirePermission } from "../middleware/auth.js";
+import { upload } from "../middleware/upload.js";
 import { validate } from "../middleware/validate.js";
 import { idParam } from "../validators/common.js";
 
@@ -23,3 +24,6 @@ copilotRoutes.post("/chat", chatLimiter, validate({ body: c.sendSchema }), c.sen
 copilotRoutes.get("/chats/:id", validate({ params: idParam }), c.getOne);
 copilotRoutes.post("/chats/:id/confirm", chatLimiter, validate({ params: idParam, body: c.resolveSchema }), c.resolve);
 copilotRoutes.delete("/chats/:id", validate({ params: idParam }), c.remove);
+copilotRoutes.post("/files", chatLimiter, upload.array("files", 5), c.upload);
+copilotRoutes.get("/files/:id", validate({ params: idParam }), c.file);
+copilotRoutes.post("/files/:id/render", validate({ params: idParam }), upload.single("file"), c.renderDesign);

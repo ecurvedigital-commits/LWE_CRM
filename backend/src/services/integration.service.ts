@@ -16,6 +16,7 @@ import { ApiError } from "../utils/errors.js";
 import { normalizeEmail, normalizePhone } from "../utils/phone.js";
 import { nextCode } from "../utils/sequence.js";
 import { queueInboundForAi } from "./ai-assistant.service.js";
+import { signedFileUrl } from "./assistant-files.service.js";
 import { isStopMessage, optOutPatient } from "./consent.service.js";
 import { onPatientReply } from "./followup-engine.service.js";
 import { CLOSED_LOST, createLead, logActivity } from "./lead.service.js";
@@ -800,6 +801,29 @@ export async function renewGmailWatchIfNeeded() {
 // ───────────────────────── Outbound ─────────────────────────
 
 /** user: the employee sending, or null for automatic (scheduled) messages. */
+/** What each channel accepts as attachments; checked before anything is sent. */
+export function checkAttachments(channel: Channel, files: Pick<OutboundAttachment, "name" | "mimeType" | "size">[]) {
+  const mb = (n: number) => n * 1024 * 1024;
+  const media = (f: { mimeType: string }) => /^(image|video|audio)\//.test(f.mimeType);
+  if (channel === "WHATSAPP") {
+    if (files.length > 1) throw ApiError.badRequest("WhatsApp sends one file per message");
+    if (!/^(image|application)\//.test(files[0].mimeType)) throw ApiError.badRequest("WhatsApp attachments must be an image or a document (PDF, Word, Excel…)");
+    if (files[0].size > mb(files[0].mimeType.startsWith("image/") ? 5 : 100)) throw ApiError.badRequest("This file is too large for WhatsApp (images 5 MB, documents 100 MB)");
+  } else if (channel === "INSTAGRAM") {
+    if (files.length > 3) throw ApiError.badRequest("Send at most 3 files at once on Instagram");
+    const bad = files.find((f) => !media(f));
+    if (bad) throw ApiError.badRequest(`Instagram only accepts images, videos and audio, not ${bad.name}. Send documents by WhatsApp or email.`);
+    if (files.some((f) => f.size > mb(f.mimeType.startsWith("image/") ? 8 : 25))) throw ApiError.badRequest("This file is too large for Instagram (images 8 MB, video and audio 25 MB)");
+  } else if (channel === "FACEBOOK") {
+    if (files.length > 3) throw ApiError.badRequest("Send at most 3 files at once on Facebook");
+    if (files.some((f) => f.size > mb(25))) throw ApiError.badRequest("Facebook attachments must be 25 MB or less");
+  } else if (channel === "GMAIL") {
+    if (files.reduce((n, f) => n + f.size, 0) > mb(18)) throw ApiError.badRequest("Email attachments must total 18 MB or less");
+  } else {
+    throw ApiError.badRequest(`Attachments cannot be sent through ${channel.toLowerCase()}`);
+  }
+}
+
 export async function sendViaChannel(
   user: Pick<AuthUser, "id"> | null,
   conversationId: string,
@@ -814,9 +838,9 @@ export async function sendViaChannel(
   const emailSubject = conv.channel === "GMAIL" && email?.subject?.trim() ? email.subject.trim() : conv.subject;
   const adapter = getAdapter(conv.channel);
   if (!adapter?.send) throw ApiError.badRequest(`Sending messages is not supported for ${conv.channel.toLowerCase()}`);
-  if (files?.length && !["WHATSAPP", "GMAIL"].includes(conv.channel)) {
-    throw ApiError.badRequest(`Sending attachments through ${conv.channel.toLowerCase()} is not supported`);
-  }
+  if (files?.length) checkAttachments(conv.channel, files);
+  // Instagram downloads attachments from a link instead of taking an upload.
+  const outFiles = conv.channel === "INSTAGRAM" ? files?.map((f) => ({ ...f, url: signedFileUrl(f) })) : files;
   if (!(await isConnected(conv.channel))) {
     throw new ApiError(409, `${adapter.label} is not connected. Configure it in Settings › Channels, or add this as an internal note.`, "CHANNEL_NOT_CONNECTED");
   }
@@ -834,7 +858,7 @@ export async function sendViaChannel(
   });
   const log = await prisma.integrationLog.create({ data: { channel: conv.channel, direction: "OUTBOUND", eventType: "message.send", payload: { messageId: msg.id, conversationId } } });
   try {
-    const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: emailTo, subject: emailSubject, exactSubject: !!email?.subject?.trim() }, body, files);
+    const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: emailTo, subject: emailSubject, exactSubject: !!email?.subject?.trim() }, body, outFiles);
     await markLog(log.id, "PROCESSED");
     try {
       return await prisma.message.update({ where: { id: msg.id }, data: { status: "SENT", externalId: r.externalId ?? null } });

@@ -44,6 +44,7 @@ apiRouter.post("/public/whatsapp-signup/complete", publicLinkLimiter, validate({
 // Patient's read-only treatment plan link (token in the path, stored only as a hash).
 apiRouter.get("/public/plans/:token", publicLinkLimiter, validate({ params: publicPages.tokenParam }), publicPages.viewPlan);
 // Patient feedback after the visit (token in the path, stored only as a hash; one answer per link).
+apiRouter.get("/public/files/:token", publicLinkLimiter, validate({ params: publicPages.fileTokenParam }), publicPages.attachmentFile);
 apiRouter.get("/public/feedback/:token", publicLinkLimiter, validate({ params: publicPages.tokenParam }), publicPages.viewFeedback);
 apiRouter.post("/public/feedback/:token", publicLinkLimiter, validate({ params: publicPages.tokenParam, body: publicPages.feedbackSchema }), publicPages.postFeedback);
 

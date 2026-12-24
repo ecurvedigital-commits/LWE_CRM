@@ -34,6 +34,11 @@ export async function sendMetaMessages(
     externalId = r?.message_id;
   }
   for (const file of attachments ?? []) {
+    if (file.url) {
+      const r = await graphPost(path, token, { ...extraBody, recipient: { id: recipientId }, message: { attachment: { type: metaMediaType(file.mimeType), payload: { url: file.url } } } });
+      externalId = r?.message_id ?? externalId;
+      continue;
+    }
     const bytes = await fs.promises.readFile(file.path);
     const form = new FormData();
     form.set("recipient", JSON.stringify({ id: recipientId }));

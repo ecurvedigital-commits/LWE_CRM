@@ -79,6 +79,8 @@ export interface OutboundAttachment {
   name: string;
   mimeType: string;
   size: number;
+  /** Instagram only: a short-lived public link Meta downloads the file from (Instagram has no upload API). */
+  url?: string;
 }
 
 export interface ChannelAdapter {

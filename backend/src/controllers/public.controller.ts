@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import type { Request, Response } from "express";
+import { verifyFileToken } from "../services/assistant-files.service.js";
 import { z } from "zod";
 import { recordPlanView } from "../services/automation/workflows/sales.js";
 import { publicFeedback, submitFeedback } from "../services/automation/workflows/retention.js";
@@ -49,4 +51,16 @@ export async function viewFeedback(_req: Request, res: Response) {
 export async function postFeedback(_req: Request, res: Response) {
   noStore(res);
   ok(res, await submitFeedback((res.locals.params as { token: string }).token, res.locals.body));
+}
+
+export const fileTokenParam = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{20,400}\.[a-f0-9]{32}$/) });
+
+/** A file sent to a patient on Instagram: Meta fetches it from this signed link, which expires after 24 hours. */
+export async function attachmentFile(_req: Request, res: Response) {
+  const f = verifyFileToken(res.locals.params.token);
+  if (!fs.existsSync(f.path)) throw ApiError.notFound("File");
+  res.setHeader("Cache-Control", "private, max-age=3600");
+  res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  res.type(f.mimeType);
+  res.sendFile(f.path);
 }
