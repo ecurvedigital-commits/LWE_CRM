@@ -107,6 +107,27 @@ Inbound events are logged in `IntegrationLog`, de-duplicated on `(channel, event
 
 Sending file attachments through WhatsApp, Instagram, Facebook or Gmail isn't implemented yet. Files can be attached to internal notes and call logs, and they're saved to the patient's documents.
 
+## Automations
+
+The CRM can do routine follow-up work by itself. Every automation is a built-in rule you can switch off or narrow in **Automations**. Automations cover:
+
+- **Enquiries:** instant first response, off-hours reply, tasks on status change, treatment plan follow-ups, escalation of unanswered leads.
+- **AI:** enquiry details, Hot/Warm/Cold scoring, reply suggestions, 3-tier plan drafts, reading documents for approval.
+- **Visits and care:** visit checklist, 7/3/1-day reminders with pickup details, care check-ins, hospital request emails, patient advisories.
+- **Accounts:** payment reminders, numbered PDF receipts, invoices, refund notices, partner ledger alerts.
+- **Retention:** feedback with review links, referral codes, greetings, morning and evening digest.
+
+Safety rules that always apply:
+
+- One pause switch and dry run for everything.
+- Consent and STOP are respected.
+- Sensitive cases get no marketing.
+- WhatsApp's 24-hour rule is followed, with rate limits.
+- Nothing gives medical advice.
+- Human approval is needed for documents, merges, reports sent to hospitals, invoices and large advisories.
+
+Each action is logged with its reason. See [docs/AUTOMATIONS.md](docs/AUTOMATIONS.md) for what each one does and the setup checklist.
+
 ## API
 
 Swagger UI: `GET /api/docs` · OpenAPI JSON: `GET /api/openapi.json` · Health: `GET /api/health`.

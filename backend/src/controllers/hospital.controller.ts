@@ -17,6 +17,7 @@ export const hospitalSchema = z.object({
   website: nullableString, contactPerson: nullableString,
   departments: strList, accreditations: strList,
   status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),
+  tier: z.preprocess((v) => (v === "" ? null : v), z.enum(["STANDARD", "PREMIUM", "SUPER_SPECIALTY"]).nullable().optional()),
   treatmentIds: z.array(z.string()).optional(),
 });
 export const doctorSchema = z.object({

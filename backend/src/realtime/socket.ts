@@ -40,6 +40,7 @@ export function initSocket(server: HttpServer) {
     if (user.permissions.has("leads.read.all")) socket.join(["leads:all", "inbox:all"]);
     if (user.permissions.has("inbox.read")) socket.join("inbox:pool");
     if (user.permissions.has("dashboard.read")) socket.join("dashboard");
+    if (user.permissions.has("automation.read")) socket.join("automations");
     logger.debug({ userId: user.id }, "socket connected");
   });
   return io;
@@ -62,6 +63,10 @@ export const realtime = {
   },
   toUser(userId: string, event: string, payload: unknown) {
     io?.to(`user:${userId}`).emit(event, payload);
+  },
+  /** Automation runs, queue and approvals changed (counts and ids only, no patient data). */
+  automationEvent(event: "automation:run" | "automation:approval" | "automation:queue", payload: Record<string, unknown>) {
+    io?.to("automations").emit(event, payload);
   },
   dashboardRefresh(reason: string) {
     io?.to("dashboard").emit("dashboard:refresh", { reason });

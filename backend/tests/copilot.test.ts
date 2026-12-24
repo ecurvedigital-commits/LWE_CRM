@@ -47,7 +47,7 @@ beforeAll(async () => {
   savedConnections = await prisma.channelConnection.findMany({ where: { channel: { in: [...SENDING] } }, select: { channel: true, status: true } });
   for (const channel of SENDING) {
     await prisma.channelConnection.upsert({ where: { channel }, update: { status: "CONNECTED" }, create: { channel, status: "CONNECTED" } });
-    vi.spyOn(adapters[channel]!, "send").mockImplementation(async (_creds, target, body) => {
+    vi.spyOn(adapters[channel]! as { send: (...a: any[]) => Promise<unknown> }, "send").mockImplementation(async (_creds: unknown, target: { contactHandle: string }, body: string) => {
       outbox.sent.push({ to: target.contactHandle, body });
       return { externalId: `test-${Math.random().toString(36).slice(2)}` };
     });

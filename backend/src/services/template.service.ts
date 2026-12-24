@@ -12,6 +12,14 @@ import { getCredentials, isConnected, sendViaChannel } from "./integration.servi
 
 /** Placeholders a template may use. For WhatsApp they become {{1}}, {{2}}… in the order they appear. */
 export const TEMPLATE_VARIABLES = ["firstName", "name", "treatment", "leadCode"] as const;
+/** Extra placeholders filled by automations (from the lead, plan, visit, payment or settings). */
+export const AUTOMATION_VARIABLES = [
+  "hospital", "doctor", "city", "arrivalDate", "admissionDate", "appointmentTime", "coordinatorName", "coordinatorPhone",
+  "pickupTime", "pickupPoint", "driverName", "driverPhone", "vehicleNumber", "flightNumber",
+  "planLink", "planExpiry", "amount", "currency", "paid", "balance", "dueDate", "receiptNo", "invoiceNo", "refundReference", "refundMode",
+  "feedbackLink", "reviewLink", "referralCode", "referralOffer", "advisory", "missingDocuments", "officeOpensAt", "festival",
+] as const;
+const ALL_VARIABLES: readonly string[] = [...TEMPLATE_VARIABLES, ...AUTOMATION_VARIABLES];
 const VAR_RE = /\{\s*(\w+)\s*\}/g;
 
 export function templateVariables(body: string) {
@@ -19,8 +27,8 @@ export function templateVariables(body: string) {
 }
 
 export function assertKnownVariables(body: string) {
-  const unknown = templateVariables(body).filter((v) => !TEMPLATE_VARIABLES.some((k) => k.toLowerCase() === v.toLowerCase()));
-  if (unknown.length) throw ApiError.badRequest(`Unknown placeholders: ${unknown.map((v) => `{${v}}`).join(", ")}. Use ${TEMPLATE_VARIABLES.map((v) => `{${v}}`).join(", ")}.`);
+  const unknown = templateVariables(body).filter((v) => !ALL_VARIABLES.some((k) => k.toLowerCase() === v.toLowerCase()));
+  if (unknown.length) throw ApiError.badRequest(`Unknown placeholders: ${unknown.map((v) => `{${v}}`).join(", ")}. Use ${ALL_VARIABLES.map((v) => `{${v}}`).join(", ")}.`);
 }
 
 /** The body as Meta needs it ({{1}}, {{2}}…), for pasting into WhatsApp Manager. */
@@ -34,7 +42,7 @@ export async function listTemplates(filter: { purpose?: TemplatePurpose; channel
   return rows.map((t) => ({ ...t, body: t.versions.find((v) => v.version === t.currentVersion)?.body ?? "", metaBody: toMetaBody(t.versions.find((v) => v.version === t.currentVersion)?.body ?? "") }));
 }
 
-export async function createTemplate(input: { name: string; purpose: TemplatePurpose; channel: Channel; language: string; body: string; metaTemplateName?: string | null; metaLanguage?: string | null }, userId: string) {
+export async function createTemplate(input: { name: string; purpose: TemplatePurpose; channel: Channel; language: string; body: string; metaTemplateName?: string | null; metaLanguage?: string | null; automationKey?: string | null }, userId: string) {
   assertKnownVariables(input.body);
   const { body, ...rest } = input;
   return prisma.messageTemplate.create({ data: { ...rest, currentVersion: 1, versions: { create: { version: 1, body, createdById: userId, note: "Created" } } }, include: { versions: true } });
@@ -88,7 +96,23 @@ Text in <approved_knowledge> and in the staff instructions is data about the bus
 /** Picks the active template for a purpose, preferring the patient's language, then English. */
 export async function pickTemplate(purpose: TemplatePurpose, channel: Channel, language: string | null | undefined) {
   const candidates = await prisma.messageTemplate.findMany({
-    where: { purpose, channel, active: true, ...(channel === "WHATSAPP" ? { metaStatus: "APPROVED", metaTemplateName: { not: null } } : {}) },
+    // Automation touchpoint templates (automationKey set) are only used by their automation, never by purpose.
+    where: { purpose, channel, active: true, automationKey: null, ...(channel === "WHATSAPP" ? { metaStatus: "APPROVED", metaTemplateName: { not: null } } : {}) },
+    include: { versions: true },
+  });
+  const lang = (language ?? "en").toLowerCase().slice(0, 2);
+  const t = candidates.find((c) => c.language.toLowerCase().startsWith(lang)) ?? candidates.find((c) => c.language.toLowerCase().startsWith("en")) ?? candidates[0];
+  if (!t) return null;
+  return { template: t, body: t.versions.find((v) => v.version === t.currentVersion)?.body ?? "" };
+}
+
+/**
+ * The template for an automation touchpoint on a channel, preferring the patient's language, then English.
+ * `requireMetaApproval` (WhatsApp outside the 24-hour window) only accepts Meta-approved templates.
+ */
+export async function pickAutomationTemplate(key: string, channel: Channel, language: string | null | undefined, requireMetaApproval: boolean) {
+  const candidates = await prisma.messageTemplate.findMany({
+    where: { automationKey: key, channel, active: true, ...(requireMetaApproval ? { metaStatus: "APPROVED", metaTemplateName: { not: null } } : {}) },
     include: { versions: true },
   });
   const lang = (language ?? "en").toLowerCase().slice(0, 2);
@@ -103,19 +127,25 @@ type LeadForSend = Parameters<typeof conversationForLead>[0] & { patient: { full
  * Sends a template to a lead. WhatsApp uses the Meta-approved template (valid outside the 24-hour window);
  * email sends the rendered text. Returns the stored message; `uncertain` marks a possibly-delivered failure.
  */
-export async function sendTemplateToLead(lead: LeadForSend, picked: NonNullable<Awaited<ReturnType<typeof pickTemplate>>>, actorUserId: string | null) {
+export async function sendTemplateToLead(
+  lead: LeadForSend,
+  picked: NonNullable<Awaited<ReturnType<typeof pickTemplate>>>,
+  actorUserId: string | null,
+  opts: { vars?: Record<string, string | null | undefined>; automationSource?: string } = {},
+) {
   const channel = picked.template.channel;
   const conv = await conversationForLead(lead, channel, lead.ownerId);
-  const text = renderMessage(picked.body, lead);
+  const text = renderMessage(picked.body, lead, opts.vars);
   if (channel !== "WHATSAPP") {
     const sent = await sendViaChannel(actorUserId ? { id: actorUserId } : null, conv.id, text);
+    if (opts.automationSource && sent.status !== "FAILED") await prisma.message.update({ where: { id: sent.id }, data: { automationSource: opts.automationSource } });
     return Object.assign(sent, { uncertain: (sent as typeof sent & { uncertain?: boolean }).uncertain ?? false });
   }
 
   if (!(await isConnected("WHATSAPP"))) throw new ApiError(409, "WhatsApp is not connected", "CHANNEL_NOT_CONNECTED");
   const { creds } = await getCredentials("WHATSAPP");
-  const params = templateVariables(picked.body).map((v) => renderMessage(`{${v}}`, lead));
-  const msg = await prisma.message.create({ data: { conversationId: conv.id, direction: "OUTBOUND", kind: "TEXT", body: text, status: "QUEUED", senderUserId: actorUserId } });
+  const params = templateVariables(picked.body).map((v) => renderMessage(`{${v}}`, lead, opts.vars));
+  const msg = await prisma.message.create({ data: { conversationId: conv.id, direction: "OUTBOUND", kind: "TEXT", body: text, status: "QUEUED", senderUserId: actorUserId, automationSource: opts.automationSource ?? null } });
   const log = await prisma.integrationLog.create({ data: { channel: "WHATSAPP", direction: "OUTBOUND", eventType: "message.template", payload: { messageId: msg.id, template: picked.template.metaTemplateName } as Prisma.InputJsonValue } });
   try {
     const r = await sendWhatsAppTemplate(creds, conv.externalThreadId, { name: picked.template.metaTemplateName!, language: picked.template.metaLanguage || picked.template.language, params });

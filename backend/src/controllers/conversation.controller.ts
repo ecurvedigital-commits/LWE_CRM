@@ -37,7 +37,7 @@ const convInclude = {
   lead: { select: { id: true, code: true, status: true, ownerId: true, treatment: { select: { name: true } } } },
 } satisfies Prisma.ConversationInclude;
 
-async function getConversation(user: AuthUser, id: string) {
+export async function getConversation(user: AuthUser, id: string) {
   const conv = await prisma.conversation.findFirst({ where: { id, ...conversationScope(user) }, include: convInclude });
   if (!conv) throw ApiError.notFound("Conversation");
   return conv;

@@ -25,6 +25,10 @@ const AiInboxPage = lazy(() => import("./pages/ai/AiInboxPage"));
 const AiTemplatesPage = lazy(() => import("./pages/ai/AiTemplatesPage"));
 const AiTasksPage = lazy(() => import("./pages/ai/AiTasksPage"));
 const LegalPage = lazy(() => import("./pages/LegalPage"));
+const AutomationsPage = lazy(() => import("./pages/automations/AutomationsPage"));
+const AccountsPage = lazy(() => import("./pages/accounts/AccountsPage"));
+const PlanViewPage = lazy(() => import("./pages/public/PlanViewPage"));
+const FeedbackPage = lazy(() => import("./pages/public/FeedbackPage"));
 
 const LEADS = ["leads.read.all", "leads.read.own"];
 
@@ -49,6 +53,8 @@ export default function App() {
             {/* Public legal pages (linked from the Meta app settings). */}
             <Route path="/privacy" element={<Suspense fallback={<FullPageSpinner />}><LegalPage doc="privacy" /></Suspense>} />
             <Route path="/terms" element={<Suspense fallback={<FullPageSpinner />}><LegalPage doc="terms" /></Suspense>} />
+            <Route path="/p/plan/:token" element={<Suspense fallback={<FullPageSpinner />}><PlanViewPage /></Suspense>} />
+            <Route path="/p/feedback/:token" element={<Suspense fallback={<FullPageSpinner />}><FeedbackPage /></Suspense>} />
             <Route path="/data-deletion" element={<Suspense fallback={<FullPageSpinner />}><LegalPage doc="deletion" /></Suspense>} />
             <Route path="/" element={<HomeRedirect />} />
             <Route element={<ProtectedRoute><RealtimeProvider><Suspense fallback={<div className="flex justify-center py-24"><Spinner className="h-7 w-7" /></div>}><AppLayout /></Suspense></RealtimeProvider></ProtectedRoute>}>
@@ -70,6 +76,8 @@ export default function App() {
               <Route path="/ai-inbox" element={guard(<AiInboxPage />, ["ai.read"])} />
               <Route path="/ai-templates" element={guard(<AiTemplatesPage />, ["ai.read"])} />
               <Route path="/tasks" element={guard(<AiTasksPage />, ["ai.read"])} />
+              <Route path="/automations" element={guard(<AutomationsPage />, ["automation.read"])} />
+              <Route path="/accounts" element={guard(<AccountsPage />, ["accounts.read"])} />
               <Route path="/settings" element={<SettingsPage />} />
               {/* Legacy URLs from the previous version */}
               <Route path="/channels/:channel" element={<Navigate to="/inbox" replace />} />

@@ -32,7 +32,7 @@ export const TASK_CATEGORIES = [
   "ASSIGN_HOSPITAL", "CALL_PATIENT", "POST_CARE_CHECKIN", "OTHER",
 ] as const;
 
-const SAFETY_RULES = `Safety rules you must always follow:
+export const SAFETY_RULES = `Safety rules you must always follow:
 - Never diagnose, give medical advice, interpret reports or symptoms, recommend or change medication, or promise outcomes.
 - Never state a price, cost, discount or package unless it appears word for word in <approved_knowledge>.
 - Use only facts from <lead_profile>, <approved_knowledge> and <catalogue>. If something is not there, say a team member will confirm it.
@@ -333,6 +333,8 @@ export async function sendDraft(draftId: string) {
     throw new PermanentJobError(msg.errorMessage ?? "The provider rejected the message");
   }
   await prisma.aiDraft.update({ where: { id: draft.id }, data: { status: "SENT", sentMessageId: msg.id } });
+  // Automatic replies count towards the per-patient automation limit.
+  if (draft.autoSent) await prisma.message.update({ where: { id: msg.id }, data: { automationSource: "ai" } });
   await logActivity(prisma, draft.leadId, sender, "MESSAGE", `${draft.autoSent ? "AI auto-reply" : "AI reply approved and"} sent via ${conv.channel.toLowerCase()}`, { metadata: { ai: true, draftId, messageId: msg.id } });
   return { sent: true, messageId: msg.id };
 }

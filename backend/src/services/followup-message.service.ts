@@ -46,8 +46,11 @@ export async function conversationForLead(lead: LeadForConversation, channel: Ch
   });
 }
 
-/** Fills {name}, {firstName}, {leadCode} and {treatment} in a follow-up message. */
-export function renderMessage(text: string, lead: { code: string; patient: { fullName: string }; treatment?: { name: string } | null }) {
+/**
+ * Fills {name}, {firstName}, {leadCode} and {treatment} in a message, plus any `extra` values an automation
+ * provides ({hospital}, {arrivalDate}, {balance}…). Unknown or empty placeholders are left as they are.
+ */
+export function renderMessage(text: string, lead: { code: string; patient: { fullName: string }; treatment?: { name: string } | null }, extra: Record<string, string | null | undefined> = {}) {
   const name = lead.patient.fullName.trim();
   const vars: Record<string, string> = {
     name,
@@ -55,7 +58,11 @@ export function renderMessage(text: string, lead: { code: string; patient: { ful
     leadcode: lead.code,
     treatment: lead.treatment?.name ?? "your treatment",
   };
-  return text.replace(/\{\s*(\w+)\s*\}/g, (m, k: string) => vars[k.toLowerCase()] ?? m);
+  // An explicit "" fills the placeholder with nothing (optional text); null/undefined leaves it unfilled.
+  for (const [k, v] of Object.entries(extra)) if (v !== null && v !== undefined) vars[k.toLowerCase()] = v;
+  const out = text.replace(/\{\s*(\w+)\s*\}/g, (m, k: string) => vars[k.toLowerCase()] ?? m);
+  // Automation text with an empty optional value would show a double space; staff-written text is left untouched.
+  return Object.keys(extra).length ? out.replace(/[ \t]{2,}/g, " ").trim() : out;
 }
 
 const CHANNEL_LABEL: Record<string, string> = { WHATSAPP: "WhatsApp", GMAIL: "Email", INSTAGRAM: "Instagram", FACEBOOK: "Facebook" };

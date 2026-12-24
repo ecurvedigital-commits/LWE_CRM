@@ -1,0 +1,224 @@
+import { useMemo, useState } from "react";
+import { Save, Send } from "lucide-react";
+import { Button, Card, CardHeader, Checkbox, ErrorState, Field, Input, Select, Skeleton, Textarea } from "../../components/ui";
+import { useAuth } from "../../contexts/AuthContext";
+import { useToast } from "../../contexts/ToastContext";
+import { useApi } from "../../hooks/useApi";
+import { useLookups } from "../../hooks/useLookups";
+import { api } from "../../services/api";
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WELCOME_CHANNELS = ["WHATSAPP", "INSTAGRAM", "FACEBOOK", "GMAIL", "WEBSITE"];
+
+/**
+ * Each section edits one top-level key of the automation settings. Field types:
+ * toggle · number · text · time · select · days (weekdays) · numbers (comma list) · dates (comma list) · multi · users · json.
+ */
+const SECTIONS = [
+  { key: "general", title: "General", subtitle: "Pause and dry run live in Settings › AI Assistant and stop all automated sending.", fields: [
+    { path: "enabled", type: "toggle", label: "Automations are on" },
+  ] },
+  { key: "officeHours", title: "Office hours", subtitle: "Used for off-hours replies, escalation timing and when tasks are due.", fields: [
+    { path: "officeHours.timezone", type: "text", label: "Time zone", hint: "For example Asia/Kolkata" },
+    { path: "officeHours.days", type: "days", label: "Working days" },
+    { path: "officeHours.start", type: "time", label: "Opens" },
+    { path: "officeHours.end", type: "time", label: "Closes" },
+    { path: "officeHours.holidays", type: "dates", label: "Holidays", hint: "Comma separated, YYYY-MM-DD" },
+  ] },
+  { key: "rateLimits", title: "Sending limits", subtitle: "Urgent messages (welcome, receipts, visit-day reminders) are not limited.", fields: [
+    { path: "rateLimits.maxAutomatedPerPatientPer24h", type: "number", label: "Automated messages per patient per 24 hours", min: 1, max: 20 },
+    { path: "rateLimits.maxGlobalWhatsAppPerHour", type: "number", label: "Automated WhatsApp messages per hour (all patients)", min: 1, max: 5000 },
+  ] },
+  { key: "welcome", title: "New enquiries", fields: [
+    { path: "welcome.enabled", type: "toggle", label: "Send a welcome message to new enquiries" },
+    { path: "welcome.channels", type: "multi", label: "Channels", options: WELCOME_CHANNELS },
+    { path: "welcome.delaySeconds", type: "number", label: "Wait before sending (seconds)", min: 0, max: 3600, hint: "Skipped when a team member replies first" },
+    { path: "offHours.enabled", type: "toggle", label: "Reply outside office hours with the opening time" },
+    { path: "offHours.createMorningTask", type: "toggle", label: "Create a task for the next office morning" },
+    { path: "escalation.enabled", type: "toggle", label: "Escalate new leads nobody answered" },
+    { path: "escalation.untouchedOfficeHours", type: "number", label: "Escalate after (office hours)", min: 0.5, max: 72, step: 0.5 },
+    { path: "escalation.autoReassign", type: "toggle", label: "Reassign to another executive after twice that time" },
+    { path: "statusTasks.enabled", type: "toggle", label: "Create the next task when a lead's status changes" },
+    { path: "statusTasks.map", type: "json", label: "Tasks per status (advanced)", hint: "Status → task categories" },
+  ] },
+  { key: "planFollowUp", title: "Treatment plans", fields: [
+    { path: "planFollowUp.enabled", type: "toggle", label: "Follow up after a plan is shared" },
+    { path: "planFollowUp.days", type: "numbers", label: "Follow-up days after sharing", hint: "Comma separated, e.g. 1, 3, 7" },
+    { path: "planFollowUp.defaultValidityDays", type: "number", label: "Plan valid for (days) when no date is set", min: 1, max: 365 },
+    { path: "planFollowUp.expiryReminderHours", type: "number", label: "Expiry reminder (hours before)", min: 1, max: 240 },
+    { path: "planFollowUp.publicLinkEnabled", type: "toggle", label: "Allow a read-only patient link to the plan" },
+    { path: "planFollowUp.viewedPromptEnabled", type: "toggle", label: "Message the patient 2 hours after they open the plan" },
+  ] },
+  { key: "ai", title: "AI", subtitle: "Claude reads messages to fill lead details, score leads and suggest replies. Staff review everything it changes.", fields: [
+    { path: "ai.autoExtract", type: "toggle", label: "Fill lead details from patient messages" },
+    { path: "ai.autoScore", type: "toggle", label: "Score leads Hot / Warm / Cold" },
+    { path: "ai.suggestionsEnabled", type: "toggle", label: "Suggest replies in the inbox" },
+    { path: "ai.contactAskEnabled", type: "toggle", label: "Ask Instagram, Facebook, email and website leads for a WhatsApp number" },
+    { path: "ai.planDraftEnabled", type: "toggle", label: "Draft treatment plans with AI" },
+    { path: "ai.documentParsing", type: "toggle", label: "Read uploaded documents with AI", hint: "Sends the file, which may contain health data, to Claude when staff click Read with AI" },
+    { path: "pricing.tierMultipliers.STANDARD", type: "number", label: "Price multiplier: standard hospitals", min: 0.1, max: 10, step: 0.05 },
+    { path: "pricing.tierMultipliers.PREMIUM", type: "number", label: "Price multiplier: premium hospitals", min: 0.1, max: 10, step: 0.05 },
+    { path: "pricing.tierMultipliers.SUPER_SPECIALTY", type: "number", label: "Price multiplier: super-specialty hospitals", min: 0.1, max: 10, step: 0.05 },
+  ] },
+  { key: "arrivals", title: "Visits and care", fields: [
+    { path: "arrivals.checklistEnabled", type: "toggle", label: "Create the visit checklist when a visit is confirmed" },
+    { path: "arrivals.checklistByCategory", type: "json", label: "Extra checklist items by treatment category (advanced)" },
+    { path: "arrivals.t7", type: "toggle", label: "Reminder 7 days before the visit" },
+    { path: "arrivals.t3", type: "toggle", label: "Reminder 3 days before" },
+    { path: "arrivals.t1", type: "toggle", label: "Reminder the day before (with pickup details)" },
+    { path: "arrivals.inTreatmentCheckinDay", type: "number", label: "Care check-in on hospital day (0 = off)", min: 0, max: 30 },
+    { path: "arrivals.postDischargeDays", type: "numbers", label: "Check-ins after discharge (days)" },
+    { path: "hospitalRequests.enabled", type: "toggle", label: "Prepare requests to hospitals" },
+    { path: "hospitalRequests.requireApproval", type: "toggle", label: "A person approves each hospital request before it is sent" },
+  ] },
+  { key: "accounts", title: "Payments", subtitle: "Tax details come from your accounts team. Nothing is assumed.", fields: [
+    { path: "accounts.reminderDaysBefore", type: "numbers", label: "Payment reminders (days before due)" },
+    { path: "accounts.autoReceipt", type: "toggle", label: "Send a receipt when a payment is recorded" },
+    { path: "accounts.invoiceMode", type: "select", label: "Invoices", options: [["OFF", "Off"], ["APPROVAL", "Prepare, a person approves"], ["AUTO", "Issue automatically"]] },
+    { path: "accounts.companyLegalName", type: "text", label: "Company legal name" },
+    { path: "accounts.companyAddress", type: "textarea", label: "Company address" },
+    { path: "accounts.taxLabel", type: "text", label: "Tax label (e.g. GST)" },
+    { path: "accounts.taxRatePercent", type: "number", label: "Tax rate %", min: 0, max: 50, step: 0.01 },
+    { path: "accounts.taxRegistrationNo", type: "text", label: "Tax registration number" },
+    { path: "accounts.partnerAlertDaysBefore", type: "number", label: "Alert before a partner payment is due (days)", min: 0, max: 60 },
+    { path: "accounts.autoRefundNotification", type: "toggle", label: "Tell the patient when a refund is processed" },
+  ] },
+  { key: "feedback", title: "Feedback and referrals", fields: [
+    { path: "feedback.enabled", type: "toggle", label: "Ask for feedback after discharge" },
+    { path: "feedback.sendDaysAfterDischarge", type: "number", label: "Days after discharge", min: 0, max: 60 },
+    { path: "feedback.googleReviewUrl", type: "text", label: "Google review link" },
+    { path: "feedback.trustpilotUrl", type: "text", label: "Trustpilot link" },
+    { path: "feedback.otherReviewUrl", type: "text", label: "Other review link" },
+    { path: "feedback.lowRatingApology", type: "toggle", label: "Apologise and alert a manager on a low rating" },
+    { path: "referral.enabled", type: "toggle", label: "Send a referral code to happy patients" },
+    { path: "referral.delayDays", type: "number", label: "Days after positive feedback", min: 0, max: 120 },
+    { path: "referral.codePrefix", type: "text", label: "Code prefix" },
+    { path: "referral.offerText", type: "textarea", label: "Offer text", hint: "Only what your team has approved" },
+  ] },
+  { key: "wishes", title: "Greetings", subtitle: "Only sent to patients who opted in, and never to sensitive cases.", fields: [
+    { path: "wishes.birthday", type: "toggle", label: "Birthday wishes" },
+    { path: "wishes.treatmentAnniversary", type: "toggle", label: "Treatment anniversary check-in" },
+    { path: "wishes.festivals", type: "toggle", label: "Festival greetings" },
+    { path: "wishes.festivalCalendar", type: "json", label: "Festival calendar (advanced)", hint: '[{"date":"2027-01-14","name":"Makar Sankranti","countries":["India"]}]' },
+  ] },
+  { key: "digest", title: "Team digest", fields: [
+    { path: "digest.morningEnabled", type: "toggle", label: "Morning summary" },
+    { path: "digest.morningTime", type: "time", label: "Morning time" },
+    { path: "digest.eveningEnabled", type: "toggle", label: "Evening summary" },
+    { path: "digest.eveningTime", type: "time", label: "Evening time" },
+    { path: "digest.channels", type: "multi", label: "Send by", options: ["EMAIL", "IN_APP"] },
+    { path: "digest.recipientUserIds", type: "users", label: "Who receives it", hint: "Leave empty for all managers" },
+  ] },
+];
+
+const get = (obj, path) => path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
+function set(obj, path, value) {
+  const keys = path.split(".");
+  const copy = structuredClone(obj);
+  let o = copy;
+  keys.slice(0, -1).forEach((k) => { o[k] = o[k] ?? {}; o = o[k]; });
+  o[keys[keys.length - 1]] = value;
+  return copy;
+}
+const label = (s) => s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, " ");
+
+function FieldInput({ field, value, onChange, disabled, users, jsonDraft, setJsonDraft }) {
+  const common = { disabled };
+  switch (field.type) {
+    case "toggle":
+      return <Checkbox label={field.label} checked={!!value} onChange={(e) => onChange(e.target.checked)} {...common} />;
+    case "number":
+      return <Input type="number" min={field.min} max={field.max} step={field.step ?? 1} value={value ?? ""} onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))} {...common} />;
+    case "time":
+      return <Input type="time" value={value ?? ""} onChange={(e) => onChange(e.target.value)} {...common} />;
+    case "select":
+      return <Select value={value} onChange={(e) => onChange(e.target.value)} {...common}>{field.options.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select>;
+    case "textarea":
+      return <Textarea rows={2} value={value ?? ""} onChange={(e) => onChange(e.target.value)} {...common} />;
+    case "days":
+      return (
+        <div className="flex flex-wrap gap-1">
+          {DAYS.map((d, i) => {
+            const on = (value ?? []).includes(i);
+            return <button key={d} type="button" disabled={disabled} aria-pressed={on} onClick={() => onChange(on ? value.filter((x) => x !== i) : [...(value ?? []), i].sort())} className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${on ? "border-indigo-300 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500"}`}>{d}</button>;
+          })}
+        </div>
+      );
+    case "numbers":
+      return <Input value={(value ?? []).join(", ")} onChange={(e) => onChange(e.target.value.split(",").map((s) => s.trim()).filter(Boolean).map(Number).filter((n) => Number.isFinite(n)))} {...common} />;
+    case "dates":
+      return <Input value={(value ?? []).join(", ")} onChange={(e) => onChange(e.target.value.split(",").map((s) => s.trim()).filter(Boolean))} {...common} />;
+    case "multi":
+      return <div className="flex flex-wrap gap-3">{field.options.map((o) => <Checkbox key={o} label={o === "IN_APP" ? "In the CRM" : label(o)} checked={(value ?? []).includes(o)} onChange={(e) => onChange(e.target.checked ? [...(value ?? []), o] : (value ?? []).filter((x) => x !== o))} {...common} />)}</div>;
+    case "users":
+      return <div className="flex max-h-40 flex-wrap gap-3 overflow-auto">{users.map((u) => <Checkbox key={u.id} label={u.name} checked={(value ?? []).includes(u.id)} onChange={(e) => onChange(e.target.checked ? [...(value ?? []), u.id] : (value ?? []).filter((x) => x !== u.id))} {...common} />)}</div>;
+    case "json":
+      return <Textarea rows={4} className="font-mono text-xs" value={jsonDraft[field.path] ?? JSON.stringify(value ?? {}, null, 2)} onChange={(e) => setJsonDraft((d) => ({ ...d, [field.path]: e.target.value }))} {...common} />;
+    default:
+      return <Input value={value ?? ""} onChange={(e) => onChange(e.target.value)} {...common} />;
+  }
+}
+
+function Section({ section, config, onSaved, canEdit, users }) {
+  const toast = useToast();
+  const [draft, setDraft] = useState(config);
+  const [jsonDraft, setJsonDraft] = useState({});
+  const [saving, setSaving] = useState(false);
+  const roots = useMemo(() => [...new Set(section.fields.map((f) => f.path.split(".")[0]))], [section]);
+  const dirty = roots.some((r) => JSON.stringify(draft[r]) !== JSON.stringify(config[r])) || Object.keys(jsonDraft).length > 0;
+
+  const save = async () => {
+    let next = draft;
+    for (const [path, text] of Object.entries(jsonDraft)) {
+      try { next = set(next, path, JSON.parse(text)); } catch { toast.error(`"${section.fields.find((f) => f.path === path)?.label}" is not valid JSON.`); return; }
+    }
+    setSaving(true);
+    try {
+      const saved = await api.patch("/automations/settings", Object.fromEntries(roots.map((r) => [r, next[r]])));
+      toast.success(`${section.title} saved.`);
+      onSaved(saved);
+    } catch (e) { toast.error(e); } finally { setSaving(false); }
+  };
+
+  const [sendingDigest, setSendingDigest] = useState(false);
+  const digestNow = async () => {
+    setSendingDigest(true);
+    try {
+      const r = await api.post("/automations/digest/send-now", { kind: new Date().getHours() < 15 ? "morning" : "evening" });
+      toast.success(`Digest sent to ${r.recipients} people (${r.inApp} in-app, ${r.emails} email).${r.notes?.length ? ` ${r.notes.join("; ")}.` : ""}`);
+    } catch (e) { toast.error(e); } finally { setSendingDigest(false); }
+  };
+
+  return (
+    <Card>
+      <CardHeader title={section.title} subtitle={section.subtitle} actions={canEdit && <div className="flex gap-2">
+        {section.key === "digest" && <Button size="sm" icon={Send} loading={sendingDigest} onClick={digestNow}>Send now</Button>}
+        <Button size="sm" variant="primary" icon={Save} loading={saving} disabled={!dirty} onClick={save}>Save</Button>
+      </div>} />
+      <div className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
+        {section.fields.map((f) => (
+          f.type === "toggle"
+            ? <div key={f.path} className="sm:col-span-2"><FieldInput field={f} value={get(draft, f.path)} onChange={(v) => setDraft((d) => set(d, f.path, v))} disabled={!canEdit} />{f.hint && <p className="ml-6 text-xs text-slate-500">{f.hint}</p>}</div>
+            : <Field key={f.path} label={f.label} hint={f.hint} className={["json", "users", "textarea", "multi"].includes(f.type) ? "sm:col-span-2" : ""}>
+                <FieldInput field={f} value={get(draft, f.path)} onChange={(v) => setDraft((d) => set(d, f.path, v))} disabled={!canEdit} users={users} jsonDraft={jsonDraft} setJsonDraft={setJsonDraft} />
+              </Field>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export default function SettingsTab() {
+  const { can } = useAuth();
+  const { data, loading, error, reload, setData } = useApi("/automations/settings");
+  const { users = [] } = useLookups("users");
+  const [version, setVersion] = useState(0);
+  const saved = (cfg) => { setData(cfg); setVersion((v) => v + 1); };
+  if (loading && !data) return <Skeleton className="h-96" />;
+  if (error) return <Card><ErrorState error={error} onRetry={reload} /></Card>;
+  return (
+    <div className="space-y-4">
+      {SECTIONS.map((s) => <Section key={`${s.key}:${version}`} section={s} config={data} onSaved={saved} canEdit={can("automation.manage")} users={users.filter((u) => u.isActive !== false)} />)}
+    </div>
+  );
+}

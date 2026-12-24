@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import {
-  AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, FileText, Lock, MessageSquare, Paperclip, PenSquare, PhoneCall, RotateCw, Search, Send, StickyNote, UserRound, X,
-} from "lucide-react";
+import { AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, FileText, Lock, MessageSquare, Paperclip, PenSquare, PhoneCall, RotateCw, Search, Send, Sparkles, StickyNote, UserRound, X } from "lucide-react";
 import { Avatar, Badge, Button, Card, cx, EmptyState, ErrorState, Field, Input, Modal, Select, Skeleton, Tabs, Textarea } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
 import { LeadStatusBadge } from "../../components/StatusBadge";
@@ -10,11 +8,15 @@ import { CHANNELS, DASHBOARD_CHANNELS } from "../../constants/crm";
 import { useAuth } from "../../contexts/AuthContext";
 import { useRealtime, useRealtimeEvent } from "../../contexts/RealtimeContext";
 import { useToast } from "../../contexts/ToastContext";
+import ReplySuggestions from "../automations/ReplySuggestions";
 import { useApi, useDebounce } from "../../hooks/useApi";
 import { useLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
 import { fileSize, fmtDate, fmtDateTime, fmtTime, timeAgo } from "../../utils/format";
 import { FollowUpModal } from "../leads/LeadActions";
+
+/** Meta only delivers free text within 24 hours of the patient's last message. */
+const outside24h = (lastInboundAt) => !!lastInboundAt && Date.now() - new Date(lastInboundAt).getTime() > 24 * 3600_000;
 
 const STATUS_TONE = { OPEN: "emerald", PENDING: "amber", RESOLVED: "slate", CLOSED: "gray" };
 
@@ -180,8 +182,27 @@ function AttachmentItem({ a, channel, externalId, toast }) {
   );
 }
 
+/** "Read with AI" on a patient's attachment: files it in documents and proposes details for approval. Voice notes are not transcribed. */
+function ReadWithAi({ m, index, a, toast }) {
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post(`/conversations/${m.conversationId}/messages/${m.id}/ai-parse`, { index });
+      if (r.transcribed === false) toast.info(r.note);
+      else toast.success(r.approvals?.length ? `Saved to documents · ${r.approvals.length} suggestion(s) waiting for approval.` : "Saved to documents · nothing to suggest.");
+    } catch (e) { toast.error(e); } finally { setBusy(false); }
+  };
+  return (
+    <button type="button" onClick={run} disabled={busy} className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:underline disabled:opacity-50">
+      <Sparkles className="h-3 w-3" />{busy ? "Reading…" : isAudio(a) ? "Transcribe" : "Read with AI"}
+    </button>
+  );
+}
+
 function MessageBubble({ m, channel }) {
   const toast = useToast();
+  const { can } = useAuth();
   if (m.kind === "SYSTEM") return <p className="my-3 text-center text-xs text-slate-400">{m.body} · {fmtTime(m.createdAt)}</p>;
   const inbound = m.direction === "INBOUND";
   const note = m.kind === "INTERNAL_NOTE";
@@ -196,7 +217,10 @@ function MessageBubble({ m, channel }) {
           {(note || call) && <p className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide opacity-70">{note ? <><Lock className="h-3 w-3" />Internal note</> : <><PhoneCall className="h-3 w-3" />Call log</>}</p>}
           <p className="whitespace-pre-wrap break-words">{m.body}</p>
           {Array.isArray(m.attachments) && m.attachments.map((a, i) => (
-            <AttachmentItem key={i} a={a} channel={channel} externalId={m.externalId} toast={toast} />
+            <div key={i}>
+              <AttachmentItem a={a} channel={channel} externalId={m.externalId} toast={toast} />
+              {inbound && can("ai.review") && a.providerMediaId && ["WHATSAPP", "GMAIL"].includes(channel) && (isImage(a) || isAudio(a) || a.mimeType === "application/pdf") && <ReadWithAi m={m} index={i} a={a} toast={toast} />}
+            </div>
           ))}
         </div>
         <p className={cx("mt-1 flex items-center gap-1 text-[11px] text-slate-400", !inbound && "justify-end")}>
@@ -356,6 +380,10 @@ function Thread({ id, onBack, onChanged }) {
                       <input value={emailSubject} onChange={(e) => { setEmailSubject(e.target.value); setSubjectEdited(true); }} placeholder="Subject" maxLength={300} className="h-9 min-w-0 flex-1 bg-transparent text-sm focus:outline-none" aria-label="Subject" /></label>
                   </div>
                 )}
+                {mode === "REPLY" && ["WHATSAPP", "INSTAGRAM", "FACEBOOK"].includes(conv.channel) && outside24h(conv.lastInboundAt) && (
+                  <p className="mb-2 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800"><AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />The patient last wrote more than 24 hours ago. {conv.channel === "WHATSAPP" ? "WhatsApp only delivers an approved template now; a free-text reply may fail." : "Meta may not deliver a free-text reply now."}</p>
+                )}
+                {mode === "REPLY" && conv.lead && can("ai.review") && <ReplySuggestions conversationId={conv.id} onPick={setText} />}
                 {conv.channel === "WHATSAPP" && files.length > 0 && <p className="mb-1 text-xs text-slate-500">WhatsApp supports one image or document per message.</p>}
                 <div className="flex items-end gap-2">
                   {(mode === "NOTE" || ["WHATSAPP", "GMAIL", "FACEBOOK", "INSTAGRAM", "PHONE"].includes(conv.channel)) && can("documents.write") && (

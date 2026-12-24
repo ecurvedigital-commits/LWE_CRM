@@ -11,6 +11,7 @@ import { can } from "../middleware/auth.js";
 import { createHash } from "node:crypto";
 import { processInboundLead } from "../services/integration.service.js";
 import type { ListLeadsQuery } from "../validators/lead.validators.js";
+import { presentPlan } from "../services/automation/workflows/sales.js";
 
 const listInclude = {
   ...leads.leadInclude,
@@ -91,7 +92,7 @@ export async function getOne(req: Request, res: Response) {
     prisma.conversation.findMany({ where: { leadId: lead.id }, select: { id: true, channel: true, lastMessageAt: true, lastMessagePreview: true, unreadCount: true } }),
   ]);
   const otherLeads = await prisma.lead.findMany({ where: { patientId: lead.patientId, id: { not: lead.id }, ...leads.leadScope(req.user!) }, select: { id: true, code: true, status: true, createdAt: true } });
-  ok(res, { ...lead, followUps, documents, treatmentPlans, visaLetters, arrival, conversations, otherLeads });
+  ok(res, { ...lead, followUps, documents, treatmentPlans: treatmentPlans.map(presentPlan), visaLetters, arrival, conversations, otherLeads });
 }
 
 export async function create(req: Request, res: Response) {

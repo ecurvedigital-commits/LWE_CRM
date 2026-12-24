@@ -8,6 +8,7 @@ import { nextCode } from "../utils/sequence.js";
 import { endOfDay, parseRange, startOfDay } from "../utils/dates.js";
 import { realtime } from "../realtime/socket.js";
 import { notify } from "./notification.service.js";
+import { emitAutomationEvent } from "./automation/events.js";
 import type { ListLeadsQuery } from "../validators/lead.validators.js";
 import type { z } from "zod";
 import type { createLeadSchema, patientInput, updateLeadSchema } from "../validators/lead.validators.js";
@@ -155,7 +156,8 @@ async function resolveChannel(tx: Tx | typeof prisma, sourceId?: string | null, 
   return { sourceId: src?.id ?? null, channel };
 }
 
-export async function createLead(user: AuthUser | null, input: z.infer<typeof createLeadSchema> & { isDemo?: boolean; externalRef?: string }) {
+/** suppressAutomation: imported or historical leads never get a welcome message or other automations. */
+export async function createLead(user: AuthUser | null, input: z.infer<typeof createLeadSchema> & { isDemo?: boolean; externalRef?: string; suppressAutomation?: boolean }) {
   if (input.ownerId && user && !can(user, "leads.assign") && input.ownerId !== user.id) {
     throw ApiError.forbidden("You can only assign new leads to yourself");
   }
@@ -222,6 +224,9 @@ export async function createLead(user: AuthUser | null, input: z.infer<typeof cr
   });
 
   realtime.leadEvent("lead:created", result, { code: result.code });
+  if (!input.suppressAutomation && !result.isDemo) {
+    emitAutomationEvent("LEAD_CREATED", { leadId: result.id, patientId: result.patientId, entityType: "Lead", entityId: result.id, eventId: `created:${result.id}` });
+  }
   if (result.ownerId && result.ownerId !== user?.id) {
     await notify(result.ownerId, { type: "lead.assigned", title: "New lead assigned", body: `${result.patient.fullName} (${result.code})`, link: `/leads/${result.id}` });
   }
@@ -308,6 +313,7 @@ export async function changeStatus(user: AuthUser, id: string, status: LeadStatu
     return tx.lead.findUniqueOrThrow({ where: { id }, include: leadInclude });
   });
   realtime.leadEvent("lead:status", updated, { from: lead.status, to: status });
+  emitAutomationEvent("LEAD_STATUS_CHANGED", { leadId: id, patientId: updated.patientId, entityType: "Lead", entityId: id, eventId: `status:${status}:${updated.statusChangedAt.getTime()}`, data: { from: lead.status, to: status } });
   return updated;
 }
 

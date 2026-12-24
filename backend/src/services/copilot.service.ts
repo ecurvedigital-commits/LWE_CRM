@@ -919,8 +919,36 @@ export async function getChat(user: AuthUser, chatId: string) {
   return toView(await loadChat(user, chatId));
 }
 
-export async function listChats(user: AuthUser) {
-  return prisma.copilotChat.findMany({ where: { userId: user.id }, orderBy: { updatedAt: "desc" }, take: 20, select: { id: true, title: true, updatedAt: true } });
+/** The user's chats, newest first. The cursor is the id of the last chat of the previous page. */
+export async function listChats(user: AuthUser, opts: { cursor?: string; limit?: number } = {}) {
+  const limit = Math.min(Math.max(opts.limit ?? 20, 1), 50);
+  const rows = await prisma.copilotChat.findMany({
+    where: { userId: user.id }, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: limit + 1,
+    ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
+    select: { id: true, title: true, updatedAt: true, userId: true, messages: true },
+  }).catch(() => []); // an unknown or foreign cursor gives an empty page, never another user's chats
+  const page = rows.filter((r) => r.userId === user.id).slice(0, limit);
+  return {
+    chats: page.map((r) => ({ id: r.id, title: r.title || firstQuestion(r.messages), updatedAt: r.updatedAt })),
+    nextCursor: rows.length > limit ? page[page.length - 1]?.id ?? null : null,
+  };
+}
+
+/** Title fallback: the first thing the user asked. */
+function firstQuestion(messages: unknown): string {
+  const list = Array.isArray(messages) ? messages : [];
+  for (const m of list as { role?: string; content?: unknown }[]) {
+    if (m?.role !== "user") continue;
+    const text = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? (m.content as { type?: string; text?: string }[]).find((b) => b?.type === "text")?.text : null;
+    if (text) return text.slice(0, 80);
+  }
+  return "New chat";
+}
+
+/** Deletes all of the user's chats. CRM changes the assistant made stay (they are in the lead activity and audit log). */
+export async function clearChats(user: AuthUser) {
+  const { count } = await prisma.copilotChat.deleteMany({ where: { userId: user.id } });
+  return count;
 }
 
 export async function deleteChat(user: AuthUser, chatId: string) {

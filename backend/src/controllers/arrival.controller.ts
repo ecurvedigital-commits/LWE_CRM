@@ -6,6 +6,9 @@ import { can } from "../middleware/auth.js";
 import { audit } from "../services/audit.service.js";
 import { advanceStatusIfBehind, getLeadForUser, logActivity } from "../services/lead.service.js";
 import { notify } from "../services/notification.service.js";
+import { emitAutomationEvent } from "../services/automation/events.js";
+import { arrivalEventsFor } from "../services/automation/workflows/care.js";
+import { presentPlan } from "../services/automation/workflows/sales.js";
 import { parseRange } from "../utils/dates.js";
 import { ApiError } from "../utils/errors.js";
 import { skipTake } from "../utils/pagination.js";
@@ -18,6 +21,9 @@ const fields = {
   expectedArrivalDate: z.coerce.date().optional(), arrivedAt: nullableDate, flightDetails: nullableString,
   pickupArranged: z.boolean().optional(), accommodation: nullableString, attendants: z.coerce.number().int().min(0).max(10).optional(),
   admissionDate: nullableDate, treatmentProgress: z.coerce.number().int().min(0).max(100).optional(), departureDate: nullableDate, notes: nullableString,
+  // Pickup details: sent to the patient the day before only when all of them are filled in.
+  pickupDriverName: nullableString, pickupDriverPhone: nullableString, pickupVehicleNumber: nullableString, pickupPoint: nullableString,
+  pickupTime: nullableDate, flightNumber: nullableString, dischargedAt: nullableDate,
 };
 export const createArrivalSchema = z.object({ leadId: z.string().min(1), ...fields, expectedArrivalDate: z.coerce.date({ invalid_type_error: "Expected arrival date is required" }) });
 export const updateArrivalSchema = z.object(fields);
@@ -65,6 +71,7 @@ export async function create(req: Request, res: Response) {
   const row = await prisma.patientArrival.create({ data: { ...data, leadId, patientId: lead.patientId }, include });
   await logActivity(prisma, leadId, req.user!.id, "ARRIVAL", `Arrival planned for ${data.expectedArrivalDate.toISOString().slice(0, 10)}`);
   if (data.coordinatorId) await notify(data.coordinatorId, { type: "arrival.assigned", title: "Patient arrival assigned", body: `${lead.patient.fullName} – ${data.expectedArrivalDate.toISOString().slice(0, 10)}`, link: "/arrivals" });
+  arrivalEventsFor(null, row, emitAutomationEvent);
   await audit(req, "arrival.create", "PatientArrival", row.id);
   created(res, row);
 }
@@ -76,7 +83,9 @@ export async function update(req: Request, res: Response) {
   if (data.status === "ARRIVED" && !existing.arrivedAt && !data.arrivedAt) data.arrivedAt = new Date();
   if (data.status === "ADMITTED" && !existing.admissionDate && !data.admissionDate) data.admissionDate = new Date();
   if (data.status === "DISCHARGED" && data.treatmentProgress === undefined) data.treatmentProgress = 100;
+  if (data.status === "DISCHARGED" && !existing.dischargedAt && !data.dischargedAt) data.dischargedAt = new Date();
   const row = await prisma.patientArrival.update({ where: { id: existing.id }, data, include });
+  arrivalEventsFor(existing, row, emitAutomationEvent);
   if (data.status && data.status !== existing.status) {
     await logActivity(prisma, existing.leadId, req.user!.id, "ARRIVAL", `Arrival status: ${existing.status} → ${data.status}`);
     // Keep the lead pipeline in step with what happens on the ground.
@@ -97,6 +106,7 @@ export const treatmentPlanSchema = z.object({
   durationDays: z.preprocess((v) => (v === "" ? null : v), z.coerce.number().int().min(0).nullable().optional()),
   details: nullableString,
   status: z.enum(["DRAFT", "SHARED", "ACCEPTED", "REJECTED"]).optional(),
+  validUntil: nullableDate,
 });
 export const visaLetterSchema = z.object({
   hospitalId: nullableString, embassy: nullableString,
@@ -109,10 +119,11 @@ export async function createTreatmentPlan(req: Request, res: Response) {
   const lead = await getLeadForUser(req.user!, req.params.id as string);
   const b = res.locals.body;
   const plan = await prisma.treatmentPlan.create({ data: { ...b, leadId: lead.id, createdById: req.user!.id, sharedAt: b.status === "SHARED" ? new Date() : null } });
+  if (plan.status === "SHARED") emitAutomationEvent("PLAN_SHARED", { leadId: lead.id, patientId: lead.patientId, entityType: "TreatmentPlan", entityId: plan.id, eventId: `shared:${plan.id}:${plan.sharedAt?.getTime()}` });
   if (b.estimatedCostInr && !lead.estimatedValueInr) await prisma.lead.update({ where: { id: lead.id }, data: { estimatedValueInr: b.estimatedCostInr } });
   await logActivity(prisma, lead.id, req.user!.id, "TREATMENT_PLAN", `Treatment plan ${b.status === "SHARED" ? "shared" : "created"}`);
   await advanceStatusIfBehind(req.user!, lead.id, b.status === "SHARED" ? "TP_SHARED" : "TP_PENDING", "Treatment plan");
-  created(res, plan);
+  created(res, presentPlan(plan));
 }
 
 export async function updateTreatmentPlan(req: Request, res: Response) {
@@ -121,12 +132,19 @@ export async function updateTreatmentPlan(req: Request, res: Response) {
   await getLeadForUser(req.user!, plan.leadId);
   const b = res.locals.body;
   const updated = await prisma.treatmentPlan.update({ where: { id: plan.id }, data: { ...b, ...(b.status === "SHARED" && !plan.sharedAt ? { sharedAt: new Date() } : {}) } });
+  const planEvent = { leadId: plan.leadId, entityType: "TreatmentPlan", entityId: plan.id };
+  if (updated.status === "SHARED" && (plan.status !== "SHARED" || (b.validUntil !== undefined && String(b.validUntil) !== String(plan.validUntil)))) {
+    emitAutomationEvent("PLAN_SHARED", { ...planEvent, eventId: `shared:${plan.id}:${updated.sharedAt?.getTime()}:${updated.validUntil?.getTime() ?? ""}` });
+  }
+  if (b.status && b.status !== plan.status && ["ACCEPTED", "REJECTED", "DRAFT"].includes(b.status)) {
+    emitAutomationEvent("PLAN_DECIDED", { ...planEvent, eventId: `decided:${plan.id}:${b.status}`, data: { status: b.status } });
+  }
   if (b.status && b.status !== plan.status) {
     await logActivity(prisma, plan.leadId, req.user!.id, "TREATMENT_PLAN", `Treatment plan marked ${b.status.toLowerCase()}`);
     if (b.status === "SHARED") await advanceStatusIfBehind(req.user!, plan.leadId, "TP_SHARED", "Treatment plan shared");
     if (b.status === "ACCEPTED") await advanceStatusIfBehind(req.user!, plan.leadId, "VIL_PENDING", "Treatment plan accepted");
   }
-  ok(res, updated);
+  ok(res, presentPlan(updated));
 }
 
 export async function createVisaLetter(req: Request, res: Response) {

@@ -14,10 +14,12 @@ import { openApiSpec } from "./docs/openapi.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
 import { apiLimiter } from "./middleware/rateLimit.js";
 import { apiRouter } from "./routes/index.js";
+import { registerAutomations } from "./services/automation/index.js";
 import { ok } from "./utils/response.js";
 import "./models/types.js";
 
 export function createApp() {
+  registerAutomations();
   const app = express();
   app.disable("x-powered-by");
   if (env.TRUST_PROXY) app.set("trust proxy", env.TRUST_PROXY);

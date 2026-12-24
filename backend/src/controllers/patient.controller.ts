@@ -121,7 +121,7 @@ export async function uploadDocuments(req: Request, res: Response) {
   }
 }
 
-async function getDocument(user: AuthUser, id: string) {
+export async function getDocument(user: AuthUser, id: string) {
   const doc = await prisma.patientDocument.findUnique({ where: { id } });
   if (!doc) throw ApiError.notFound("Document");
   await getPatient(user, doc.patientId); // enforces patient visibility

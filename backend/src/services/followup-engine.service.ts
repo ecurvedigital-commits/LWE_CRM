@@ -10,6 +10,7 @@ import { ApiError } from "../utils/errors.js";
 import { DeferJobError, PermanentJobError, UncertainOutcomeError, cancelQueuedJobsForPatient, enqueueJob, registerJobHandler } from "./job-queue.service.js";
 import { STATUS_LABEL, leadInclude, logActivity } from "./lead.service.js";
 import { pickTemplate, sendTemplateToLead } from "./template.service.js";
+import { emitAutomationEvent } from "./automation/events.js";
 
 const DAY = 24 * 60 * 60_000;
 /** A message rule is only sent within this long after it became due, so a deploy or outage never blasts old leads. */
@@ -116,6 +117,9 @@ export async function planFollowUps(now = new Date()) {
   let queued = 0;
 
   const anchors = await waitingAnchors();
+  // A lead with an active treatment-plan follow-up sequence gets those messages instead (never two follow-ups a day).
+  const planSequence = new Set((await prisma.job.findMany({ where: { type: "auto.tp_followup", status: { in: ["QUEUED", "RUNNING"] } }, select: { payload: true } }))
+    .map((j) => (j.payload as { leadId?: string } | null)?.leadId).filter(Boolean) as string[]);
   const leads = new Map((await prisma.lead.findMany({
     where: { id: { in: anchors.map((a) => a.leadId) } },
     select: { id: true, status: true, patientId: true, aiMode: true, aiPausedAt: true },
@@ -125,7 +129,7 @@ export async function planFollowUps(now = new Date()) {
     if (!lead || lead.aiMode === "OFF" || lead.aiPausedAt) continue;
     const { message, status } = dueNoReplyRules(rules, anchor, now, lead.status);
     const base = { leadId, patientId: lead.patientId, anchor: anchor.toISOString() };
-    if (message) {
+    if (message && !planSequence.has(leadId)) {
       const r = await enqueueJob("fu.send", { ...base, ruleId: message.id, kind: message.kind, dayOffset: message.dayOffset }, { idempotencyKey: `fu:${leadId}:${anchor.getTime()}:NO_REPLY:${message.dayOffset}`, maxAttempts: 3 });
       if (r.created) queued++;
     }
@@ -216,7 +220,7 @@ export async function runFollowUpSend(p: FuPayload) {
     await logActivity(prisma, lead.id, null, "MESSAGE", `Automatic ${label} recorded in dry-run (not sent): ${picked.template.name}`, { metadata: { ...meta, dryRun: true } });
     return { dryRun: true, template: picked.template.name };
   }
-  const msg = await sendTemplateToLead(lead, picked, null);
+  const msg = await sendTemplateToLead(lead, picked, null, { automationSource: "fu" });
   if (msg.status === "FAILED") {
     if (msg.uncertain) throw new UncertainOutcomeError(`Delivery uncertain: ${msg.errorMessage ?? "network error"}`);
     throw new PermanentJobError(msg.errorMessage ?? "The provider rejected the message");
@@ -237,6 +241,7 @@ export async function systemChangeStatus(leadId: string, to: LeadStatus, reason:
     return tx.lead.findUniqueOrThrow({ where: { id: leadId }, include: leadInclude });
   });
   realtime.leadEvent("lead:status", updated, { from: lead.status, to });
+  emitAutomationEvent("LEAD_STATUS_CHANGED", { leadId, patientId: updated.patientId, entityType: "Lead", entityId: leadId, eventId: `status:${to}:${updated.statusChangedAt.getTime()}`, data: { from: lead.status, to, automatic: true } });
   return updated;
 }
 

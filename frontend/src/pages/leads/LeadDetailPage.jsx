@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowDownUp, ArrowLeft, CalendarClock, CheckCircle2, Clock, Download, Edit3, ExternalLink, FileText, Mail, MessageCircle, Phone, Plane,
-  Plus, StickyNote, Trash2, Upload, UserPlus,
+  Eye, Link2, Plus, ShieldAlert, Sparkles, StickyNote, Trash2, Upload, UserPlus,
 } from "lucide-react";
 import { Avatar, Badge, Button, Card, CardHeader, ConfirmDialog, cx, EmptyState, ErrorState, Field, Input, Modal, Select, Skeleton, Tabs, Textarea } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
@@ -18,6 +18,11 @@ import { fileSize, fmtDate, fmtDateTime, fmtInr, isoDate, timeAgo } from "../../
 import LeadFormModal from "./LeadFormModal";
 import { AssignModal, CompleteFollowUpModal, FollowUpModal, NoteModal, StatusModal, useStartConversation } from "./LeadActions";
 import LeadAiPanel from "../ai/LeadAiPanel";
+import LeadAutomationsPanel from "../automations/LeadAutomationsPanel";
+import LeadInsightCard, { TierBadge } from "../automations/LeadInsightCard";
+import { PLAN_TIER_LABELS } from "../automations/labels";
+import HospitalRequestsPanel from "../automations/HospitalRequestsPanel";
+import LeadAccountsPanel from "../accounts/LeadAccountsPanel";
 
 const JOURNEY = ["NEW_LEAD", "CONTACTED", "REPORTS_PENDING", "REPORTS_RECEIVED", "TP_PENDING", "TP_SHARED", "VIL_PENDING", "VIL_SHARED", "ARRIVAL", "TREATMENT_IN_PROGRESS", "TREATMENT_DONE"];
 
@@ -72,7 +77,16 @@ function DocumentsPanel({ lead, onChange }) {
   const [type, setType] = useState("MEDICAL_REPORT");
   const [uploading, setUploading] = useState(false);
   const [toDelete, setToDelete] = useState(null);
+  const [reading, setReading] = useState(null);
   const input = useRef(null);
+  const readWithAi = async (d) => {
+    setReading(d.id);
+    try {
+      const r = await api.post(`/documents/${d.id}/ai-parse`);
+      toast.success(r.approvals.length ? `${r.approvals.length} suggestion(s) waiting in Automations › Approvals. Nothing is changed until someone approves.` : "Read by AI: nothing to suggest.");
+      onChange();
+    } catch (e) { toast.error(e); } finally { setReading(null); }
+  };
   const upload = async (files) => {
     if (!files?.length) return;
     const fd = new FormData();
@@ -100,6 +114,7 @@ function DocumentsPanel({ lead, onChange }) {
               <FileText className="h-5 w-5 text-indigo-500" />
               <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-slate-800">{d.fileName}</p><p className="text-xs text-slate-400">{DOCUMENT_TYPES.find((t) => t.key === d.type)?.label} · {fileSize(d.sizeBytes)} · {d.uploadedBy?.name ?? "—"} · {fmtDate(d.createdAt)}</p></div>
               {/^(image\/|application\/pdf)/.test(d.mimeType) && <Button size="icon-sm" variant="ghost" icon={ExternalLink} aria-label="Open" onClick={() => api.open(`/documents/${d.id}/download`).catch((e) => toast.error(e))} />}
+              {can("ai.review") && /^(image\/(jpeg|png|webp|gif)|application\/pdf)/.test(d.mimeType) && <Button size="icon-sm" variant="ghost" icon={Sparkles} loading={reading === d.id} aria-label="Read with AI" title={d.aiParsedAt ? `Read with AI again (last ${fmtDate(d.aiParsedAt)})` : "Read with AI: suggests details to file, for approval"} onClick={() => readWithAi(d)} />}
               <Button size="icon-sm" variant="ghost" icon={Download} aria-label="Download" onClick={() => api.download(`/documents/${d.id}/download`, undefined, d.fileName).catch((e) => toast.error(e))} />
               {can("documents.write") && <Button size="icon-sm" variant="danger-ghost" icon={Trash2} aria-label="Delete" onClick={() => setToDelete(d)} />}
             </li>
@@ -118,7 +133,7 @@ function PlanModal({ open, onClose, lead, plan, onSaved }) {
   const [f, setF] = useState({});
   const [doctors, setDoctors] = useState([]);
   const [saving, setSaving] = useState(false);
-  const init = () => { setF(plan ? { hospitalId: plan.hospitalId ?? "", doctorId: plan.doctorId ?? "", estimatedCostInr: plan.estimatedCostInr ?? "", durationDays: plan.durationDays ?? "", details: plan.details ?? "", status: plan.status } : { hospitalId: "", doctorId: "", estimatedCostInr: lead.estimatedValueInr ?? "", durationDays: "", details: "", status: "DRAFT" }); };
+  const init = () => { setF(plan ? { hospitalId: plan.hospitalId ?? "", doctorId: plan.doctorId ?? "", estimatedCostInr: plan.estimatedCostInr ?? "", durationDays: plan.durationDays ?? "", details: plan.details ?? "", status: plan.status, validUntil: plan.validUntil ? isoDate(plan.validUntil) : "" } : { hospitalId: "", doctorId: "", estimatedCostInr: lead.estimatedValueInr ?? "", durationDays: "", details: "", status: "DRAFT", validUntil: "" }); };
   const loadDoctors = (hid) => hid ? api.get("/doctors", { hospitalId: hid, pageSize: 100 }).then((r) => setDoctors(r.data)).catch(() => setDoctors([])) : setDoctors([]);
   const set = (k) => (e) => { setF((s) => ({ ...s, [k]: e.target.value })); if (k === "hospitalId") { setF((s) => ({ ...s, doctorId: "" })); loadDoctors(e.target.value); } };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -126,7 +141,7 @@ function PlanModal({ open, onClose, lead, plan, onSaved }) {
   const save = async () => {
     setSaving(true);
     try {
-      const body = { ...f, hospitalId: f.hospitalId || null, doctorId: f.doctorId || null };
+      const body = { ...f, hospitalId: f.hospitalId || null, doctorId: f.doctorId || null, validUntil: f.validUntil || null };
       plan ? await api.patch(`/treatment-plans/${plan.id}`, body) : await api.post(`/leads/${lead.id}/treatment-plans`, body);
       toast.success("Treatment plan saved."); onSaved();
     } catch (e) { toast.error(e); } finally { setSaving(false); }
@@ -138,8 +153,56 @@ function PlanModal({ open, onClose, lead, plan, onSaved }) {
         <Field label="Doctor"><Select value={f.doctorId ?? ""} onChange={set("doctorId")} disabled={!f.hospitalId}><option value="">Select</option>{doctors.map((d) => <option key={d.id} value={d.id}>{d.name} · {d.specialization}</option>)}</Select></Field>
         <Field label="Estimated cost (₹)"><Input type="number" value={f.estimatedCostInr ?? ""} onChange={set("estimatedCostInr")} /></Field>
         <Field label="Duration (days)"><Input type="number" value={f.durationDays ?? ""} onChange={set("durationDays")} /></Field>
-        <Field label="Status" className="col-span-2"><Select value={f.status ?? "DRAFT"} onChange={set("status")}>{["DRAFT", "SHARED", "ACCEPTED", "REJECTED"].map((s) => <option key={s} value={s}>{s.charAt(0) + s.slice(1).toLowerCase()}</option>)}</Select></Field>
+        <Field label="Valid until" hint="Leave empty to use the default from Automations › Settings"><Input type="date" value={f.validUntil ?? ""} onChange={set("validUntil")} /></Field>
+        <Field label="Status"><Select value={f.status ?? "DRAFT"} onChange={set("status")}>{["DRAFT", "SHARED", "ACCEPTED", "REJECTED"].map((s) => <option key={s} value={s}>{s.charAt(0) + s.slice(1).toLowerCase()}</option>)}</Select></Field>
         <Field label="Plan details" className="col-span-2"><Textarea value={f.details ?? ""} onChange={set("details")} placeholder="Procedure, inclusions, hospital stay, follow-up care…" /></Field>
+      </div>
+    </Modal>
+  );
+}
+
+/** Patient's read-only link to a shared plan, and whether they opened it. A new link replaces the old one. */
+function PlanLink({ plan, canEdit }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const copy = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post(`/treatment-plans/${plan.id}/public-link`);
+      const url = `${window.location.origin}${r.path}`;
+      try { await navigator.clipboard.writeText(url); toast.success("Patient link copied. Any older link no longer works."); } catch { window.prompt("Copy the patient link:", url); }
+    } catch (e) { toast.error(e); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3 text-xs text-slate-500">
+      <span className="flex items-center gap-1"><Eye className="h-3.5 w-3.5" />{plan.viewCount ? `Opened ${plan.viewCount}× · first ${fmtDateTime(plan.firstViewedAt)}${plan.viewCount > 1 ? ` · last ${timeAgo(plan.lastViewedAt)}` : ""}` : plan.hasPublicLink ? "Link not opened yet" : "No patient link yet"}</span>
+      {canEdit && <Button size="sm" variant="ghost" icon={Link2} loading={busy} onClick={copy}>{plan.hasPublicLink ? "New patient link" : "Copy patient link"}</Button>}
+    </div>
+  );
+}
+
+/** One click: up to three tier options (DRAFT, never shared). Prices come from code, not the AI. */
+function PlanDraftModal({ open, onClose, lead, onSaved }) {
+  const toast = useToast();
+  const [tiers, setTiers] = useState(["STANDARD", "PREMIUM", "SUPER_SPECIALTY"]);
+  const [busy, setBusy] = useState(false);
+  const toggle = (t) => setTiers((x) => (x.includes(t) ? x.filter((y) => y !== t) : [...x, t]));
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post(`/leads/${lead.id}/treatment-plans/ai-draft`, { tiers });
+      toast.success(`${r.plans.length} draft plan(s) created. Review and edit before sharing.${r.note ? ` ${r.note}.` : ""}`);
+      onSaved();
+    } catch (e) { toast.error(e); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open={open} onClose={onClose} title="Draft treatment plans with AI" subtitle={`${lead.treatment?.name ?? ""}: one draft per hospital tier. Prices come from the treatment's average cost or approved price items, never from the AI.`}
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="solid" icon={Sparkles} loading={busy} disabled={!tiers.length} onClick={go}>Create drafts</Button></>}>
+      <div className="space-y-2">
+        {Object.entries(PLAN_TIER_LABELS).map(([k, label]) => (
+          <label key={k} className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 rounded border-slate-300 text-indigo-600" checked={tiers.includes(k)} onChange={() => toggle(k)} />{label} hospital</label>
+        ))}
+        <p className="pt-2 text-xs text-slate-500">Hospitals are chosen from those offering this treatment, by their tier (Hospitals › edit › Tier). Plans are created as drafts and are never sent automatically.</p>
       </div>
     </Modal>
   );
@@ -181,7 +244,8 @@ export default function LeadDetailPage() {
   const navigate = useNavigate();
   const { channels } = useRealtime();
   const startConversation = useStartConversation();
-  const [tab, setTab] = useState("timeline");
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState(searchParams.get("tab") || "timeline");
   const [modal, setModal] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const { data: lead, loading, error, reload } = useApi(`/leads/${id}`, { _r: refreshKey });
@@ -207,7 +271,9 @@ export default function LeadDetailPage() {
                 <h1 className="text-xl font-extrabold text-slate-900">{p.fullName}</h1>
                 <LeadStatusBadge status={lead.status} long />
                 <PriorityBadge priority={lead.priority} />
+                <TierBadge tier={lead.leadTier} score={lead.leadScore} />
                 {lead.isDemo && <Badge tone="amber">Demo record</Badge>}
+                {lead.sensitiveCase && <Badge tone="rose"><ShieldAlert className="mr-1 inline h-3 w-3" />Sensitive case</Badge>}
               </div>
               <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-500">
                 <span>{lead.code} · {p.code}</span>
@@ -242,6 +308,8 @@ export default function LeadDetailPage() {
             {lead.otherLeads.length > 0 && <div className="border-t border-slate-100 px-5 py-3 text-sm">{lead.otherLeads.map((o) => <Link key={o.id} to={`/leads/${o.id}`} className="mr-2 inline-flex items-center gap-1.5 text-indigo-600">{o.code}<LeadStatusBadge status={o.status} /></Link>)}</div>}
           </Card>
           {can("ai.read") && <LeadAiPanel leadId={lead.id} patientId={lead.patientId} />}
+          <LeadInsightCard lead={lead} onChanged={() => setRefreshKey((k) => k + 1)} />
+          <LeadAutomationsPanel leadId={lead.id} onChanged={() => setRefreshKey((k) => k + 1)} />
           <Card>
             <CardHeader title="Enquiry" />
             <dl className="grid grid-cols-2 gap-4 p-5">
@@ -285,7 +353,9 @@ export default function LeadDetailPage() {
             <Tabs value={tab} onChange={setTab} tabs={[
               { key: "timeline", label: "Timeline" }, { key: "documents", label: "Documents", count: lead.documents.length },
               { key: "plans", label: "Treatment Plans", count: lead.treatmentPlans.length }, { key: "visa", label: "Visa Letters", count: lead.visaLetters.length },
-              { key: "arrival", label: "Arrival" }, { key: "followups", label: "Follow-up history", count: lead.followUps.length }, { key: "chats", label: "Conversations", count: lead.conversations.length },
+              { key: "arrival", label: "Arrival" }, { key: "hospital", label: "Hospital requests" },
+              ...(can("accounts.read") ? [{ key: "payments", label: "Payments" }] : []),
+              { key: "followups", label: "Follow-up history", count: lead.followUps.length }, { key: "chats", label: "Conversations", count: lead.conversations.length },
             ]} />
             <Button size="sm" icon={StickyNote} onClick={() => setModal("note")}>Add note</Button>
           </div>
@@ -293,15 +363,22 @@ export default function LeadDetailPage() {
           {tab === "documents" && <DocumentsPanel lead={lead} onChange={() => setRefreshKey((k) => k + 1)} />}
           {tab === "plans" && (
             <div className="space-y-3 p-5">
-              {can("leads.update") && <Button size="sm" icon={Plus} onClick={() => setModal({ type: "plan" })}>New treatment plan</Button>}
+              {can("leads.update") && (
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" icon={Plus} onClick={() => setModal({ type: "plan" })}>New treatment plan</Button>
+                  {can("ai.review") && <Button size="sm" icon={Sparkles} onClick={() => setModal({ type: "planDraft" })} disabled={!lead.treatmentId} title={lead.treatmentId ? "" : "Choose the treatment on the lead first"}>Draft with AI</Button>}
+                </div>
+              )}
               {!lead.treatmentPlans.length ? <EmptyState icon={FileText} title="No treatment plans yet" message="Create a plan once the hospital has reviewed the medical reports." /> : lead.treatmentPlans.map((tp) => (
                 <div key={tp.id} className="rounded-xl border border-slate-200 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-semibold text-slate-800">{tp.hospital?.name ?? "Hospital not set"}{tp.doctor && <span className="font-normal text-slate-500"> · {tp.doctor.name}</span>}</p>
+                    <p className="flex flex-wrap items-center gap-2 font-semibold text-slate-800">{tp.hospital?.name ?? "Hospital not set"}{tp.doctor && <span className="font-normal text-slate-500"> · {tp.doctor.name}</span>}{tp.tier && <Badge tone="indigo">{PLAN_TIER_LABELS[tp.tier] ?? tp.tier}</Badge>}{tp.aiGenerated && <Badge tone="violet">AI draft</Badge>}</p>
                     <div className="flex items-center gap-2"><Badge tone={{ DRAFT: "slate", SHARED: "blue", ACCEPTED: "emerald", REJECTED: "rose" }[tp.status]}>{tp.status.toLowerCase()}</Badge>{can("leads.update") && <Button size="sm" variant="ghost" icon={Edit3} onClick={() => setModal({ type: "plan", plan: tp })}>Edit</Button>}</div>
                   </div>
-                  <p className="mt-1 text-sm text-slate-600">{tp.estimatedCostInr ? fmtInr(tp.estimatedCostInr, { compact: false }) : "Cost TBD"}{tp.durationDays ? ` · ${tp.durationDays} days` : ""}{tp.sharedAt ? ` · shared ${fmtDate(tp.sharedAt)}` : ""}</p>
+                  <p className="mt-1 text-sm text-slate-600">{tp.estimatedCostInr ? fmtInr(tp.estimatedCostInr, { compact: false }) : "Cost TBD"}{tp.durationDays ? ` · ${tp.durationDays} days` : ""}{tp.sharedAt ? ` · shared ${fmtDate(tp.sharedAt)}` : ""}{tp.validUntil ? ` · valid until ${fmtDate(tp.validUntil)}` : ""}</p>
+                  {tp.costBreakdown?.note && <p className="mt-0.5 text-xs text-slate-400">Price: {tp.costBreakdown.note}</p>}
                   {tp.details && <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700">{tp.details}</p>}
+                  {tp.status !== "DRAFT" && <PlanLink plan={tp} canEdit={can("leads.update")} />}
                 </div>
               ))}
             </div>
@@ -333,6 +410,8 @@ export default function LeadDetailPage() {
               )}
             </div>
           )}
+          {tab === "hospital" && <HospitalRequestsPanel lead={lead} canEdit={can("leads.update")} />}
+          {tab === "payments" && can("accounts.read") && <LeadAccountsPanel lead={lead} canManage={can("accounts.manage")} />}
           {tab === "followups" && (
             <ul className="divide-y divide-slate-100">
               {!lead.followUps.length && <EmptyState icon={CalendarClock} title="No follow-ups" />}
@@ -371,6 +450,7 @@ export default function LeadDetailPage() {
       <FollowUpModal open={modal === "followup" || modal?.type === "reschedule"} lead={lead} followUp={modal?.fu && modal.type === "reschedule" ? modal.fu : undefined} onClose={() => setModal(null)} onSaved={refresh} />
       <CompleteFollowUpModal open={modal?.type === "complete"} followUp={modal?.fu} onClose={() => setModal(null)} onSaved={refresh} />
       {modal?.type === "plan" && <PlanModal open lead={lead} plan={modal.plan} onClose={() => setModal(null)} onSaved={refresh} />}
+      {modal?.type === "planDraft" && <PlanDraftModal open lead={lead} onClose={() => setModal(null)} onSaved={() => { refresh(); setTab("plans"); }} />}
       <VisaModal open={modal?.type === "visa"} lead={lead} vil={modal?.vil} onClose={() => setModal(null)} onSaved={refresh} />
       <ArrivalQuickModal open={modal === "arrival"} lead={lead} onClose={() => setModal(null)} onSaved={refresh} />
       <ConfirmDialog open={modal === "delete"} danger title="Delete lead?" confirmLabel="Delete lead" onClose={() => setModal(null)}

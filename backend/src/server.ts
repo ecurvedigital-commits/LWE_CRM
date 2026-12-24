@@ -10,6 +10,8 @@ import { ensureDefaultRules, registerFollowUpJobs } from "./services/followup-en
 import { startJobWorker } from "./services/job-queue.service.js";
 import { syncNewPermissions } from "./services/permission-sync.service.js";
 import { startReminderScheduler } from "./services/reminder.service.js";
+import { flushAutomationEvents, startAutomationScanners } from "./services/automation/index.js";
+import { ensureAutomationDefaults } from "./services/automation/rules.js";
 
 async function main() {
   await prisma.$connect();
@@ -17,6 +19,7 @@ async function main() {
   const addedPermissions = await syncNewPermissions();
   if (addedPermissions.length) logger.info({ permissions: addedPermissions }, "Added new permissions to the default roles");
   await ensureDefaultRules();
+  await ensureAutomationDefaults();
   registerAiJobs();
   registerFollowUpJobs();
   const app = createApp();
@@ -24,12 +27,15 @@ async function main() {
   initSocket(server);
   const reminders = startReminderScheduler();
   const jobs = startJobWorker();
+  const scanners = startAutomationScanners();
   server.listen(env.PORT, () => logger.info(`LWE CRM API listening on :${env.PORT} (docs: /api/docs)`));
 
   const shutdown = (signal: string) => {
     logger.info(`${signal} received, shutting down`);
     clearInterval(reminders);
     clearInterval(jobs);
+    clearInterval(scanners);
+    void flushAutomationEvents();
     server.close(() => prisma.$disconnect().finally(() => process.exit(0)));
     setTimeout(() => process.exit(1), 10_000).unref();
   };

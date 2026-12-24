@@ -75,9 +75,10 @@ export async function setConsent(patientId: string, consent: MessagingConsent, s
 
 /**
  * REPLY: answering a patient who wrote to us. OUTREACH: anything we start (follow-ups, re-engagement,
- * campaigns), which needs a recorded opt-in. Nothing is ever sent to an opted-out patient.
+ * campaigns, greetings), which needs a recorded opt-in. TRANSACTIONAL: information about the patient's own
+ * appointment, visit, payment or refund. Nothing is ever sent to an opted-out patient.
  */
-export type SendPurpose = "REPLY" | "OUTREACH";
+export type SendPurpose = "REPLY" | "OUTREACH" | "TRANSACTIONAL";
 
 export function messagingDecision(consent: MessagingConsent, purpose: SendPurpose): { allowed: true } | { allowed: false; reason: string } {
   if (consent === "OPTED_OUT") return { allowed: false, reason: "The patient opted out of messages" };

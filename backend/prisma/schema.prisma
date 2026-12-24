@@ -143,6 +143,7 @@ enum DocumentType {
   INVITATION_LETTER
   TRAVEL
   INVOICE
+  RECEIPT
   OTHER
 }
 
@@ -408,27 +409,31 @@ model Campaign {
 }
 
 model Hospital {
-  id             String                 @id @default(cuid())
-  name           String                 @unique
-  city           String
-  state          String?
-  country        String                 @default("India")
-  address        String?
-  phone          String?
-  email          String?
-  website        String?
-  contactPerson  String?
-  departments    String[]
-  accreditations String[]
-  status         RecordStatus           @default(ACTIVE)
-  treatments     Treatment[]
-  doctors        Doctor[]
-  treatmentPlans TreatmentPlan[]
-  visaLetters    VisaInvitationLetter[]
-  arrivals       PatientArrival[]
-  leads          Lead[]
-  createdAt      DateTime               @default(now())
-  updatedAt      DateTime               @updatedAt
+  id               String                 @id @default(cuid())
+  name             String                 @unique
+  city             String
+  state            String?
+  country          String                 @default("India")
+  address          String?
+  phone            String?
+  email            String?
+  website          String?
+  contactPerson    String?
+  departments      String[]
+  accreditations   String[]
+  status           RecordStatus           @default(ACTIVE)
+  /// STANDARD | PREMIUM | SUPER_SPECIALTY – used for the 3-tier AI plan draft and its price multipliers.
+  tier             String?
+  treatments       Treatment[]
+  doctors          Doctor[]
+  treatmentPlans   TreatmentPlan[]
+  visaLetters      VisaInvitationLetter[]
+  arrivals         PatientArrival[]
+  leads            Lead[]
+  hospitalRequests HospitalRequest[]
+  partnerEntries   PartnerLedgerEntry[]
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
 
   @@index([city])
   @@index([status])
@@ -458,54 +463,74 @@ model Doctor {
 // ───────────────────────────── Leads ─────────────────────────────
 
 model Lead {
-  id                String       @id @default(cuid())
-  code              String       @unique // LD-000001
-  patientId         String
-  patient           Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  id                 String       @id @default(cuid())
+  code               String       @unique // LD-000001
+  patientId          String
+  patient            Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
   /// Denormalised from LeadSource.channel so channel analytics stay a single indexed scan.
-  channel           Channel
-  sourceId          String?
-  source            LeadSource?  @relation(fields: [sourceId], references: [id], onDelete: SetNull)
-  campaignId        String?
-  campaign          Campaign?    @relation(fields: [campaignId], references: [id], onDelete: SetNull)
-  treatmentId       String?
-  treatment         Treatment?   @relation(fields: [treatmentId], references: [id], onDelete: SetNull)
-  hospitalId        String?
-  hospital          Hospital?    @relation(fields: [hospitalId], references: [id], onDelete: SetNull)
-  status            LeadStatus   @default(NEW_LEAD)
-  priority          LeadPriority @default(MEDIUM)
-  ownerId           String?
-  owner             User?        @relation("LeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
-  createdById       String?
-  createdBy         User?        @relation("LeadCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  estimatedValueInr Decimal?     @db.Decimal(14, 2)
-  enquiry           String?
-  notes             String?
-  lostReason        String?
-  isStarred         Boolean      @default(false)
-  aiMode            AiMode       @default(DRAFT)
-  aiAnalyses        AiAnalysis[]
-  aiDrafts          AiDraft[]
-  aiPausedAt        DateTime?
-  handoffReason     String?
-  isDemo            Boolean      @default(false)
-  externalRef       String?      @unique // e.g. Meta leadgen_id – prevents duplicate imports
-  nextFollowUpAt    DateTime?
-  lastActivityAt    DateTime     @default(now())
-  firstResponseAt   DateTime?
-  statusChangedAt   DateTime     @default(now())
-  convertedAt       DateTime?
-  deletedAt         DateTime?
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
+  channel            Channel
+  sourceId           String?
+  source             LeadSource?  @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  campaignId         String?
+  campaign           Campaign?    @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  treatmentId        String?
+  treatment          Treatment?   @relation(fields: [treatmentId], references: [id], onDelete: SetNull)
+  hospitalId         String?
+  hospital           Hospital?    @relation(fields: [hospitalId], references: [id], onDelete: SetNull)
+  status             LeadStatus   @default(NEW_LEAD)
+  priority           LeadPriority @default(MEDIUM)
+  ownerId            String?
+  owner              User?        @relation("LeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  createdById        String?
+  createdBy          User?        @relation("LeadCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  estimatedValueInr  Decimal?     @db.Decimal(14, 2)
+  enquiry            String?
+  notes              String?
+  lostReason         String?
+  isStarred          Boolean      @default(false)
+  /// Adverse outcome, bereavement, complaint or legal matter: feedback, greetings and marketing automations are never sent.
+  sensitiveCase      Boolean      @default(false)
+  /// AI + rule lead score (0–100), tier and the one-line reason shown to staff.
+  leadScore          Int?
+  leadTier           LeadTier?
+  leadScoreReason    String?
+  leadScoredAt       DateTime?
+  /// AI-read enquiry details with per-field provenance: { fields: { name: { value, source: "AI" | "HUMAN", at } } }.
+  aiExtracted        Json?
+  aiExtractedAt      DateTime?
+  /// When the patient was asked for a WhatsApp number (Instagram, Messenger, email and website leads).
+  contactRequestedAt DateTime?
+  referredByLeadId   String?
+  referralCode       String?      @unique
+  aiMode             AiMode       @default(DRAFT)
+  aiAnalyses         AiAnalysis[]
+  aiDrafts           AiDraft[]
+  aiPausedAt         DateTime?
+  handoffReason      String?
+  isDemo             Boolean      @default(false)
+  externalRef        String?      @unique // e.g. Meta leadgen_id – prevents duplicate imports
+  nextFollowUpAt     DateTime?
+  lastActivityAt     DateTime     @default(now())
+  firstResponseAt    DateTime?
+  statusChangedAt    DateTime     @default(now())
+  convertedAt        DateTime?
+  deletedAt          DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
 
-  activities     LeadActivity[]
-  followUps      FollowUp[]
-  conversations  Conversation[]
-  documents      PatientDocument[]
-  treatmentPlans TreatmentPlan[]
-  visaLetters    VisaInvitationLetter[]
-  arrival        PatientArrival?
+  activities       LeadActivity[]
+  followUps        FollowUp[]
+  conversations    Conversation[]
+  documents        PatientDocument[]
+  treatmentPlans   TreatmentPlan[]
+  visaLetters      VisaInvitationLetter[]
+  arrival          PatientArrival?
+  hospitalRequests HospitalRequest[]
+  paymentDues      PaymentDue[]
+  payments         Payment[]
+  invoices         Invoice[]
+  partnerEntries   PartnerLedgerEntry[]
+  feedbacks        PatientFeedback[]
 
   @@index([status])
   @@index([channel])
@@ -517,6 +542,7 @@ model Lead {
   @@index([campaignId])
   @@index([nextFollowUpAt])
   @@index([deletedAt, createdAt])
+  @@index([leadTier])
 }
 
 model LeadActivity {
@@ -588,6 +614,8 @@ model PatientDocument {
   sizeBytes    Int
   uploadedById String?
   uploadedBy   User?        @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  /// When Claude last read this file (Automations › Settings › AI › document reading).
+  aiParsedAt   DateTime?
   createdAt    DateTime     @default(now())
 
   @@index([patientId])
@@ -607,6 +635,18 @@ model TreatmentPlan {
   details          String?
   status           TreatmentPlanStatus @default(DRAFT)
   sharedAt         DateTime?
+  /// The hospital estimate is valid until this date (reminders are sent before it).
+  validUntil       DateTime?
+  /// SHA-256 of the patient's read-only link token (the token itself is never stored).
+  publicTokenHash  String?             @unique
+  firstViewedAt    DateTime?
+  lastViewedAt     DateTime?
+  /// STANDARD | PREMIUM | SUPER_SPECIALTY for AI-drafted tiered plans.
+  tier             String?
+  aiGenerated      Boolean             @default(false)
+  /// Deterministic price calculation (plan-pricing.ts): base, source, multiplier, total.
+  costBreakdown    Json?
+  viewCount        Int                 @default(0)
   createdById      String?
   createdBy        User?               @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt        DateTime            @default(now())
@@ -626,6 +666,8 @@ model VisaInvitationLetter {
   attendantCount Int              @default(0)
   issuedAt       DateTime?
   sharedAt       DateTime?
+  /// When the letter was requested from the hospital (hospital request automation).
+  requestedAt    DateTime?
   notes          String?
   createdById    String?
   createdBy      User?            @relation(fields: [createdById], references: [id], onDelete: SetNull)
@@ -655,6 +697,16 @@ model PatientArrival {
   admissionDate       DateTime?
   treatmentProgress   Int           @default(0) // 0–100
   departureDate       DateTime?
+  /// Pickup details for patients who travel (sent the day before only when complete).
+  pickupDriverName    String?
+  pickupDriverPhone   String?
+  pickupVehicleNumber String?
+  pickupPoint         String?
+  pickupTime          DateTime?
+  flightNumber        String?
+  /// Set when the visit checklist tasks were created (idempotent per visit).
+  checklistCreatedAt  DateTime?
+  dischargedAt        DateTime?
   notes               String?
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
@@ -699,20 +751,22 @@ model Conversation {
 }
 
 model Message {
-  id             String           @id @default(cuid())
-  conversationId String
-  conversation   Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  direction      MessageDirection
-  kind           MessageKind      @default(TEXT)
-  body           String
-  attachments    Json? // [{ name, mimeType, size, url|documentId }]
-  status         MessageStatus    @default(RECEIVED)
-  externalId     String? // provider message id – unique per conversation for dedupe
-  senderUserId   String?
-  senderUser     User?            @relation(fields: [senderUserId], references: [id], onDelete: SetNull)
-  errorMessage   String?
-  readAt         DateTime?
-  createdAt      DateTime         @default(now())
+  id               String           @id @default(cuid())
+  conversationId   String
+  conversation     Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  direction        MessageDirection
+  kind             MessageKind      @default(TEXT)
+  body             String
+  attachments      Json? // [{ name, mimeType, size, url|documentId }]
+  status           MessageStatus    @default(RECEIVED)
+  externalId       String? // provider message id – unique per conversation for dedupe
+  senderUserId     String?
+  senderUser       User?            @relation(fields: [senderUserId], references: [id], onDelete: SetNull)
+  errorMessage     String?
+  readAt           DateTime?
+  /// Set on messages sent by an automation ("auto:<key>", "fu", "ai"); used for rate caps and reports.
+  automationSource String?
+  createdAt        DateTime         @default(now())
 
   @@unique([conversationId, externalId])
   @@index([conversationId, createdAt])
@@ -809,24 +863,31 @@ model Sequence {
 /// Durable background job. idempotencyKey is unique, so enqueueing the same work twice (retries,
 /// restarts, double clicks) creates one job. Rows are claimed with FOR UPDATE SKIP LOCKED.
 model Job {
-  id             String    @id @default(cuid())
+  id             String          @id @default(cuid())
   type           String
   payload        Json
-  idempotencyKey String    @unique
-  status         JobStatus @default(QUEUED)
-  runAt          DateTime  @default(now())
-  attempts       Int       @default(0)
-  maxAttempts    Int       @default(5)
+  idempotencyKey String          @unique
+  status         JobStatus       @default(QUEUED)
+  runAt          DateTime        @default(now())
+  attempts       Int             @default(0)
+  maxAttempts    Int             @default(5)
   lockedAt       DateTime?
   lockedBy       String?
   lastError      String?
+  /// Automation jobs: the record they act on, so they can be listed and cancelled per lead, plan, visit…
+  entityType     String?
+  entityId       String?
+  ruleId         String?
+  rule           AutomationRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  cancelReason   String?
   result         Json?
   completedAt    DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 
   @@index([status, runAt])
   @@index([type, status])
+  @@index([entityType, entityId, status])
 }
 
 /// Single row (id "default"): workspace-wide AI switches.
@@ -987,12 +1048,15 @@ model MessageTemplate {
   metaTemplateName String?
   metaLanguage     String?
   metaStatus       TemplateApproval         @default(NOT_SUBMITTED)
+  /// Built-in automation touchpoint this template serves (e.g. welcome_lead). Such templates are only used by automations.
+  automationKey    String?
   active           Boolean                  @default(true)
   createdAt        DateTime                 @default(now())
   updatedAt        DateTime                 @updatedAt
   versions         MessageTemplateVersion[]
 
   @@index([purpose, channel, language])
+  @@index([automationKey, channel, language])
 }
 
 model MessageTemplateVersion {
@@ -1038,4 +1102,357 @@ model CopilotChat {
 
   @@index([userId, updatedAt])
   @@index([createdAt])
+}
+
+// ───────────────────────── Automations ─────────────────────────
+
+enum AutomationTrigger {
+  LEAD_CREATED
+  LEAD_STATUS_CHANGED
+  LEAD_UNTOUCHED
+  MESSAGE_RECEIVED
+  PLAN_SHARED
+  PLAN_VIEWED
+  PLAN_EXPIRING
+  PLAN_DECIDED
+  ARRIVAL_CONFIRMED
+  ARRIVAL_STATUS_CHANGED
+  HOSPITAL_REQUEST_RESPONDED
+  PAYMENT_RECEIVED
+  PAYMENT_DUE
+  REFUND_PROCESSED
+  PARTNER_ENTRY_DUE
+  FEEDBACK_SUBMITTED
+  MANUAL_BROADCAST
+  SCHEDULED_DAILY
+}
+
+enum LeadTier {
+  HOT
+  WARM
+  COLD
+}
+
+enum AutomationRunStatus {
+  SUCCESS
+  SKIPPED
+  FAILED
+  DRY_RUN
+  PARTIAL
+  PENDING_APPROVAL
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+/// When trigger + conditions → actions. Built-in rules (isSystem) switch the built-in workflows on/off and can narrow them with conditions.
+model AutomationRule {
+  id              String            @id @default(cuid())
+  key             String            @unique
+  name            String
+  description     String?
+  trigger         AutomationTrigger
+  isSystem        Boolean           @default(false)
+  isActive        Boolean           @default(true)
+  priority        Int               @default(100)
+  /// { all?: Condition[], any?: Condition[] }
+  conditions      Json              @default("{}")
+  /// Ordered list of actions (custom rules only; built-in rules run their workflow).
+  actions         Json              @default("[]")
+  delayMinutes    Int               @default(0)
+  requireApproval Boolean           @default(false)
+  createdById     String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  runs            AutomationRun[]
+  jobs            Job[]
+
+  @@index([trigger, isActive, priority])
+}
+
+/// One execution (or deliberate skip) of an automation action. details is sanitised: no secrets, no full ID numbers.
+model AutomationRun {
+  id             String              @id @default(cuid())
+  idempotencyKey String?             @unique
+  ruleId         String?
+  rule           AutomationRule?     @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  jobId          String?
+  trigger        String
+  entityType     String?
+  entityId       String?
+  leadId         String?
+  status         AutomationRunStatus
+  /// Machine-readable reason for SKIPPED / FAILED (e.g. OPTED_OUT, OUTSIDE_24H_NO_TEMPLATE).
+  reason         String?
+  summary        String
+  details        Json?
+  error          String?
+  durationMs     Int?
+  dryRun         Boolean             @default(false)
+  costUsd        Decimal             @default(0) @db.Decimal(12, 6)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  @@index([createdAt])
+  @@index([status, createdAt])
+  @@index([entityType, entityId])
+  @@index([leadId, createdAt])
+  @@index([ruleId, createdAt])
+}
+
+/// A suggestion or action that waits for a person (AI-read documents, patient merges, hospital requests, invoices, large broadcasts).
+model AutomationApproval {
+  id               String         @id @default(cuid())
+  kind             String
+  entityType       String
+  entityId         String
+  leadId           String?
+  title            String
+  /// Sanitised, shown in the UI.
+  payload          Json
+  /// Full values needed to apply the approval (AES-256-GCM). Never returned by the API.
+  secretPayload    String?
+  status           ApprovalStatus @default(PENDING)
+  requestedById    String?
+  requestedByRunId String?
+  reviewedById     String?
+  reviewedAt       DateTime?
+  note             String?
+  result           Json?
+  expiresAt        DateTime?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([status, createdAt])
+  @@index([leadId])
+  @@index([kind, entityId])
+}
+
+/// Single row (id "default"): automation configuration, validated and completed with defaults in code.
+model AutomationSettings {
+  id          String   @id @default("default")
+  config      Json     @default("{}")
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+}
+
+// ───────────────────────── Hospital requests (Phase 3) ─────────────────────────
+
+enum HospitalRequestKind {
+  OPINION_ESTIMATE
+  VISA_INVITATION
+  ADMISSION
+}
+
+enum HospitalRequestStatus {
+  DRAFT
+  PENDING_APPROVAL
+  SENT
+  RESPONDED
+  CANCELLED
+  FAILED
+}
+
+/// Email to a hospital's international desk: opinion + estimate (with reports), invitation letter, or admission slot.
+model HospitalRequest {
+  id             String                @id @default(cuid())
+  leadId         String
+  lead           Lead                  @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  hospitalId     String
+  hospital       Hospital              @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  kind           HospitalRequestKind
+  status         HospitalRequestStatus @default(DRAFT)
+  subject        String
+  body           String
+  toEmail        String
+  conversationId String?
+  documentIds    String[]
+  requestedAt    DateTime?
+  respondedAt    DateTime?
+  requestedById  String?
+  error          String?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@index([leadId])
+  @@index([hospitalId, status])
+}
+
+// ───────────────────────── Accounts (Phase 3) ─────────────────────────
+
+enum PaymentDueStatus {
+  OPEN
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+  WAIVED
+}
+
+enum PaymentDirection {
+  RECEIVED
+  REFUND
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+enum PaymentMethod {
+  WIRE
+  CARD
+  UPI
+  CASH
+  MONEY_TRANSFER
+  OTHER
+}
+
+/// Who the patient pays: the company (facilitation fees, invoiced) or the hospital directly (deposits, bills).
+enum Payee {
+  COMPANY
+  HOSPITAL
+}
+
+enum InvoiceStatus {
+  DRAFT
+  PENDING_APPROVAL
+  ISSUED
+  CANCELLED
+}
+
+enum PartnerEntryKind {
+  HOSPITAL_COMMISSION_RECEIVABLE
+  VENDOR_PAYABLE
+}
+
+enum PartnerEntryStatus {
+  OPEN
+  SETTLED
+  WRITTEN_OFF
+}
+
+/// One amount the patient has to pay by a date (advance, deposit, facilitation fee…).
+model PaymentDue {
+  id          String           @id @default(cuid())
+  leadId      String
+  lead        Lead             @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  label       String
+  payee       Payee            @default(COMPANY)
+  currency    String           @default("INR")
+  amount      Decimal          @db.Decimal(14, 2)
+  dueDate     DateTime         @db.Date
+  status      PaymentDueStatus @default(OPEN)
+  createdById String?
+  payments    Payment[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@index([leadId])
+  @@index([status, dueDate])
+}
+
+/// Money received from the patient, or refunded to them.
+model Payment {
+  id                String           @id @default(cuid())
+  leadId            String
+  lead              Lead             @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  dueId             String?
+  due               PaymentDue?      @relation(fields: [dueId], references: [id], onDelete: SetNull)
+  direction         PaymentDirection @default(RECEIVED)
+  /// Refunds start PENDING; received payments are PROCESSED when recorded.
+  status            PaymentStatus    @default(PROCESSED)
+  currency          String           @default("INR")
+  amount            Decimal          @db.Decimal(14, 2)
+  method            PaymentMethod
+  /// UTR / SWIFT / transaction id.
+  reference         String?
+  receivedAt        DateTime
+  receiptNo         String?          @unique
+  receiptDocumentId String?
+  recordedById      String?
+  notes             String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  @@index([leadId, receivedAt])
+  @@index([direction, status])
+}
+
+model Invoice {
+  id             String        @id @default(cuid())
+  leadId         String
+  lead           Lead          @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  invoiceNo      String        @unique
+  currency       String        @default("INR")
+  /// [{ label, amount }] – the fully paid company dues this invoice covers.
+  lines          Json          @default("[]")
+  subtotal       Decimal       @db.Decimal(14, 2)
+  taxLabel       String?
+  taxRatePercent Decimal       @default(0) @db.Decimal(5, 2)
+  taxAmount      Decimal       @default(0) @db.Decimal(14, 2)
+  total          Decimal       @db.Decimal(14, 2)
+  status         InvoiceStatus @default(DRAFT)
+  issuedAt       DateTime?
+  documentId     String?
+  createdById    String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([leadId])
+}
+
+/// Money between the company and partners: hospital commissions receivable, vendor payables (lab, pharmacy, ambulance, stay, interpreter).
+model PartnerLedgerEntry {
+  id          String             @id @default(cuid())
+  kind        PartnerEntryKind
+  leadId      String?
+  lead        Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  hospitalId  String?
+  hospital    Hospital?          @relation(fields: [hospitalId], references: [id], onDelete: SetNull)
+  vendorName  String?
+  description String
+  currency    String             @default("INR")
+  amount      Decimal            @db.Decimal(14, 2)
+  dueDate     DateTime           @db.Date
+  status      PartnerEntryStatus @default(OPEN)
+  settledAt   DateTime?
+  reference   String?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  @@index([status, dueDate])
+}
+
+enum FeedbackStatus {
+  SENT
+  SUBMITTED
+  EXPIRED
+}
+
+/// Feedback after a visit: one per visit, answered on a tokenised public page (the token is stored only as a hash).
+model PatientFeedback {
+  id          String         @id @default(cuid())
+  leadId      String
+  lead        Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  patientId   String
+  arrivalId   String?        @unique
+  tokenHash   String         @unique
+  status      FeedbackStatus @default(SENT)
+  /// 1–5 stars.
+  rating      Int?
+  comment     String?
+  sentAt      DateTime       @default(now())
+  submittedAt DateTime?
+  expiresAt   DateTime
+  escalatedAt DateTime?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([leadId])
+  @@index([status, submittedAt])
 }

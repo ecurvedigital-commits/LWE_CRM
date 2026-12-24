@@ -122,6 +122,73 @@ const endpoints: E[] = [
   ["get", "/search", "Me", "Global search across leads and conversations", { params: [{ name: "q", in: "query" }] }],
   ["get", "/audit-logs", "Admin", "Audit trail", { perm: "audit.read" }],
   ["delete", "/audit-logs", "Admin", "Delete selected audit entries; deletion events are retained", { perm: "audit.delete" }],
+
+  // Automations (rules, queue, run log, approvals, settings)
+  ["get", "/automations/overview", "Automations", "Counts for today, queue health, scanner heartbeat", { perm: "automation.read" }],
+  ["get", "/automations/meta", "Automations", "Triggers, condition fields, actions and touchpoints for the rule builder", { perm: "automation.read" }],
+  ["get", "/automations/settings", "Automations", "Automation settings (office hours, limits, AI, visits, accounts, feedback, greetings, digest)", { perm: "automation.read" }],
+  ["patch", "/automations/settings", "Automations", "Update settings (partial, validated)", { perm: "automation.manage" }],
+  ["get", "/automations/rules", "Automations", "Built-in and custom rules", { perm: "automation.read" }],
+  ["post", "/automations/rules", "Automations", "Create a custom rule", { perm: "automation.manage" }],
+  ["patch", "/automations/rules/{id}", "Automations", "Switch on/off, edit conditions or actions", { perm: "automation.manage", params: id }],
+  ["delete", "/automations/rules/{id}", "Automations", "Delete a custom rule (built-in rules: 409)", { perm: "automation.manage", params: id }],
+  ["post", "/automations/rules/{id}/test", "Automations", "Test a rule's conditions against a lead (nothing is sent)", { perm: "automation.read", params: id, body: obj({ leadId: "string" }, ["leadId"]) }],
+  ["get", "/automations/runs", "Automations", "Activity log (filter by status, trigger, lead, date)", { perm: "automation.read" }],
+  ["post", "/automations/runs/{id}/retry", "Automations", "Retry a failed run", { perm: "automation.manage", params: id }],
+  ["get", "/automations/queue", "Automations", "Queued and recent automation jobs", { perm: "automation.read" }],
+  ["post", "/automations/queue/{id}/cancel", "Automations", "Cancel a queued job", { perm: "automation.manage", params: id }],
+  ["post", "/automations/queue/{id}/run-now", "Automations", "Run a queued job now", { perm: "automation.manage", params: id }],
+  ["get", "/automations/approvals", "Automations", "Pending and decided approvals (secrets are never returned)", { perm: "automation.read" }],
+  ["post", "/automations/approvals/{id}/approve", "Automations", "Approve and apply (some kinds also need accounts, patient or broadcast permissions)", { perm: "automation.approve", params: id, body: obj({ note: "string", edits: "object" }) }],
+  ["post", "/automations/approvals/{id}/reject", "Automations", "Reject", { perm: "automation.approve", params: id, body: obj({ note: "string" }) }],
+  ["post", "/automations/broadcast", "Automations", "Patient advisory: dry run (counts, skips, samples) or send; >50 recipients needs a second person's approval", { perm: "automation.broadcast", body: obj({ text: "string", dryRun: "boolean", urgent: "boolean", filters: "object" }, ["text"]) }],
+  ["post", "/automations/digest/send-now", "Automations", "Send the morning or evening digest now", { perm: "automation.manage", body: obj({ kind: "string" }) }],
+  ["get", "/leads/{id}/automations", "Automations", "What automation will do next for a lead and what it did", { perm: "leads.read.*", params: id }],
+  ["patch", "/leads/{id}/sensitive-case", "Automations", "Mark / unmark a sensitive case (stops feedback, greetings, marketing)", { perm: "leads.update", params: id, body: obj({ sensitiveCase: "boolean", reason: "string" }, ["sensitiveCase"]) }],
+  ["post", "/treatment-plans/{id}/public-link", "Automations", "Create (or replace) the patient's read-only plan link", { perm: "leads.update", params: id }],
+  ["get", "/public/plans/{token}", "Public", "Patient's read-only treatment plan", { public: true, params: [{ name: "token", in: "path" }] }],
+  ["get", "/public/feedback/{token}", "Public", "Patient feedback page data (first name, hospital)", { public: true, params: [{ name: "token", in: "path" }] }],
+  ["post", "/public/feedback/{token}", "Public", "Submit 1–5 stars and a comment (once per link)", { public: true, params: [{ name: "token", in: "path" }], body: obj({ rating: "integer", comment: "string" }, ["rating"]) }],
+
+  // AI on leads, conversations and documents (always reviewed by staff)
+  ["post", "/leads/{id}/ai-analyze", "AI", "Extract enquiry details and score the lead now", { perm: "ai.review", params: id }],
+  ["post", "/leads/{id}/treatment-plans/ai-draft", "AI", "Draft Standard / Premium / Super-specialty plans (DRAFT, priced only from approved sources)", { perm: "leads.update + ai.review", params: id, body: obj({ tiers: "string[]", hospitalIds: "string[]" }) }],
+  ["post", "/conversations/{id}/ai-suggestions", "AI", "2–3 reply suggestions (nothing is sent)", { perm: "inbox.reply + ai.review", params: id, body: obj({ language: "string" }) }],
+  ["post", "/documents/{id}/ai-parse", "AI", "Read an image/PDF and propose approvals (off until enabled in settings)", { perm: "documents.read + ai.review", params: id }],
+  ["post", "/conversations/{id}/messages/{messageId}/ai-parse", "AI", "Save a chat attachment to documents and read it; voice notes are not transcribed", { perm: "inbox.reply + ai.review", params: [...id, { name: "messageId", in: "path" }], body: obj({ index: "integer" }) }],
+  ["get", "/leads/{id}/feedback", "AI", "Feedback requests and answers for a lead", { perm: "leads.read.*", params: id }],
+
+  // Visits & care
+  ["get", "/leads/{id}/hospital-requests", "Visits", "Hospital requests of a lead", { perm: "leads.read.*", params: id }],
+  ["post", "/leads/{id}/hospital-requests", "Visits", "Draft an opinion/estimate, invitation letter or admission request email", { perm: "leads.update", params: id, body: obj({ kind: "string", hospitalId: "string", documentIds: "string[]", note: "string", toEmail: "string" }, ["kind", "hospitalId"]) }],
+  ["patch", "/hospital-requests/{id}", "Visits", "Edit a draft (subject, body, recipient, attachments)", { perm: "leads.update", params: id }],
+  ["post", "/hospital-requests/{id}/send", "Visits", "Send by email (medical reports need approval when the setting is on)", { perm: "leads.update", params: id }],
+  ["post", "/hospital-requests/{id}/cancel", "Visits", "Cancel a draft or pending request", { perm: "leads.update", params: id }],
+
+  // Accounts
+  ["get", "/accounts/overview", "Accounts", "Open dues, recent payments, refunds to process", { perm: "accounts.read" }],
+  ["get", "/leads/{id}/payment-dues", "Accounts", "Dues with paid and balance, and totals per currency", { perm: "accounts.read", params: id }],
+  ["post", "/leads/{id}/payment-dues", "Accounts", "Add a payment due", { perm: "accounts.manage", params: id, body: obj({ label: "string", payee: "string", currency: "string", amount: "number", dueDate: "string" }, ["label", "amount", "dueDate"]) }],
+  ["patch", "/payment-dues/{id}", "Accounts", "Edit, cancel, waive or reopen a due", { perm: "accounts.manage", params: id }],
+  ["get", "/leads/{id}/payments", "Accounts", "Payments and refunds of a lead", { perm: "accounts.read", params: id }],
+  ["post", "/leads/{id}/payments", "Accounts", "Record a payment (numbered receipt) or a refund", { perm: "accounts.manage", params: id, body: obj({ dueId: "string", direction: "string", currency: "string", amount: "number", method: "string", reference: "string", receivedAt: "string" }, ["amount", "method"]) }],
+  ["patch", "/payments/{id}", "Accounts", "Mark a refund processed, a payment bounced, or edit the reference", { perm: "accounts.manage", params: id }],
+  ["get", "/payments/{id}/receipt", "Accounts", "Receipt PDF", { perm: "accounts.read", params: id }],
+  ["get", "/leads/{id}/invoices", "Accounts", "Invoices of a lead", { perm: "accounts.read", params: id }],
+  ["post", "/leads/{id}/invoices", "Accounts", "Draft an invoice from fully paid company dues", { perm: "accounts.manage", params: id, body: obj({ dueIds: "string[]" }) }],
+  ["post", "/invoices/{id}/issue", "Accounts", "Issue (numbered, PDF, sent to the patient)", { perm: "accounts.manage", params: id }],
+  ["get", "/invoices/{id}/pdf", "Accounts", "Invoice PDF", { perm: "accounts.read", params: id }],
+  ["get", "/partner-ledger", "Accounts", "Hospital commissions and vendor payables", { perm: "accounts.read" }],
+  ["post", "/partner-ledger", "Accounts", "Add a ledger entry", { perm: "accounts.manage" }],
+  ["patch", "/partner-ledger/{id}", "Accounts", "Settle, write off or edit an entry", { perm: "accounts.manage", params: id }],
+
+  // CRM Assistant chat
+  ["get", "/copilot/chats", "Copilot", "My chats, newest first (cursor pagination: meta.nextCursor)", { perm: "ai.chat", params: [{ name: "cursor", in: "query" }, { name: "limit", in: "query", schema: { type: "integer", default: 20 } }] }],
+  ["delete", "/copilot/chats", "Copilot", "Clear my chat history (other users' chats are never touched)", { perm: "ai.chat" }],
+  ["post", "/copilot/chat", "Copilot", "Ask the CRM Assistant (changes to the CRM wait for confirmation)", { perm: "ai.chat", body: obj({ chatId: "string", message: "string" }, ["message"]) }],
+  ["get", "/copilot/chats/{id}", "Copilot", "Open one of my chats", { perm: "ai.chat", params: id }],
+  ["post", "/copilot/chats/{id}/confirm", "Copilot", "Confirm or cancel the pending CRM change", { perm: "ai.chat", params: id }],
+  ["delete", "/copilot/chats/{id}", "Copilot", "Delete one of my chats", { perm: "ai.chat", params: id }],
 ];
 
 const paths: Record<string, Record<string, unknown>> = {};

@@ -17,7 +17,8 @@ const chatLimiter = rateLimit({
 
 export const copilotRoutes = Router();
 copilotRoutes.use(requirePermission("ai.chat"));
-copilotRoutes.get("/chats", c.list);
+copilotRoutes.get("/chats", validate({ query: c.listSchema }), c.list);
+copilotRoutes.delete("/chats", c.clear);
 copilotRoutes.post("/chat", chatLimiter, validate({ body: c.sendSchema }), c.send);
 copilotRoutes.get("/chats/:id", validate({ params: idParam }), c.getOne);
 copilotRoutes.post("/chats/:id/confirm", chatLimiter, validate({ params: idParam, body: c.resolveSchema }), c.resolve);

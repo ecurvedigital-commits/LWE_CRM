@@ -61,11 +61,14 @@ type Db = Prisma.TransactionClient | typeof prisma;
 export async function enqueueJob(
   type: string,
   payload: Prisma.InputJsonValue,
-  opts: { idempotencyKey: string; runAt?: Date; maxAttempts?: number },
+  opts: { idempotencyKey: string; runAt?: Date; maxAttempts?: number; entityType?: string; entityId?: string; ruleId?: string | null },
   db: Db = prisma,
 ): Promise<{ job: Job; created: boolean }> {
   const { count } = await db.job.createMany({
-    data: [{ type, payload, idempotencyKey: opts.idempotencyKey, runAt: opts.runAt ?? new Date(), maxAttempts: opts.maxAttempts ?? 5 }],
+    data: [{
+      type, payload, idempotencyKey: opts.idempotencyKey, runAt: opts.runAt ?? new Date(), maxAttempts: opts.maxAttempts ?? 5,
+      entityType: opts.entityType ?? null, entityId: opts.entityId ?? null, ruleId: opts.ruleId ?? null,
+    }],
     skipDuplicates: true,
   });
   const job = await db.job.findUniqueOrThrow({ where: { idempotencyKey: opts.idempotencyKey } });
@@ -151,7 +154,16 @@ export async function recoverStaleJobs(staleMs = 10 * 60_000) {
 export async function cancelQueuedJobsForPatient(patientId: string, reason: string, db: Db = prisma, types?: string[]) {
   const { count } = await db.job.updateMany({
     where: { status: "QUEUED", payload: { path: ["patientId"], equals: patientId }, ...(types ? { type: { in: types } } : {}) },
-    data: { status: "CANCELLED", lastError: reason, completedAt: new Date() },
+    data: { status: "CANCELLED", lastError: reason, cancelReason: reason, completedAt: new Date() },
+  });
+  return count;
+}
+
+/** Cancels queued jobs about one record (a lead, plan, visit…), optionally only some types. Running jobs re-check before acting. */
+export async function cancelQueuedJobsForEntity(entityType: string, entityId: string, reason: string, db: Db = prisma, types?: string[]) {
+  const { count } = await db.job.updateMany({
+    where: { status: "QUEUED", entityType, entityId, ...(types ? { type: { in: types } } : {}) },
+    data: { status: "CANCELLED", lastError: reason, cancelReason: reason, completedAt: new Date() },
   });
   return count;
 }

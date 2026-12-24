@@ -16,7 +16,7 @@ export function HospitalModal({ open, onClose, hospital, onSaved }) {
     if (!open) return;
     const h = hospital ?? {};
     setErrors({});
-    setF({ name: h.name ?? "", city: h.city ?? "", state: h.state ?? "", country: h.country ?? "India", address: h.address ?? "", phone: h.phone ?? "", email: h.email ?? "", website: h.website ?? "", contactPerson: h.contactPerson ?? "", departments: (h.departments ?? []).join(", "), accreditations: (h.accreditations ?? []).join(", "), status: h.status ?? "ACTIVE", treatmentIds: (h.treatments ?? []).map((t) => t.id) });
+    setF({ name: h.name ?? "", city: h.city ?? "", state: h.state ?? "", country: h.country ?? "India", address: h.address ?? "", phone: h.phone ?? "", email: h.email ?? "", website: h.website ?? "", contactPerson: h.contactPerson ?? "", departments: (h.departments ?? []).join(", "), accreditations: (h.accreditations ?? []).join(", "), status: h.status ?? "ACTIVE", tier: h.tier ?? "", treatmentIds: (h.treatments ?? []).map((t) => t.id) });
   }, [open, hospital]);
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
   const save = async () => {
@@ -48,6 +48,7 @@ export function HospitalModal({ open, onClose, hospital, onSaved }) {
         <Field label="Email" error={errors.email}><Input value={f.email ?? ""} onChange={set("email")} /></Field>
         <Field label="Website"><Input value={f.website ?? ""} onChange={set("website")} placeholder="https://" /></Field>
         <Field label="International desk contact"><Input value={f.contactPerson ?? ""} onChange={set("contactPerson")} /></Field>
+        <Field label="Tier" hint="Used for AI plan drafts and their price multipliers"><Select value={f.tier ?? ""} onChange={set("tier")}><option value="">Not set</option><option value="STANDARD">Standard</option><option value="PREMIUM">Premium</option><option value="SUPER_SPECIALTY">Super-specialty</option></Select></Field>
         <Field label="Departments" hint="Comma separated" className="sm:col-span-2"><Input value={f.departments ?? ""} onChange={set("departments")} placeholder="Orthopaedics, Cardiac, Oncology" /></Field>
         <Field label="Accreditations" hint="Comma separated"><Input value={f.accreditations ?? ""} onChange={set("accreditations")} placeholder="JCI, NABH" /></Field>
         <Field label="Available treatments" className="sm:col-span-2">

@@ -19,6 +19,7 @@ import { queueInboundForAi } from "./ai-assistant.service.js";
 import { isStopMessage, optOutPatient } from "./consent.service.js";
 import { onPatientReply } from "./followup-engine.service.js";
 import { CLOSED_LOST, createLead, logActivity } from "./lead.service.js";
+import { emitAutomationEvent } from "./automation/events.js";
 import { notifyPermissionHolders } from "./notification.service.js";
 
 // ───────────────────────── Credentials & connection status ─────────────────────────
@@ -370,7 +371,7 @@ export async function createLeadsForImportedChats(channel: Channel, opts: { incl
     const open = await prisma.lead.findFirst({ where: { patientId, deletedAt: null, status: { notIn: [...CLOSED_LOST, "TREATMENT_DONE"] } }, orderBy: { createdAt: "desc" }, select: { id: true } });
     let leadId = open?.id;
     if (!leadId) {
-      const lead = await createLead(null, { patientId, channel, enquiry: (first.body || "Earlier chat").slice(0, 2000), allowDuplicate: true });
+      const lead = await createLead(null, { patientId, channel, enquiry: (first.body || "Earlier chat").slice(0, 2000), allowDuplicate: true, suppressAutomation: true });
       await prisma.lead.update({ where: { id: lead.id }, data: { createdAt: first.createdAt } });
       leadId = lead.id;
       created++;
@@ -448,6 +449,12 @@ export async function processInboundMessage(m: InboundMessage) {
     });
     if (pending) return { duplicate: true, conversationId: conv.id };
   }
+  // A reply from a hospital's or doctor's email goes to the hospital request, never into a new patient or lead.
+  if (m.channel === "GMAIL" && !conv?.patientId) {
+    const { handleHospitalEmail } = await import("./automation/workflows/care.js");
+    const hospitalReply = await handleHospitalEmail(m, conv);
+    if (hospitalReply) return hospitalReply;
+  }
   const isNewConversation = !conv;
   let patientId = conv?.patientId ?? null;
   if (!patientId) patientId = (await findOrCreatePatient(m)).id;
@@ -495,6 +502,7 @@ export async function processInboundMessage(m: InboundMessage) {
     await onPatientReply(lead).catch((err) => logger.error({ error: (err as Error).message }, "Follow-up cancellation failed"));
     const fresh = await prisma.lead.findUnique({ where: { id: lead.id }, select: { id: true, patientId: true, aiMode: true, aiPausedAt: true } });
     if (fresh) await queueInboundForAi(messageId, fresh);
+    emitAutomationEvent("MESSAGE_RECEIVED", { leadId: lead.id, patientId, entityType: "Lead", entityId: lead.id, eventId: messageId, data: { messageId, conversationId: conv.id, channel: m.channel, kind: m.kind ?? "TEXT" } });
   }
   await touchSync(m.channel);
 
@@ -547,7 +555,7 @@ export async function processInboundLead(l: InboundLead, opts: { silent?: boolea
   const patient = await findOrCreatePatient({ contactName: l.fullName, phone: l.phone, email: l.email });
   if (l.country && !patient.country) await prisma.patient.update({ where: { id: patient.id }, data: { country: l.country } });
   const sourceId = isAd ? await adSourceId(l.channel) : undefined;
-  const lead = await createLead(null, { patientId: patient.id, channel: l.channel, ...(sourceId ? { sourceId } : {}), campaignId, enquiry: l.enquiry, allowDuplicate: true, externalRef: l.externalRef });
+  const lead = await createLead(null, { patientId: patient.id, channel: l.channel, ...(sourceId ? { sourceId } : {}), campaignId, enquiry: l.enquiry, allowDuplicate: true, externalRef: l.externalRef, suppressAutomation: !!opts.silent });
   if (opts.silent) {
     if (l.submittedAt) await prisma.lead.update({ where: { id: lead.id }, data: { createdAt: l.submittedAt } });
   } else {
@@ -626,6 +634,7 @@ export async function handleWebsiteLead(input: WebsiteLeadInput, opts: { silent?
     notes: input.notes?.slice(0, 5000),
     allowDuplicate: true,
     ...(input.externalRef ? { externalRef: input.externalRef } : {}),
+    suppressAutomation: !!opts.silent,
   });
   if (!opts.silent) {
     await notifyPermissionHolders("leads.assign", {

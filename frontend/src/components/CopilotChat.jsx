@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Bot, Check, CheckCircle2, MessageSquarePlus, Send, X, XCircle } from "lucide-react";
-import { cx } from "./ui";
+import { ArrowLeft, Bot, Check, CheckCircle2, History, MessageSquarePlus, Send, Trash2, X, XCircle } from "lucide-react";
+import { ConfirmDialog, cx, Spinner } from "./ui";
+import { timeAgo } from "../utils/format";
 import { api } from "../services/api";
 import { useAuth } from "../contexts/AuthContext";
 
@@ -84,8 +85,12 @@ export default function CopilotChat() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [optimistic, setOptimistic] = useState(null);
+  const [history, setHistory] = useState(null); // null = panel closed; { chats, nextCursor, loading, error }
+  const [confirm, setConfirm] = useState(null); // { kind: "leave" | "delete" | "clear", chat? }
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const endRef = useRef(null);
   const inputRef = useRef(null);
+  const historyRef = useRef(null);
 
   // Reopen the last chat of this user.
   useEffect(() => {
@@ -98,6 +103,7 @@ export default function CopilotChat() {
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [chat, optimistic, busy, open]);
   useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
+  useEffect(() => { if (history && !history.loading) historyRef.current?.focus(); }, [history]);
 
   if (!can("ai.chat")) return null;
 
@@ -131,14 +137,59 @@ export default function CopilotChat() {
     try { remember(await api.post(`/copilot/chats/${chat.id}/confirm`, { approve })); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   };
 
-  const newChat = () => {
+  const forget = () => { try { localStorage.removeItem(storeKey); } catch { /* ignore */ } };
+
+  /** Starts an empty chat. The previous chat stays in history. */
+  const startFresh = () => {
     setChat(null);
     setError("");
-    try { localStorage.removeItem(storeKey); } catch { /* ignore */ }
-    inputRef.current?.focus();
+    setText("");
+    setHistory(null);
+    forget();
+    setTimeout(() => inputRef.current?.focus(), 0);
+  };
+  const newChat = () => (chat?.pending ? setConfirm({ kind: "leave", then: startFresh }) : startFresh());
+
+  const loadHistory = async (cursor) => {
+    setHistory((h) => ({ chats: cursor ? h?.chats ?? [] : [], nextCursor: h?.nextCursor ?? null, loading: true, error: "" }));
+    try {
+      const r = await api.get("/copilot/chats", { limit: 20, ...(cursor ? { cursor } : {}) });
+      setHistory((h) => ({ chats: [...(cursor ? h?.chats ?? [] : []), ...r.data], nextCursor: r.meta?.nextCursor ?? null, loading: false, error: "" }));
+    } catch (e) {
+      setHistory((h) => ({ ...(h ?? { chats: [] }), loading: false, error: errorMessage(e) }));
+    }
+  };
+  const openChat = async (c) => {
+    const go = async () => {
+      setError("");
+      try { remember(await api.get(`/copilot/chats/${c.id}`)); setHistory(null); } catch (e) { setHistory((h) => ({ ...h, error: errorMessage(e) })); }
+    };
+    if (chat?.pending && chat.id !== c.id) setConfirm({ kind: "leave", then: go });
+    else await go();
+  };
+  const runConfirm = async () => {
+    const c = confirm;
+    setConfirmBusy(true);
+    try {
+      if (c.kind === "leave") { setConfirm(null); await c.then(); return; }
+      if (c.kind === "delete") {
+        await api.del(`/copilot/chats/${c.chat.id}`);
+        setHistory((h) => ({ ...h, chats: h.chats.filter((x) => x.id !== c.chat.id) }));
+        if (chat?.id === c.chat.id) { setChat(null); forget(); }
+      }
+      if (c.kind === "clear") {
+        await api.del("/copilot/chats");
+        setHistory({ chats: [], nextCursor: null, loading: false, error: "" });
+        startFresh();
+      }
+      setConfirm(null);
+    } catch (e) {
+      setHistory((h) => (h ? { ...h, error: errorMessage(e) } : h));
+      setConfirm(null);
+    } finally { setConfirmBusy(false); }
   };
 
-  const close = () => setOpen(false);
+  const close = () => { setOpen(false); setHistory(null); };
   const items = chat?.items ?? [];
 
   return (
@@ -158,11 +209,37 @@ export default function CopilotChat() {
               <p className="text-sm font-bold">CRM Assistant</p>
               <p className="truncate text-[11px] text-indigo-100">Ask anything about your leads, or tell it what to do</p>
             </div>
-            <button onClick={newChat} title="New chat" aria-label="New chat" className="rounded-lg p-1.5 hover:bg-white/15"><MessageSquarePlus className="h-4 w-4" /></button>
+            <button onClick={() => (history ? setHistory(null) : loadHistory())} title="Chat history" aria-label="Chat history" aria-expanded={!!history} className={cx("rounded-lg p-1.5 hover:bg-white/15", history && "bg-white/20")}><History className="h-4 w-4" /></button>
+            <button onClick={newChat} title="New chat" aria-label="New chat" className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold hover:bg-white/15"><MessageSquarePlus className="h-4 w-4" /><span className="hidden sm:inline">New chat</span></button>
             <button onClick={close} title="Close" aria-label="Close" className="rounded-lg p-1.5 hover:bg-white/15"><X className="h-4 w-4" /></button>
           </div>
 
-          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+          {history && (
+            <div ref={historyRef} tabIndex={-1} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setHistory(null))}
+              className="flex flex-1 flex-col overflow-hidden outline-none" aria-label="Chat history">
+              <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
+                <button onClick={() => setHistory(null)} className="flex items-center gap-1 text-sm font-semibold text-slate-600 hover:text-slate-900"><ArrowLeft className="h-4 w-4" />Back to chat</button>
+                {history.chats.length > 0 && <button onClick={() => setConfirm({ kind: "clear" })} className="rounded-lg px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50">Clear history</button>}
+              </div>
+              <ul className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+                {history.chats.map((c) => (
+                  <li key={c.id} className={cx("flex items-center gap-2 px-4 py-2.5", chat?.id === c.id && "bg-indigo-50")}>
+                    <button onClick={() => openChat(c)} className="min-w-0 flex-1 text-left" aria-current={chat?.id === c.id ? "true" : undefined}>
+                      <span className="block truncate text-sm font-semibold text-slate-800">{c.title || "New chat"}</span>
+                      <span className="block text-[11px] text-slate-500">{timeAgo(c.updatedAt)}</span>
+                    </button>
+                    <button onClick={() => setConfirm({ kind: "delete", chat: c })} aria-label={`Delete chat ${c.title || ""}`} title="Delete chat" className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="h-4 w-4" /></button>
+                  </li>
+                ))}
+              </ul>
+              {!history.loading && !history.chats.length && !history.error && <p className="flex-1 px-4 py-10 text-center text-sm text-slate-500">No previous chats</p>}
+              {history.loading && <div className="flex justify-center py-4"><Spinner /></div>}
+              {history.error && <p className="mx-4 mb-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{history.error}</p>}
+              {history.nextCursor && !history.loading && <button onClick={() => loadHistory(history.nextCursor)} className="m-3 rounded-xl border border-slate-200 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Load more</button>}
+            </div>
+          )}
+
+          <div className={cx("flex-1 space-y-3 overflow-y-auto px-4 py-4", history && "hidden")}>
             {!items.length && !optimistic && (
               <div className="pt-4 text-center">
                 <p className="text-sm font-semibold text-slate-800">Namaste{user?.name ? `, ${user.name.split(" ")[0]}` : ""}! Kya madad karun?</p>
@@ -201,7 +278,7 @@ export default function CopilotChat() {
             <div ref={endRef} />
           </div>
 
-          <form onSubmit={(e) => { e.preventDefault(); send(); }} className="flex items-end gap-2 border-t border-slate-100 p-3">
+          <form onSubmit={(e) => { e.preventDefault(); send(); }} className={cx("flex items-end gap-2 border-t border-slate-100 p-3", history && "hidden")}>
             <textarea ref={inputRef} value={text} onChange={(e) => setText(e.target.value)} rows={1} maxLength={4000}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
               placeholder={chat?.pending ? "Confirm / Cancel karein, ya kuch aur likhein…" : "Kuch bhi poochhein ya likhein…"}
@@ -211,6 +288,12 @@ export default function CopilotChat() {
           </form>
         </div>
       )}
+      <ConfirmDialog open={!!confirm} onClose={() => setConfirm(null)} onConfirm={runConfirm} loading={confirmBusy} danger={confirm?.kind !== "leave"}
+        title={confirm?.kind === "clear" ? "Clear history?" : confirm?.kind === "delete" ? "Delete this chat?" : "Leave this chat?"}
+        message={confirm?.kind === "clear" ? "Delete all your assistant chats? This cannot be undone. Changes the assistant already made in the CRM stay."
+          : confirm?.kind === "delete" ? `"${confirm.chat?.title || "New chat"}" will be deleted. This cannot be undone.`
+          : "The pending action will not be carried out."}
+        confirmLabel={confirm?.kind === "clear" ? "Delete all" : confirm?.kind === "delete" ? "Delete" : "Leave"} />
     </>
   );
 }

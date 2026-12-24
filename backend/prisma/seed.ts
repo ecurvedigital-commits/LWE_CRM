@@ -93,7 +93,16 @@ async function main() {
   } else {
     console.log("• SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD not set – no admin user created");
   }
-  console.log("✔ Base seed complete (roles, permissions, sources, treatments, channels)");
+  // Built-in automation rules and their message templates (idempotent; the server also runs this at boot).
+  const automation = await import("../src/services/automation/rules.js");
+  const shared = await import("../src/config/prisma.js");
+  try {
+    await automation.ensureAutomationDefaults();
+    console.log("✔ Automation rules and templates ensured");
+  } finally {
+    await shared.prisma.$disconnect();
+  }
+  console.log("✔ Base seed complete (roles, permissions, sources, treatments, channels, automations)");
 }
 
 main().catch((e) => { console.error(e); process.exit(1); }).finally(() => prisma.$disconnect());
