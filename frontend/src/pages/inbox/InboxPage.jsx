@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, FileText, Lock, MessageSquare, Paperclip, PenSquare, PhoneCall, RotateCw, Search, Send, Sparkles, StickyNote, UserRound, X } from "lucide-react";
-import { Avatar, Badge, Button, Card, cx, EmptyState, ErrorState, Field, Input, Modal, Select, Skeleton, Tabs, Textarea } from "../../components/ui";
+import { AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, FileText, Lock, MessageSquare, Paperclip, PenSquare, PhoneCall, RotateCw, Search, Send, Sparkles, StickyNote, Trash2, UserRound, X } from "lucide-react";
+import { Avatar, Badge, Button, Card, ConfirmDialog, cx, EmptyState, ErrorState, Field, Input, Modal, Select, Skeleton, Tabs, Textarea } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
 import { LeadStatusBadge } from "../../components/StatusBadge";
 import { CHANNELS, DASHBOARD_CHANNELS } from "../../constants/crm";
@@ -200,7 +200,7 @@ function ReadWithAi({ m, index, a, toast }) {
   );
 }
 
-function MessageBubble({ m, channel }) {
+function MessageBubble({ m, channel, onDelete }) {
   const toast = useToast();
   const { can } = useAuth();
   if (m.kind === "SYSTEM") return <p className="my-3 text-center text-xs text-slate-400">{m.body} · {fmtTime(m.createdAt)}</p>;
@@ -228,7 +228,12 @@ function MessageBubble({ m, channel }) {
           {fmtTime(m.createdAt)}{!inbound && !note && !call && statusIcon}
           {channel === "GMAIL" && inbound && <span>· email</span>}
         </p>
-        {m.status === "FAILED" && <p className="text-[11px] text-rose-600">Not delivered: {m.errorMessage}</p>}
+        {m.status === "FAILED" && (
+          <p className="flex items-center justify-end gap-2 text-[11px] text-rose-600">
+            <span>Not delivered: {m.errorMessage}</span>
+            {onDelete && !inbound && <button type="button" onClick={() => onDelete(m)} className="inline-flex items-center gap-0.5 rounded px-1 font-semibold text-rose-700 hover:bg-rose-100" aria-label="Delete this failed message"><Trash2 className="h-3 w-3" />Delete</button>}
+          </p>
+        )}
       </div>
     </div>
   );
@@ -250,6 +255,7 @@ function Thread({ id, onBack, onChanged }) {
   const [emailTo, setEmailTo] = useState("");
   const [emailSubject, setEmailSubject] = useState("");
   const [subjectEdited, setSubjectEdited] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(null);
   const endRef = useRef(null);
   const fileRef = useRef(null);
 
@@ -286,6 +292,16 @@ function Thread({ id, onBack, onChanged }) {
   const update = async (path, body, msg) => {
     try { const r = await api[path.endsWith("status") ? "patch" : "post"](`/conversations/${id}/${path}`, body); setConv((c) => ({ ...c, ...r })); toast.success(msg); onChanged(); setRefreshKey((k) => k + 1); }
     catch (e) { toast.error(e); }
+  };
+  const deleteFailed = async () => {
+    const target = confirmDelete;
+    setConfirmDelete(null);
+    try {
+      const r = await api.del(target?.one ? `/conversations/${id}/messages/${target.one.id}` : `/conversations/${id}/messages/failed`);
+      toast.success(r.deleted === 1 ? "Failed message deleted." : `${r.deleted} failed messages deleted.`);
+      setRefreshKey((k) => k + 1);
+      onChanged?.();
+    } catch (e) { toast.error(e); }
   };
   const retry = async (mid) => { try { await api.post(`/conversations/${id}/messages/${mid}/retry`); setRefreshKey((k) => k + 1); } catch (e) { toast.error(e); } };
   const retryCall = async (mid) => {
@@ -343,12 +359,20 @@ function Thread({ id, onBack, onChanged }) {
           {loading && !messages ? <Skeleton className="h-40" /> : !messages?.length ? <EmptyState icon={MessageSquare} title="No messages yet" message="Start the conversation below." /> : messages.map((m, i) => (
             <div key={m.id}>
               {(i === 0 || fmtDate(m.createdAt) !== fmtDate(messages[i - 1].createdAt)) && <p className="my-4 text-center text-[11px] font-semibold text-slate-400">{fmtDate(m.createdAt, { weekday: "short" })}</p>}
-              <MessageBubble m={m} channel={conv.channel} />
+              <MessageBubble m={m} channel={conv.channel} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined} />
             </div>
           ))}
-          {failedMessages.length > 0 && can("inbox.reply") && <div className="text-right"><Button size="sm" variant="ghost" icon={RotateCw} onClick={() => retry(failedMessages[failedMessages.length - 1].id)}>Retry last failed message</Button></div>}
+          {failedMessages.length > 0 && can("inbox.reply") && (
+            <div className="flex flex-wrap justify-end gap-1">
+              <Button size="sm" variant="ghost" icon={RotateCw} onClick={() => retry(failedMessages[failedMessages.length - 1].id)}>Retry last failed message</Button>
+              <Button size="sm" variant="danger-ghost" icon={Trash2} onClick={() => setConfirmDelete({ all: true })}>Delete {failedMessages.length === 1 ? "failed message" : `all ${failedMessages.length} failed`}</Button>
+            </div>
+          )}
           {failedCalls.length > 0 && can("inbox.reply") && <div className="text-right"><Button size="sm" variant="ghost" icon={RotateCw} loading={calling} disabled={!conv.callEnabled} onClick={() => retryCall(failedCalls[failedCalls.length - 1].id)}>Retry last failed call</Button></div>}
           <div ref={endRef} />
+          <ConfirmDialog open={!!confirmDelete} danger confirmLabel="Delete" onClose={() => setConfirmDelete(null)} onConfirm={deleteFailed}
+            title={confirmDelete?.one ? "Delete this failed message?" : `Delete ${failedMessages.length === 1 ? "the failed message" : `all ${failedMessages.length} failed messages`}?`}
+            message="It was never delivered to the patient, so they will not notice anything. It is removed from this chat; a record stays in the audit log." />
         </div>
 
         {can("inbox.reply") && (

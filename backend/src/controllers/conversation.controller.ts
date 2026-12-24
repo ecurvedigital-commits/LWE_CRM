@@ -216,6 +216,26 @@ export async function retryMessage(req: Request, res: Response) {
   created(res, await sendViaChannel(req.user!, conv.id, msg.body));
 }
 
+/**
+ * Deletes outbound messages that were never delivered (status FAILED): one message, or all of them in
+ * the thread when no message id is given. Received and delivered messages can never be deleted here.
+ */
+export async function deleteFailedMessages(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const messageId = req.params.messageId as string | undefined;
+  const where: Prisma.MessageWhereInput = { conversationId: conv.id, direction: "OUTBOUND", status: "FAILED", ...(messageId ? { id: messageId } : {}) };
+  const failed = await prisma.message.findMany({ where, select: { id: true, body: true, errorMessage: true } });
+  if (messageId && !failed.length) throw ApiError.notFound("Failed message");
+  if (failed.length) {
+    await prisma.message.deleteMany({ where: { id: { in: failed.map((m) => m.id) } } });
+    const last = await prisma.message.findFirst({ where: { conversationId: conv.id, kind: { not: "SYSTEM" } }, orderBy: { createdAt: "desc" }, select: { body: true, createdAt: true } });
+    await prisma.conversation.update({ where: { id: conv.id }, data: last ? { lastMessagePreview: last.body.slice(0, 160), lastMessageAt: last.createdAt } : { lastMessagePreview: null } });
+    await audit(req, "conversation.failed_messages.delete", "Conversation", conv.id, { count: failed.length, messages: failed.map((m) => ({ id: m.id, preview: m.body.slice(0, 80), error: m.errorMessage?.slice(0, 120) ?? null })) });
+    realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { messageStatus: true });
+  }
+  ok(res, { deleted: failed.length });
+}
+
 export async function call(req: Request, res: Response) {
   const conv = await getConversation(req.user!, req.params.id as string);
   const message = await placeTwilioCall(req.user!, conv.id);

@@ -108,6 +108,7 @@ const SECTIONS = [
     { path: "digest.eveningTime", type: "time", label: "Evening time" },
     { path: "digest.channels", type: "multi", label: "Send by", options: ["EMAIL", "IN_APP"] },
     { path: "digest.recipientUserIds", type: "users", label: "Who receives it", hint: "Leave empty for all managers" },
+    { path: "digest.extraEmails", type: "dates", label: "Also email to (owner)", hint: "Comma separated email addresses, e.g. owner@gmail.com. They get the report by email even without a CRM login. Needs Gmail connected." },
   ] },
 ];
 

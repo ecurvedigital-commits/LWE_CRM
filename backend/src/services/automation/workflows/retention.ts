@@ -242,10 +242,71 @@ const WISH_RULE: Record<string, string> = { wish_birthday: "wish_birthday", trea
 
 // ───────────────────────── Digest ─────────────────────────
 
-export type Digest = { kind: "morning" | "evening"; title: string; lines: { label: string; value: number; link: string }[]; text: string };
+type CountRow = { label: string; value: number };
+export type LeadReport = { day: string; total: number; bySource: CountRow[]; byStatus: CountRow[]; leads: { code: string; name: string; source: string; status: string; owner: string | null }[]; more: number };
+export type Digest = { kind: "morning" | "evening"; title: string; lines: { label: string; value: number; link: string }[]; leadReport: LeadReport; text: string };
+
+const REPORT_LIST_LIMIT = 60;
+const statusLabel = (s: string) => s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, " ");
+const CHANNEL_LABEL: Record<string, string> = { WHATSAPP: "WhatsApp", INSTAGRAM: "Instagram", FACEBOOK: "Facebook", GMAIL: "Gmail", WEBSITE: "Website", PHONE: "Phone", MANUAL: "Added by staff" };
+
+/** Local midnight (office time zone) of the day `now` falls in, `daysBack` days earlier. */
+function localDayStart(now: Date, tz: string, daysBack = 0) {
+  const p = zonedParts(now, tz);
+  const start = new Date(Math.floor(now.getTime() / 60_000) * 60_000 - p.minutes * 60_000);
+  return new Date(start.getTime() - daysBack * DAY);
+}
+
+/** Leads created in one local day: totals by source and by current status, plus the list. */
+export async function buildLeadReport(from: Date, to: Date, tz: string): Promise<LeadReport> {
+  const where = { deletedAt: null, isDemo: false, createdAt: { gte: from, lt: to } };
+  const [total, rows] = await Promise.all([
+    prisma.lead.count({ where }),
+    prisma.lead.findMany({
+      where, orderBy: { createdAt: "desc" }, take: 500,
+      select: { code: true, channel: true, status: true, source: { select: { name: true } }, patient: { select: { fullName: true } }, owner: { select: { name: true } } },
+    }),
+  ]);
+  const tally = (key: (r: (typeof rows)[number]) => string) => {
+    const m = new Map<string, number>();
+    for (const r of rows) m.set(key(r), (m.get(key(r)) ?? 0) + 1);
+    return [...m].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+  };
+  const sourceOf = (r: (typeof rows)[number]) => r.source?.name || CHANNEL_LABEL[r.channel] || statusLabel(r.channel);
+  return {
+    day: localDateKey(from, tz),
+    total,
+    bySource: tally(sourceOf),
+    byStatus: tally((r) => statusLabel(r.status)),
+    leads: rows.slice(0, REPORT_LIST_LIMIT).map((r) => ({ code: r.code, name: r.patient.fullName, source: sourceOf(r), status: statusLabel(r.status), owner: r.owner?.name ?? null })),
+    more: Math.max(0, total - REPORT_LIST_LIMIT),
+  };
+}
+
+function leadReportText(r: LeadReport, heading: string) {
+  if (!r.total) return `${heading}: no new leads.`;
+  const list = r.leads.map((l, i) => `  ${i + 1}. ${l.code} · ${l.name} · ${l.source} · ${l.status}${l.owner ? ` · ${l.owner}` : " · not assigned"}`);
+  return [
+    `${heading}: ${r.total}`,
+    "",
+    "By source:",
+    ...r.bySource.map((s) => `  • ${s.label}: ${s.value}`),
+    "",
+    "Status now:",
+    ...r.byStatus.map((s) => `  • ${s.label}: ${s.value}`),
+    "",
+    "Leads (newest first):",
+    ...list,
+    ...(r.more ? [`  … and ${r.more} more in the CRM`] : []),
+  ].join("\n");
+}
 
 export async function buildDigest(kind: "morning" | "evening", now = new Date()): Promise<Digest> {
   const since = new Date(now.getTime() - DAY);
+  const tz = (await getAutomationSettings()).officeHours.timezone;
+  // Evening: today's leads so far. Morning: all of yesterday's leads.
+  const reportFrom = localDayStart(now, tz, kind === "morning" ? 1 : 0);
+  const reportTo = kind === "morning" ? localDayStart(now, tz) : now;
   const endOfTomorrow = new Date(now.getTime() + 2 * DAY);
   const [newLeads, untouched, hot, dueToday, overdue, arrivals, approvals, failed, payments, overdueDues] = await Promise.all([
     prisma.lead.count({ where: { deletedAt: null, isDemo: false, createdAt: { gte: since } } }),
@@ -259,6 +320,7 @@ export async function buildDigest(kind: "morning" | "evening", now = new Date())
     prisma.payment.count({ where: { direction: "RECEIVED", status: "PROCESSED", receivedAt: { gte: since } } }),
     prisma.paymentDue.count({ where: { status: { in: ["OPEN", "PARTIALLY_PAID"] }, dueDate: { lt: now } } }),
   ]);
+  const leadReport = await buildLeadReport(reportFrom, reportTo, tz);
   const lines = kind === "morning"
     ? [
         { label: "New leads in the last 24 hours", value: newLeads, link: "/leads" },
@@ -280,8 +342,9 @@ export async function buildDigest(kind: "morning" | "evening", now = new Date())
         { label: "Visits tomorrow", value: arrivals, link: "/arrivals" },
       ];
   const title = kind === "morning" ? "Good morning – today at LWE" : "End of day – LWE summary";
-  const text = `${title}\n\n${lines.map((l) => `• ${l.label}: ${l.value}`).join("\n")}\n\nOpen the CRM for details.`;
-  return { kind, title, lines, text };
+  const heading = `${kind === "morning" ? "Yesterday's new leads" : "Today's new leads"} (${leadReport.day})`;
+  const text = `${title}\n\n${lines.map((l) => `• ${l.label}: ${l.value}`).join("\n")}\n\n${leadReportText(leadReport, heading)}\n\nOpen the CRM for details.`;
+  return { kind, title, lines, leadReport, text };
 }
 
 /** Recipients: those chosen in settings, else everyone who assigns leads (managers). */
@@ -306,6 +369,8 @@ export async function sendDigest(kind: "morning" | "evening", runKey: string, jo
   const digest = await buildDigest(kind);
   const recipients = await digestRecipients();
   const channels = cfg.digest.channels;
+  const staffEmails = new Set(recipients.map((u) => u.email?.toLowerCase()).filter(Boolean));
+  const extraEmails = cfg.digest.extraEmails.filter((e) => !staffEmails.has(e));
   const emailOk = channels.includes("EMAIL") && (await isConnected("GMAIL"));
   let inApp = 0;
   let emails = 0;
@@ -316,8 +381,13 @@ export async function sendDigest(kind: "morning" | "evening", runKey: string, jo
       try { await sendStaffEmail(u.email, digest.title, digest.text); emails++; } catch (e) { failures.push((e as Error).message.slice(0, 120)); }
     }
   }
-  const notes = [channels.includes("EMAIL") && !emailOk ? "email skipped: Gmail is not connected" : null, channels.includes("WHATSAPP") ? "WhatsApp digest is not available (it needs an approved Meta template); sent in-app/email instead" : null].filter(Boolean);
-  await recordRun({ key: runKey, jobId, trigger: "SCHEDULED_DAILY", entityType: "System", entityId: `digest:${kind}`, status: failures.length && !inApp && !emails ? "FAILED" : "SUCCESS", summary: `${kind === "morning" ? "Morning" : "Evening"} digest: ${inApp} in-app, ${emails} email`, details: { notes, failures: failures.slice(0, 5), lines: digest.lines } });
+  // Extra addresses get the email whatever "Send by" says: they have no CRM login to see it in-app.
+  const gmailOk = extraEmails.length > 0 && (emailOk || (await isConnected("GMAIL")));
+  for (const to of gmailOk ? extraEmails : []) {
+    try { await sendStaffEmail(to, digest.title, digest.text); emails++; } catch (e) { failures.push((e as Error).message.slice(0, 120)); }
+  }
+  const notes = [(channels.includes("EMAIL") || extraEmails.length) && !emailOk && !gmailOk ? "email skipped: Gmail is not connected" : null, channels.includes("WHATSAPP") ? "WhatsApp digest is not available (it needs an approved Meta template); sent in-app/email instead" : null].filter(Boolean);
+  await recordRun({ key: runKey, jobId, trigger: "SCHEDULED_DAILY", entityType: "System", entityId: `digest:${kind}`, status: failures.length && !inApp && !emails ? "FAILED" : "SUCCESS", summary: `${kind === "morning" ? "Morning" : "Evening"} digest: ${inApp} in-app, ${emails} email`, details: { notes, failures: failures.slice(0, 5), lines: digest.lines, leads: { total: digest.leadReport.total, bySource: digest.leadReport.bySource, byStatus: digest.leadReport.byStatus } } });
   return { ...digest, recipients: recipients.length, inApp, emails, notes };
 }
 

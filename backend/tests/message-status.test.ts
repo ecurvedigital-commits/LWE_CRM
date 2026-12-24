@@ -1,7 +1,9 @@
+import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "../src/config/prisma.js";
 import { realtime } from "../src/realtime/socket.js";
 import { applyStatusUpdates } from "../src/services/integration.service.js";
+import { app, userWithToken } from "./helpers.js";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 let conversationId = "";
@@ -40,5 +42,28 @@ describe("WhatsApp delivery ticks", () => {
     expect(await status()).toBe("READ");
     expect(spy).not.toHaveBeenCalled();
     spy.mockRestore();
+  });
+});
+
+describe("deleting failed messages", () => {
+  it("deletes one or all undelivered messages, never received or delivered ones", async () => {
+    const admin = await userWithToken("ADMIN");
+    const make = (data: { direction: "OUTBOUND" | "INBOUND"; status: "FAILED" | "SENT" | "RECEIVED"; body: string }) => prisma.message.create({ data: { conversationId, ...data, errorMessage: data.status === "FAILED" ? "(#10) test" : null } });
+    const f1 = await make({ direction: "OUTBOUND", status: "FAILED", body: "fail one" });
+    await make({ direction: "OUTBOUND", status: "FAILED", body: "fail two" });
+    const sent = await make({ direction: "OUTBOUND", status: "SENT", body: "delivered" });
+    const inbound = await make({ direction: "INBOUND", status: "RECEIVED", body: "patient" });
+
+    expect((await request(app).delete(`/api/conversations/${conversationId}/messages/${sent.id}`).set(admin.auth)).status).toBe(404);
+    expect((await request(app).delete(`/api/conversations/${conversationId}/messages/${inbound.id}`).set(admin.auth)).status).toBe(404);
+
+    const one = await request(app).delete(`/api/conversations/${conversationId}/messages/${f1.id}`).set(admin.auth);
+    expect(one.status).toBe(200);
+    expect(one.body.data.deleted).toBe(1);
+    const all = await request(app).delete(`/api/conversations/${conversationId}/messages/failed`).set(admin.auth);
+    expect(all.body.data.deleted).toBe(1);
+    expect(await prisma.message.count({ where: { conversationId, status: "FAILED" } })).toBe(0);
+    expect(await prisma.message.count({ where: { id: { in: [sent.id, inbound.id] } } })).toBe(2);
+    expect(await prisma.auditLog.count({ where: { action: "conversation.failed_messages.delete", entityId: conversationId } })).toBe(2);
   });
 });

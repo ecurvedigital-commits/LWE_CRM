@@ -124,6 +124,8 @@ export const automationConfigSchema = z.object({
     eveningEnabled: z.boolean().default(true),
     eveningTime: time.default("20:00"),
     recipientUserIds: z.array(z.string()).max(50).default([]),
+    /** Extra addresses (e.g. the owner's personal email) that get the email digest even without a CRM login. */
+    extraEmails: z.array(z.string().trim().toLowerCase().email()).max(20).default([]),
     channels: z.array(z.enum(["EMAIL", "WHATSAPP", "IN_APP"])).default(["EMAIL", "IN_APP"]),
   }).default({}),
 });

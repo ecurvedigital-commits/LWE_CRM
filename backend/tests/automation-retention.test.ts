@@ -7,7 +7,7 @@ import { uploadDir } from "../src/middleware/upload.js";
 import { flushAutomationEvents } from "../src/services/automation/index.js";
 import { clearAutomationSettingsCache, updateAutomationSettings } from "../src/services/automation/settings.js";
 import { invalidateRules } from "../src/services/automation/rules.js";
-import { scanFeedback, scanWishes } from "../src/services/automation/workflows/retention.js";
+import { buildDigest, scanFeedback, scanWishes, sendDigest } from "../src/services/automation/workflows/retention.js";
 import { zonedParts } from "../src/services/automation/conditions.js";
 import { updateAiSettings } from "../src/services/ai-settings.service.js";
 import { processInboundMessage } from "../src/services/integration.service.js";
@@ -184,6 +184,31 @@ describe("digest", () => {
     expect(res.body.data.inApp).toBeGreaterThan(0);
     expect(await prisma.notification.count({ where: { userId: admin.user.id, type: "automation.digest" } })).toBeGreaterThan(0);
     await request(app).post("/api/automations/digest/send-now").set(exec.auth).send({ kind: "evening" }).expect(403);
+  });
+
+  it("lists today's leads by source and status, and emails the owner's extra address", async () => {
+    const r = await processInboundMessage({ channel: "WHATSAPP", externalEventId: `wamid.${uid()}`, threadId: phoneNo(), contactName: "Digest Patient", contactHandle: `+${phoneNo()}`, phone: `+${phoneNo()}`, body: "Hi", timestamp: new Date() });
+    const lead = await prisma.lead.findUniqueOrThrow({ where: { id: (await prisma.conversation.findUniqueOrThrow({ where: { id: r.conversationId! } })).leadId! } });
+
+    const d = await buildDigest("evening");
+    expect(d.leadReport.total).toBeGreaterThanOrEqual(1);
+    expect(d.leadReport.leads.map((l) => l.code)).toContain(lead.code);
+    expect(d.leadReport.bySource.reduce((n, s) => n + s.value, 0)).toBe(d.leadReport.total);
+    expect(d.leadReport.byStatus.reduce((n, s) => n + s.value, 0)).toBe(d.leadReport.total);
+    expect(d.text).toContain("Today's new leads");
+    expect(d.text).toContain(`${lead.code} · Digest Patient`);
+    // Yesterday's report in the morning does not include a lead created today.
+    expect((await buildDigest("morning")).leadReport.leads.map((l) => l.code)).not.toContain(lead.code);
+
+    await expect(updateAutomationSettings({ digest: { extraEmails: ["not-an-email"] } }, admin.user.id)).rejects.toThrow();
+    await updateAutomationSettings({ digest: { extraEmails: ["Owner@Example.com"], channels: ["IN_APP"] } }, admin.user.id);
+    try {
+      const out = await sendDigest("evening", `test:digest:${uid()}`);
+      // Gmail is not connected in tests, so the owner email is skipped and the reason is recorded.
+      expect(out.notes).toContain("email skipped: Gmail is not connected");
+    } finally {
+      await updateAutomationSettings({ digest: { extraEmails: [], channels: ["EMAIL", "IN_APP"] } }, admin.user.id);
+    }
   });
 });
 
