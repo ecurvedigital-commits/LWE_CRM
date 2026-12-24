@@ -565,21 +565,47 @@ export async function processInboundLead(l: InboundLead, opts: { silent?: boolea
   return { duplicate: false, leadId: lead.id, updated: false };
 }
 
+// Meta does not deliver status webhooks in order (a late "sent" can arrive after "delivered"), so a status only moves forward.
+const EARLIER_STATUSES: Record<StatusUpdate["status"], ("QUEUED" | "SENT" | "DELIVERED" | "FAILED")[]> = {
+  SENT: ["QUEUED"],
+  DELIVERED: ["QUEUED", "SENT", "FAILED"],
+  READ: ["QUEUED", "SENT", "DELIVERED", "FAILED"],
+  FAILED: ["QUEUED", "SENT"],
+};
+
 export async function applyStatusUpdates(updates: StatusUpdate[]) {
+  const changed = new Set<string>();
   for (const u of updates) {
     if (u.externalId) {
-      await prisma.message.updateMany({
-        where: { externalId: u.externalId, direction: "OUTBOUND", ...(u.channel ? { conversation: { channel: u.channel } } : {}) },
-        data: { status: u.status, ...(u.error ? { errorMessage: u.error } : {}), ...(u.status === "READ" ? { readAt: new Date() } : {}) },
+      const targets = await prisma.message.findMany({
+        where: { externalId: u.externalId, direction: "OUTBOUND", status: { in: EARLIER_STATUSES[u.status] }, ...(u.channel ? { conversation: { channel: u.channel } } : {}) },
+        select: { id: true, conversationId: true },
       });
+      if (targets.length) {
+        await prisma.message.updateMany({
+          where: { id: { in: targets.map((t) => t.id) } },
+          data: {
+            status: u.status,
+            ...(u.status === "FAILED" ? { errorMessage: u.error ?? "Not delivered" } : u.status === "DELIVERED" || u.status === "READ" ? { errorMessage: null } : {}),
+            ...(u.status === "READ" ? { readAt: new Date() } : {}),
+          },
+        });
+        targets.forEach((t) => changed.add(t.conversationId));
+      }
     }
     if (u.threadId && ["FACEBOOK", "INSTAGRAM"].includes(u.channel ?? "") && u.status === "READ" && u.timestamp) {
-      await prisma.message.updateMany({
-        where: { conversation: { channel: u.channel, externalThreadId: u.threadId }, direction: "OUTBOUND", createdAt: { lte: u.timestamp }, status: { in: ["SENT", "DELIVERED"] } },
-        data: { status: "READ", readAt: new Date() },
-      });
+      const where = { conversation: { channel: u.channel, externalThreadId: u.threadId }, direction: "OUTBOUND" as const, createdAt: { lte: u.timestamp }, status: { in: ["SENT" as const, "DELIVERED" as const] } };
+      const targets = await prisma.message.findMany({ where, select: { conversationId: true }, distinct: ["conversationId"] });
+      if (targets.length) {
+        await prisma.message.updateMany({ where, data: { status: "READ", readAt: new Date() } });
+        targets.forEach((t) => changed.add(t.conversationId));
+      }
     }
   }
+  // Refresh the open chat so the ticks change without a page reload.
+  if (!changed.size) return;
+  const convs = await prisma.conversation.findMany({ where: { id: { in: [...changed] } }, select: { id: true, assignedToId: true, lead: { select: { ownerId: true } } } });
+  for (const c of convs) realtime.conversationEvent("conversation:updated", { id: c.id, assignedToId: c.assignedToId, leadOwnerId: c.lead?.ownerId }, { messageStatus: true });
 }
 
 /** Runs a handler for a logged event, recording success / failure for retry. */
