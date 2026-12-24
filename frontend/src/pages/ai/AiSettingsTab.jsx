@@ -67,6 +67,47 @@ function ApiKeyCard({ settings, onChange }) {
   );
 }
 
+const LEAD_MODES = {
+  DRAFT: { label: "Draft", hint: "The AI writes a reply and a person approves it before it is sent." },
+  AUTO: { label: "Auto", hint: "Simple replies (greetings, general questions, follow-up answers) are sent at once. Medical, price and unclear messages still go to a person." },
+  OFF: { label: "Off", hint: "The AI does not reply to new leads." },
+};
+
+/** Which AI reply mode new leads start with, plus a one-off switch for leads that are already open. */
+function LeadModeRow({ settings, saving, patch }) {
+  const toast = useToast();
+  const [confirm, setConfirm] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const mode = settings.defaultLeadAiMode ?? "DRAFT";
+  const apply = async () => {
+    setApplying(true);
+    try {
+      const r = await api.post("/ai/settings/apply-lead-mode", { mode });
+      toast.success(r.updated ? `${r.updated} open lead${r.updated === 1 ? "" : "s"} switched to ${LEAD_MODES[mode].label}.` : "All open leads already use this mode.");
+    } catch (err) { toast.error(err); } finally { setApplying(false); setConfirm(false); }
+  };
+  return (
+    <div className="space-y-2 rounded-xl border border-slate-200 p-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold text-slate-800">AI replies for new leads</p>
+          <p className="text-xs text-slate-500">{LEAD_MODES[mode].hint} You can still change it on each lead.</p>
+        </div>
+        <div className="flex gap-1" role="group" aria-label="AI replies for new leads">
+          {Object.entries(LEAD_MODES).map(([k, m]) => (
+            <Button key={k} size="sm" variant={mode === k ? "solid" : "secondary"} aria-pressed={mode === k} disabled={saving || mode === k}
+              onClick={() => patch({ defaultLeadAiMode: k }, `New leads now start in ${m.label} mode.`)}>{m.label}</Button>
+          ))}
+        </div>
+      </div>
+      {mode === "AUTO" && settings.dryRun && <p className="text-xs font-semibold text-amber-700">Dry-run is on, so automatic replies are only recorded, not sent.</p>}
+      <Button size="sm" variant="ghost" loading={applying} onClick={() => setConfirm(true)}>Apply to open leads too</Button>
+      <ConfirmDialog open={confirm} title={`Switch all open leads to ${LEAD_MODES[mode].label}?`} confirmLabel="Switch" onClose={() => setConfirm(false)} onConfirm={apply}
+        message="Every open lead changes to this AI reply mode. Leads someone turned Off stay Off, and closed or opted-out leads are not changed." />
+    </div>
+  );
+}
+
 function AutomationCard({ settings, onChange }) {
   const toast = useToast();
   const [f, setF] = useState(settings);
@@ -89,6 +130,7 @@ function AutomationCard({ settings, onChange }) {
           <div><p className="text-sm font-semibold text-slate-800">Pause everything</p><p className="text-xs text-slate-500">Stops all AI replies, automatic follow-ups and status changes at once. Queued messages wait until you resume.</p></div>
           <Button size="sm" variant={settings.globalPause ? "danger" : "secondary"} icon={PauseCircle} disabled={saving} onClick={() => patch({ globalPause: !settings.globalPause }, settings.globalPause ? "AI resumed." : "AI paused.")}>{settings.globalPause ? "Paused" : "Running"}</Button>
         </div>
+        <LeadModeRow settings={settings} saving={saving} patch={patch} />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Reply & template model"><Input value={f.replyModel ?? ""} onChange={(e) => setF((s) => ({ ...s, replyModel: e.target.value }))} /></Field>
           <Field label="Classification & summary model"><Input value={f.classifyModel ?? ""} onChange={(e) => setF((s) => ({ ...s, classifyModel: e.target.value }))} /></Field>

@@ -8,6 +8,7 @@ export const aiRoutes = Router();
 aiRoutes.get("/status", requirePermission("ai.manage"), c.status);
 aiRoutes.get("/settings", requirePermission("ai.read"), c.getSettings);
 aiRoutes.patch("/settings", requirePermission("ai.manage"), validate({ body: c.updateSettingsSchema }), c.updateSettings);
+aiRoutes.post("/settings/apply-lead-mode", requirePermission("ai.manage"), validate({ body: c.applyLeadModeSchema }), c.applyLeadMode);
 aiRoutes.get("/jobs", requirePermission("ai.manage"), validate({ query: c.listJobsSchema }), c.listJobs);
 aiRoutes.post("/jobs/:id/resolve", requirePermission("ai.manage"), validate({ params: idParam, body: c.resolveJobSchema }), c.resolve);
 

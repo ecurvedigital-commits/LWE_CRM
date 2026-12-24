@@ -896,23 +896,25 @@ model Job {
 
 /// Single row (id "default"): workspace-wide AI switches.
 model AiSettings {
-  id              String    @id @default("default")
+  id                String    @id @default("default")
   /// Stops every AI reply, automatic send and follow-up at once.
-  globalPause     Boolean   @default(false)
+  globalPause       Boolean   @default(false)
   /// Run the whole pipeline but send nothing to patients; outgoing messages are only logged.
-  dryRun          Boolean   @default(true)
+  dryRun            Boolean   @default(true)
   /// Claude API key entered in Settings › AI Assistant, AES-256-GCM encrypted. Never returned by the API.
-  apiKeyEncrypted String?
-  apiKeyLast4     String?
-  apiKeyUpdatedAt DateTime?
+  apiKeyEncrypted   String?
+  apiKeyLast4       String?
+  apiKeyUpdatedAt   DateTime?
   /// Optional overrides of AI_REPLY_MODEL / AI_CLASSIFY_MODEL.
-  replyModel      String?
-  classifyModel   String?
+  replyModel        String?
+  classifyModel     String?
   /// Automatic messages go out only between these hours in the patient's time zone (24h clock, end exclusive).
-  sendWindowStart Int       @default(10)
-  sendWindowEnd   Int       @default(19)
-  updatedById     String?
-  updatedAt       DateTime  @updatedAt
+  sendWindowStart   Int       @default(10)
+  sendWindowEnd     Int       @default(19)
+  /// AI reply mode new leads start with: DRAFT (a person approves each reply) or AUTO (low-risk replies are sent by themselves).
+  defaultLeadAiMode AiMode    @default(DRAFT)
+  updatedById       String?
+  updatedAt         DateTime  @updatedAt
 }
 
 enum AiDraftStatus {

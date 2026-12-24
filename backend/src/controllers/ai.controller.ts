@@ -7,7 +7,7 @@ import { can } from "../middleware/auth.js";
 import { reviewDraft } from "../services/ai-assistant.service.js";
 import { aiConfigured, checkAiConnection, saveApiKey } from "../services/ai-client.service.js";
 import { aiDashboard, leadAiTimeline, listOnboarded, planOnboarding } from "../services/ai-ops.service.js";
-import { getAiSettings, updateAiSettings } from "../services/ai-settings.service.js";
+import { applyAiModeToOpenLeads, getAiSettings, updateAiSettings } from "../services/ai-settings.service.js";
 import { audit } from "../services/audit.service.js";
 import { setConsent } from "../services/consent.service.js";
 import { ensureDefaultRules, listRules, replaceRules } from "../services/followup-engine.service.js";
@@ -31,6 +31,7 @@ export const updateSettingsSchema = z
   .object({
     globalPause: z.boolean().optional(), dryRun: z.boolean().optional(), replyModel: modelName, classifyModel: modelName,
     sendWindowStart: z.number().int().min(0).max(23).optional(), sendWindowEnd: z.number().int().min(1).max(24).optional(),
+    defaultLeadAiMode: z.enum(["DRAFT", "AUTO", "OFF"]).optional(),
   })
   .strict()
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");
@@ -39,8 +40,18 @@ export async function updateSettings(req: Request, res: Response) {
   const patch = res.locals.body as z.infer<typeof updateSettingsSchema>;
   const before = await getAiSettings();
   const after = await updateAiSettings(patch, req.user!.id);
-  await audit(req, "ai.settings.update", "AiSettings", "default", { before: { globalPause: before.globalPause, dryRun: before.dryRun, replyModel: before.replyModel, classifyModel: before.classifyModel, sendWindowStart: before.sendWindowStart, sendWindowEnd: before.sendWindowEnd }, after: patch });
+  await audit(req, "ai.settings.update", "AiSettings", "default", { before: { globalPause: before.globalPause, dryRun: before.dryRun, replyModel: before.replyModel, classifyModel: before.classifyModel, sendWindowStart: before.sendWindowStart, sendWindowEnd: before.sendWindowEnd, defaultLeadAiMode: before.defaultLeadAiMode }, after: patch });
   ok(res, after);
+}
+
+export const applyLeadModeSchema = z.object({ mode: z.enum(["DRAFT", "AUTO", "OFF"]) }).strict();
+
+/** Switches all open leads to one AI reply mode (leads someone turned off stay off). */
+export async function applyLeadMode(req: Request, res: Response) {
+  const { mode } = res.locals.body as z.infer<typeof applyLeadModeSchema>;
+  const updated = await applyAiModeToOpenLeads(mode);
+  await audit(req, "ai.lead_mode.apply_open", "AiSettings", "default", { mode, updated });
+  ok(res, { mode, updated });
 }
 
 const JOB_STATUSES = ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "NEEDS_REVIEW", "CANCELLED"] as const;

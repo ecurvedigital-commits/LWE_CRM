@@ -195,6 +195,7 @@ export async function createLead(user: AuthUser | null, input: z.infer<typeof cr
     }
     const ownerId = input.ownerId === undefined ? (user && !can(user, "leads.read.all") ? user.id : null) : input.ownerId;
     const status = input.status ?? "NEW_LEAD";
+    const aiDefaults = await tx.aiSettings.findUnique({ where: { id: "default" }, select: { defaultLeadAiMode: true } });
     const lead = await tx.lead.create({
       data: {
         code: await nextCode(tx, "lead"),
@@ -213,6 +214,7 @@ export async function createLead(user: AuthUser | null, input: z.infer<typeof cr
         notes: input.notes,
         isDemo: input.isDemo ?? false,
         externalRef: input.externalRef,
+        aiMode: aiDefaults?.defaultLeadAiMode ?? "DRAFT",
       },
     });
     await logActivity(tx, lead.id, user?.id, "CREATED", reusedPatient ? "Lead created for existing patient" : "Lead created", { toStatus: status, metadata: { channel } });

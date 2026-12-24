@@ -212,6 +212,46 @@ describe("AI settings and access", () => {
     expect(await prisma.auditLog.count({ where: { action: "ai.settings.update" } })).toBeGreaterThanOrEqual(2);
   });
 
+  it("new leads start in the AI reply mode chosen in Settings, and it can be applied to open leads", async () => {
+    expect((await request(app).get("/api/ai/settings").set(admin.auth)).body.data.defaultLeadAiMode).toBe("DRAFT");
+    expect((await request(app).patch("/api/ai/settings").set(exec.auth).send({ defaultLeadAiMode: "AUTO" })).status).toBe(403);
+    expect((await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "FAST" })).status).toBe(422);
+
+    const phone = () => `9716${Math.floor(Math.random() * 1e8).toString().padStart(8, "0")}`;
+    const leadOf = async (p: string) => {
+      const r = await processInboundMessage(inbound(p, "Hello"));
+      const conv = await prisma.conversation.findUniqueOrThrow({ where: { id: r.conversationId! } });
+      return prisma.lead.findUniqueOrThrow({ where: { id: conv.leadId! } });
+    };
+    const before = await leadOf(phone());
+    expect(before.aiMode).toBe("DRAFT");
+    const off = await leadOf(phone());
+    await prisma.lead.update({ where: { id: off.id }, data: { aiMode: "OFF" } });
+    const closed = await leadOf(phone());
+    await prisma.lead.update({ where: { id: closed.id }, data: { status: "DROPPED" } });
+
+    try {
+      const set = await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "AUTO" });
+      expect(set.status).toBe(200);
+      expect(set.body.data.defaultLeadAiMode).toBe("AUTO");
+      expect((await leadOf(phone())).aiMode).toBe("AUTO");
+
+      expect((await request(app).post("/api/ai/settings/apply-lead-mode").set(exec.auth).send({ mode: "AUTO" })).status).toBe(403);
+      const applied = await request(app).post("/api/ai/settings/apply-lead-mode").set(admin.auth).send({ mode: "AUTO" });
+      expect(applied.status).toBe(200);
+      expect(applied.body.data.updated).toBeGreaterThanOrEqual(1);
+      const modes = await prisma.lead.findMany({ where: { id: { in: [before.id, off.id, closed.id] } }, select: { id: true, aiMode: true } });
+      const mode = (id: string) => modes.find((m) => m.id === id)!.aiMode;
+      expect(mode(before.id)).toBe("AUTO");
+      expect(mode(off.id)).toBe("OFF");
+      expect(mode(closed.id)).toBe("DRAFT");
+      expect(await prisma.auditLog.count({ where: { action: "ai.lead_mode.apply_open" } })).toBeGreaterThanOrEqual(1);
+    } finally {
+      await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "DRAFT" });
+      await prisma.lead.updateMany({ where: { aiMode: "AUTO" }, data: { aiMode: "DRAFT" } });
+    }
+  });
+
   it("adds permissions from a code update to the default roles at startup, keeping admin changes", async () => {
     const perm = await prisma.permission.findUniqueOrThrow({ where: { key: "ai.review" } });
     await prisma.rolePermission.deleteMany({ where: { permissionId: perm.id } });

@@ -1,6 +1,8 @@
 import { env } from "../config/env.js";
 import { prisma } from "../config/prisma.js";
+import type { AiMode } from "@prisma/client";
 import { ApiError } from "../utils/errors.js";
+import { CLOSED_LOST } from "./lead.service.js";
 
 /** Dry-run is forced on by AI_DRY_RUN=true in the server environment, whatever the admin setting says. */
 export const dryRunForcedByEnv = () => env.AI_DRY_RUN === "true";
@@ -24,6 +26,7 @@ export async function getAiSettings() {
     classifyModel: r.classifyModel || env.AI_CLASSIFY_MODEL,
     sendWindowStart: r.sendWindowStart,
     sendWindowEnd: r.sendWindowEnd,
+    defaultLeadAiMode: r.defaultLeadAiMode,
     updatedAt: r.updatedAt,
   };
 }
@@ -35,6 +38,7 @@ export type AiSettingsPatch = {
   classifyModel?: string | null;
   sendWindowStart?: number;
   sendWindowEnd?: number;
+  defaultLeadAiMode?: AiMode;
 };
 
 export async function updateAiSettings(patch: AiSettingsPatch, actorUserId: string) {
@@ -53,4 +57,26 @@ export async function updateAiSettings(patch: AiSettingsPatch, actorUserId: stri
 export async function automationState() {
   const s = await getAiSettings();
   return { paused: s.globalPause, dryRun: s.dryRun, window: { start: s.sendWindowStart, end: s.sendWindowEnd } };
+}
+
+/** The AI reply mode a new lead starts with. */
+export async function defaultLeadAiMode(): Promise<AiMode> {
+  const r = await prisma.aiSettings.findUnique({ where: { id: "default" }, select: { defaultLeadAiMode: true } });
+  return r?.defaultLeadAiMode ?? "DRAFT";
+}
+
+/**
+ * Switches every open lead to `mode`. Leads a person turned OFF stay off unless `mode` is OFF,
+ * and closed, finished, opted-out or deleted leads are left alone.
+ */
+export async function applyAiModeToOpenLeads(mode: AiMode) {
+  const r = await prisma.lead.updateMany({
+    where: {
+      deletedAt: null,
+      status: { notIn: [...CLOSED_LOST, "TREATMENT_DONE", "OPTED_OUT"] },
+      aiMode: mode === "OFF" ? { not: "OFF" } : { notIn: ["OFF", mode] },
+    },
+    data: { aiMode: mode },
+  });
+  return r.count;
 }
