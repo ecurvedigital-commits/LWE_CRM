@@ -18,6 +18,13 @@ const SECTIONS = [
   { key: "general", title: "General", subtitle: "Pause and dry run live in Settings › AI Assistant and stop all automated sending.", fields: [
     { path: "enabled", type: "toggle", label: "Automations are on" },
   ] },
+  { key: "leadAlert", title: "New-lead alerts", subtitle: "Every new lead is sent to the owner as soon as it arrives. Save before sending a test.", fields: [
+    { path: "leadAlert.enabled", type: "toggle", label: "Send an alert for every new lead" },
+    { path: "leadAlert.emails", type: "dates", label: "Email to", hint: "Comma separated. Leave empty to use the owner addresses in Team digest. Needs Gmail connected." },
+    { path: "leadAlert.whatsappNumbers", type: "dates", label: "WhatsApp to", hint: "Comma separated numbers. Sent from your connected business number." },
+    { path: "leadAlert.whatsappTemplate", type: "text", label: "Approved WhatsApp template name", hint: "Five values: name, phone, source, message, lead number. Without it, WhatsApp only delivers within 24 hours of the owner's last message to the business number." },
+    { path: "leadAlert.whatsappTemplateLanguage", type: "text", label: "Template language code", hint: "As shown in Meta, for example en or en_US" },
+  ] },
   { key: "officeHours", title: "Office hours", subtitle: "Used for off-hours tasks, escalation timing and when tasks are due.", fields: [
     { path: "officeHours.timezone", type: "text", label: "Time zone", hint: "For example Asia/Kolkata" },
     { path: "officeHours.days", type: "days", label: "Working days" },
@@ -189,9 +196,20 @@ function Section({ section, config, onSaved, canEdit, users }) {
     } catch (e) { toast.error(e); } finally { setSendingDigest(false); }
   };
 
+  const [testing, setTesting] = useState(false);
+  const testAlert = async () => {
+    setTesting(true);
+    try {
+      const results = await api.post("/automations/lead-alert/test");
+      if (!results.length) toast.error("Add an email address or WhatsApp number and save first.");
+      for (const r of results) r.ok ? toast.success(`Test sent to ${r.to}.`) : toast.error(`${r.to}: ${r.error}`);
+    } catch (e) { toast.error(e); } finally { setTesting(false); }
+  };
+
   return (
     <Card>
       <CardHeader title={section.title} subtitle={section.subtitle} actions={canEdit && <div className="flex gap-2">
+        {section.key === "leadAlert" && <Button size="sm" icon={Send} loading={testing} disabled={dirty} onClick={testAlert}>Send test</Button>}
         {section.key === "digest" && <Button size="sm" icon={Send} loading={sendingDigest} onClick={digestNow}>Send now</Button>}
         <Button size="sm" variant="primary" icon={Save} loading={saving} disabled={!dirty} onClick={save}>Save</Button>
       </div>} />

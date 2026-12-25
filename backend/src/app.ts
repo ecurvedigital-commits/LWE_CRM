@@ -33,7 +33,8 @@ export function createApp() {
         scriptSrc: ["'self'", "https://connect.facebook.net"],
         frameSrc: ["'self'", "https://www.facebook.com", "https://web.facebook.com", "https://business.facebook.com"],
         connectSrc: ["'self'", "https://graph.facebook.com", "https://www.facebook.com", "https://connect.facebook.net"],
-        imgSrc: ["'self'", "data:", "https://*.facebook.com", "https://*.fbcdn.net"],
+        // Emails in the inbox show their own pictures, which can be on any https site.
+        imgSrc: ["'self'", "data:", "https:"],
       },
     },
   }));

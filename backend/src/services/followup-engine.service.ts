@@ -86,6 +86,15 @@ export function dueReEngageRule(rules: RuleLike[], deadSince: Date, now: Date) {
     .sort((a, b) => b.dayOffset - a.dayOffset)[0] ?? null;
 }
 
+/** Leads whose patient chose when to hear from us (still to come, or just sent): no routine follow-up on top of it. */
+async function patientChoseTime(now: Date, leadId?: string) {
+  const rows = await prisma.followUp.findMany({
+    where: { source: "PATIENT", ...(leadId ? { leadId } : {}), OR: [{ status: "PENDING" }, { autoSentAt: { gte: new Date(now.getTime() - SEND_GRACE_MS) } }] },
+    select: { leadId: true },
+  });
+  return new Set(rows.map((r) => r.leadId));
+}
+
 // ───────────────────────── Planner ─────────────────────────
 
 /**
@@ -120,6 +129,7 @@ export async function planFollowUps(now = new Date()) {
   // A lead with an active treatment-plan follow-up sequence gets those messages instead (never two follow-ups a day).
   const planSequence = new Set((await prisma.job.findMany({ where: { type: "auto.tp_followup", status: { in: ["QUEUED", "RUNNING"] } }, select: { payload: true } }))
     .map((j) => (j.payload as { leadId?: string } | null)?.leadId).filter(Boolean) as string[]);
+  const chosen = await patientChoseTime(now);
   const leads = new Map((await prisma.lead.findMany({
     where: { id: { in: anchors.map((a) => a.leadId) } },
     select: { id: true, status: true, patientId: true, aiMode: true, aiPausedAt: true },
@@ -129,7 +139,7 @@ export async function planFollowUps(now = new Date()) {
     if (!lead || lead.aiMode === "OFF" || lead.aiPausedAt) continue;
     const { message, status } = dueNoReplyRules(rules, anchor, now, lead.status);
     const base = { leadId, patientId: lead.patientId, anchor: anchor.toISOString() };
-    if (message && !planSequence.has(leadId)) {
+    if (message && !planSequence.has(leadId) && !chosen.has(leadId)) {
       const r = await enqueueJob("fu.send", { ...base, ruleId: message.id, kind: message.kind, dayOffset: message.dayOffset }, { idempotencyKey: `fu:${leadId}:${anchor.getTime()}:NO_REPLY:${message.dayOffset}`, maxAttempts: 3 });
       if (r.created) queued++;
     }
@@ -182,6 +192,7 @@ async function stillDue(p: FuPayload, lead: NonNullable<Awaited<ReturnType<typeo
   }
   if (!CHASED_STATUSES.includes(lead.status)) return `lead is now ${STATUS_LABEL[lead.status]}`;
   if (p.anchor && (await repliedSince(lead.id, new Date(p.anchor)))) return "patient replied";
+  if (p.kind === "NO_REPLY" && (await patientChoseTime(new Date(), lead.id)).size) return "the patient chose when to be messaged";
   return null;
 }
 

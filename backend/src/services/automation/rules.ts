@@ -19,6 +19,7 @@ export type SystemRule = { key: string; name: string; description: string; trigg
 
 export const SYSTEM_RULES: SystemRule[] = [
   // Lead intake & sales
+  { key: "lead_alert", name: "New-lead alert to the owner", description: "Emails and WhatsApps every new lead to the addresses and numbers in Automations › Settings as soon as it arrives.", trigger: "LEAD_CREATED" },
   { key: "welcome", name: "Instant first response", description: "Replies to a new enquiry within seconds on the channel the patient used, unless the AI has already answered.", trigger: "LEAD_CREATED" },
   { key: "off_hours", name: "Off-hours morning task", description: "A message outside office hours or on a holiday creates a call task for the next office morning. The patient is not told the team is offline.", trigger: "MESSAGE_RECEIVED" },
   { key: "status_tasks", name: "Tasks on status change", description: "Creates the next task for the lead owner when the lead moves stage (e.g. Reports Pending → collect reports).", trigger: "LEAD_STATUS_CHANGED" },

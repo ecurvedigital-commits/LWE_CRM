@@ -76,6 +76,7 @@ apiRouter.patch("/hospital-requests/:id", requirePermission("leads.update"), val
 apiRouter.post("/hospital-requests/:id/send", requirePermission("leads.update"), validate({ params: idParam }), care.sendHospitalRequestHandler);
 apiRouter.post("/hospital-requests/:id/cancel", requirePermission("leads.update"), validate({ params: idParam }), care.cancelHospitalRequest);
 apiRouter.post("/automations/digest/send-now", requirePermission("automation.manage"), validate({ body: automation.digestSchema }), automation.digestSendNow);
+apiRouter.post("/automations/lead-alert/test", requirePermission("automation.manage"), automation.leadAlertTest);
 apiRouter.post("/documents/:id/ai-parse", requirePermission("documents.read"), requirePermission("ai.review"), validate({ params: idParam }), automation.aiParseDocument);
 apiRouter.post("/conversations/:id/messages/:messageId/ai-parse", requirePermission("inbox.reply"), requirePermission("ai.review"), validate({ params: z.object({ id: z.string().min(1), messageId: z.string().min(1) }), body: automation.messageParseSchema }), automation.aiParseMessage);
 apiRouter.get("/leads/:id/feedback", requirePermission("leads.read.all", "leads.read.own"), validate({ params: idParam }), automation.leadFeedback);

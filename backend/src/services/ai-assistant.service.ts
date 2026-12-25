@@ -14,6 +14,10 @@ import { contextMessage, knowledgeBase, leadContext } from "./ai-context.service
 import { automationState } from "./ai-settings.service.js";
 import { messagingDecision } from "./consent.service.js";
 import { fillMissingName, sendViaChannel } from "./integration.service.js";
+import { PATIENT_REQUEST } from "./followup-message.service.js";
+import { localDateKey, zonedParts, zonedToUtc } from "./automation/conditions.js";
+import { getAutomationSettings } from "./automation/settings.js";
+import { nextSendTime, patientTimeZone } from "../utils/timezone.js";
 import { DeferJobError, PermanentJobError, UncertainOutcomeError, enqueueJob, registerJobHandler } from "./job-queue.service.js";
 import { changeStatus, logActivity, syncNextFollowUp } from "./lead.service.js";
 import { notify, notifyPermissionHolders } from "./notification.service.js";
@@ -196,6 +200,12 @@ const TaskInput = z.object({
   due_in_hours: z.number().int().min(0).max(24 * 30),
 }).strict();
 const StageInput = z.object({ stage: z.enum(PIPELINE_STAGES.map((s) => s.key) as [string, ...string[]]), reason: z.string().trim().min(3).max(300) }).strict();
+const ScheduleInput = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD"),
+  time: z.string().regex(/^(([01]\d|2[0-3]):[0-5]\d)?$/, "time must be HH:MM or empty"),
+  message: z.string().trim().min(3).max(1000),
+}).strict();
+const CancelInput = z.object({ reason: z.string().trim().min(3).max(300) }).strict();
 const HandoffInput = z.object({ reason: z.string().trim().min(3).max(300) }).strict();
 const ReplyInput = z.object({
   body: z.string().trim().min(1).max(3000),
@@ -217,6 +227,20 @@ const DRAFT_TOOLS: Anthropic.Beta.BetaTool[] = [
     input_schema: obj({ stage: { type: "string", enum: PIPELINE_STAGES.map((s) => s.key) }, reason: { type: "string" } }),
   },
   {
+    name: "schedule_message", strict: true,
+    description: "Schedule one message to the patient for later. Use it when the patient asks to be messaged or contacted in writing at a later time ('message me after 2 days', 'write to me on Monday', 'do din baad message karna'). It is sent automatically at that time. Calling it again replaces the earlier one. For a phone call at a later time use create_task with CALL_PATIENT instead.",
+    input_schema: obj({
+      date: { type: "string", description: "YYYY-MM-DD in the patient's time zone, worked out from the current time given. For a range such as 'in 2-3 days' use the earlier day; if they only say 'later' or 'in a few days', use 3 days from now." },
+      time: { type: "string", description: "HH:MM (24-hour) if the patient named a time of day, otherwise an empty string" },
+      message: { type: "string", description: "The message to send then, in the patient's language: greet them, say you are writing as they asked, and pick up what was being discussed" },
+    }),
+  },
+  {
+    name: "cancel_scheduled_message", strict: true,
+    description: "Cancel the scheduled message shown under 'Scheduled message', only if the patient says they no longer want it.",
+    input_schema: obj({ reason: { type: "string" } }),
+  },
+  {
     name: "request_handoff", strict: true,
     description: "Hand the conversation to a person: symptoms, emergencies, complaints, payment disputes, medical questions, or when you are unsure.",
     input_schema: obj({ reason: { type: "string" } }),
@@ -231,7 +255,7 @@ const DRAFT_TOOLS: Anthropic.Beta.BetaTool[] = [
 const DRAFT_SYSTEM = `You draft WhatsApp/email replies for the patient care team of a medical tourism company in India that helps international patients.
 Write in the patient's language (the language of their latest message), warmly and briefly (under 120 words), like a helpful coordinator. Ask at most one question per reply. When details are missing, ask for them one at a time in this order: their name (only if patient_first_name is unknown), treatment needed, country, medical reports, preferred travel date.
 ${SAFETY_RULES}
-Process: call create_task for concrete next steps (no duplicates), propose_stage_change if the stage clearly changed, request_handoff if a person must take over, and finally call submit_reply exactly once.
+Process: call create_task for concrete next steps (no duplicates), propose_stage_change if the stage clearly changed, schedule_message if the patient asks to be messaged at a later time (then confirm that day briefly in the reply and do not press them with more questions), request_handoff if a person must take over, and finally call submit_reply exactly once.
 risk_level: LOW = greeting, question or simple factual reply; MEDIUM = other ordinary replies, e.g. thanking for reports or saying a team member will confirm a price or date; HIGH = sensitive (medical judgement, payment disputes, complaints) or anything a coordinator must check before it is sent. LOW and MEDIUM replies may be sent without review.
 If the latest message is only a placeholder in square brackets, you cannot see its content: say so politely and ask the patient to describe it or send it as text, a photo or a PDF. Files marked [attached] were received: thank the patient for them, never comment on their content.
 If the first name is unknown, greet without a name. Never say the team is offline or closed.
@@ -248,7 +272,10 @@ export async function draftReply(input: { leadId: string; conversationId: string
   const analysis = input.analysisId ? await prisma.aiAnalysis.findUnique({ where: { id: input.analysisId } }) : null;
   const task = input.instruction
     ?? `Draft the next reply to the patient.${analysis ? ` Reading of their latest message: intent ${analysis.intent}, urgency ${analysis.urgency}, language ${analysis.language}.` : ""}`;
-  const messages: Anthropic.Beta.BetaMessageParam[] = [contextMessage({ profile, transcript, kb, catalogue, task })];
+  const timing = await patientTiming(lead.id);
+  const messages: Anthropic.Beta.BetaMessageParam[] = [contextMessage({ profile, transcript, kb, catalogue, task: `${task}\n${timing.note}` })];
+  // Without a person's approval only where the AI may also answer by itself; otherwise it becomes a reminder for staff.
+  const mayAutoSchedule = !(analysis && needsPerson(analysis)) && (await mayAutoReply(lead, input.conversationId));
 
   const actions: { type: string; [k: string]: unknown }[] = [];
   let reply: z.infer<typeof ReplyInput> | null = null;
@@ -267,7 +294,7 @@ export async function draftReply(input: { leadId: string; conversationId: string
     const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
     for (const call of calls) {
       // Every tool input is validated here, on the server, before anything happens.
-      const result = await runDraftTool(call, lead, ids, actions);
+      const result = await runDraftTool(call, lead, ids, actions, { conversationId: input.conversationId, tz: timing.tz, autoSend: mayAutoSchedule });
       if (result.reply) reply = result.reply;
       if (result.handoff) handoff = result.handoff;
       results.push({ type: "tool_result", tool_use_id: call.id, content: result.text, ...(result.error ? { is_error: true } : {}) });
@@ -303,9 +330,54 @@ export async function draftReply(input: { leadId: string; conversationId: string
 
 type LeadWithPatient = Awaited<ReturnType<typeof leadContext>>["lead"];
 
+/** The patient's time zone (the office's when their country is unknown), the time there now, and any message already scheduled. */
+async function patientTiming(leadId: string) {
+  const { patient } = await prisma.lead.findUniqueOrThrow({ where: { id: leadId }, select: { patient: { select: { timezone: true, country: true } } } });
+  const tz = patient.timezone || patient.country ? patientTimeZone(patient) : (await getAutomationSettings()).officeHours.timezone;
+  const show = (d: Date) => `${new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "long" }).format(d)} ${localDateKey(d, tz)} ${new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d)}`;
+  const pending = await pendingRequest(leadId);
+  return { tz, note: `Current time for the patient: ${show(new Date())} (${tz}). Scheduled message: ${pending ? show(pending.dueAt) : "none"}.` };
+}
+const pendingRequest = (leadId: string) => prisma.followUp.findFirst({ where: { leadId, status: "PENDING", source: PATIENT_REQUEST }, orderBy: { dueAt: "asc" } });
+
+type ScheduleContext = { conversationId: string; tz: string; autoSend: boolean };
+const MAX_SCHEDULE_DAYS = 90;
+
+/** Saves (or moves) the message the patient asked to receive later. Returns when it is due, or why it was refused. */
+async function scheduleRequestedMessage(lead: LeadWithPatient, q: z.infer<typeof ScheduleInput>, ctx: ScheduleContext) {
+  const now = new Date();
+  let dueAt: Date;
+  if (q.time) dueAt = zonedToUtc(q.date, Number(q.time.slice(0, 2)) * 60 + Number(q.time.slice(3)), ctx.tz);
+  else {
+    // No time named: the same time of day, moved into the hours patients may be messaged.
+    const { window } = await automationState();
+    dueAt = nextSendTime(zonedToUtc(q.date, zonedParts(now, ctx.tz).minutes, ctx.tz), ctx.tz, window.start, window.end);
+  }
+  if (Number.isNaN(dueAt.getTime()) || dueAt <= now) return { error: "That time is not in the future." };
+  if (dueAt.getTime() - now.getTime() > MAX_SCHEDULE_DAYS * 86_400_000) return { error: `Messages can be scheduled at most ${MAX_SCHEDULE_DAYS} days ahead. Create a task instead.` };
+
+  const conv = await prisma.conversation.findUniqueOrThrow({ where: { id: ctx.conversationId }, select: { channel: true, patient: { select: { phone: true, whatsappNumber: true } } } });
+  // Instagram and Messenger refuse messages after 24 hours, so use WhatsApp when we have the number.
+  const social = conv.channel === "INSTAGRAM" || conv.channel === "FACEBOOK";
+  const channel = social && (conv.patient?.whatsappNumber || conv.patient?.phone) ? "WHATSAPP" : conv.channel;
+  if (!["WHATSAPP", "GMAIL", "INSTAGRAM", "FACEBOOK"].includes(channel)) return { error: "Messages cannot be scheduled on this channel. Create a task instead." };
+  const data = {
+    dueAt, message: q.message, sendChannel: channel, autoSend: ctx.autoSend, type: channel === "WHATSAPP" ? "WHATSAPP" as const : channel === "GMAIL" ? "EMAIL" as const : "OTHER" as const,
+    title: "Message the patient as they asked", notes: "The patient asked to be messaged at this time (scheduled by the AI)", autoSendAttempts: 0, autoSendError: null, reminderSentAt: null,
+  };
+  const existing = await pendingRequest(lead.id);
+  const fu = existing
+    ? await prisma.followUp.update({ where: { id: existing.id }, data })
+    : await prisma.followUp.create({ data: { ...data, leadId: lead.id, assignedToId: lead.ownerId, source: PATIENT_REQUEST } });
+  await syncNextFollowUp(prisma, lead.id);
+  await logActivity(prisma, lead.id, null, "FOLLOWUP_SCHEDULED", `Patient asked to be messaged later: ${ctx.autoSend ? "automatic message" : "reminder for staff"} set for ${dueAt.toISOString()}`, { metadata: { ai: true, followUpId: fu.id, dueAt: dueAt.toISOString() } });
+  realtime.leadEvent("lead:updated", { id: lead.id, ownerId: lead.ownerId });
+  return { followUp: fu };
+}
+
 type ToolOutcome = { text: string; error?: boolean; reply: z.infer<typeof ReplyInput> | null; handoff: string | null };
 
-async function runDraftTool(call: Anthropic.Beta.BetaToolUseBlock, lead: LeadWithPatient, knowledgeIds: Set<string>, actions: { type: string; [k: string]: unknown }[]): Promise<ToolOutcome> {
+async function runDraftTool(call: Anthropic.Beta.BetaToolUseBlock, lead: LeadWithPatient, knowledgeIds: Set<string>, actions: { type: string; [k: string]: unknown }[], ctx: ScheduleContext): Promise<ToolOutcome> {
   const fail = (text: string): ToolOutcome => ({ text, error: true, reply: null, handoff: null });
   switch (call.name) {
     case "create_task": {
@@ -326,6 +398,24 @@ async function runDraftTool(call: Anthropic.Beta.BetaToolUseBlock, lead: LeadWit
       if (!p.success) return fail(`Invalid input: ${p.error.issues.map((i) => i.message).join("; ")}`);
       actions.push({ type: "stage_proposed", from: stageOf(lead.status).key, ...p.data });
       return { text: "Proposal recorded; staff will confirm it.", reply: null, handoff: null };
+    }
+    case "schedule_message": {
+      const p = ScheduleInput.safeParse(call.input);
+      if (!p.success) return fail(`Invalid input: ${p.error.issues.map((i) => i.message).join("; ")}`);
+      const r = await scheduleRequestedMessage(lead, p.data, ctx);
+      if (!r.followUp) return fail(r.error!);
+      actions.push({ type: "message_scheduled", followUpId: r.followUp.id, dueAt: r.followUp.dueAt.toISOString() });
+      return { text: `Scheduled for ${localDateKey(r.followUp.dueAt, ctx.tz)}. Confirm the day in your reply.`, reply: null, handoff: null };
+    }
+    case "cancel_scheduled_message": {
+      const p = CancelInput.safeParse(call.input);
+      if (!p.success) return fail("Invalid input: reason is required");
+      const pending = await pendingRequest(lead.id);
+      if (!pending) return { text: "Nothing is scheduled.", reply: null, handoff: null };
+      await prisma.followUp.update({ where: { id: pending.id }, data: { status: "CANCELLED", completedAt: new Date(), outcome: `Cancelled by the AI: ${p.data.reason}` } });
+      await syncNextFollowUp(prisma, lead.id);
+      actions.push({ type: "scheduled_message_cancelled", followUpId: pending.id });
+      return { text: "Cancelled.", reply: null, handoff: null };
     }
     case "request_handoff": {
       const p = HandoffInput.safeParse(call.input);

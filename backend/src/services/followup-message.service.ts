@@ -98,6 +98,10 @@ async function filesForSend(raw: unknown, target: { patientId: string; leadId: s
   return { outbound, refs };
 }
 
+const WHATSAPP_WINDOW_MS = 24 * 60 * 60_000;
+/** Follow-ups the patient asked for ("message me in two days"). A later reply does not cancel them. */
+export const PATIENT_REQUEST = "PATIENT";
+
 const CHANNEL_LABEL: Record<string, string> = { WHATSAPP: "WhatsApp", GMAIL: "Email", INSTAGRAM: "Instagram", FACEBOOK: "Facebook" };
 
 /**
@@ -121,13 +125,35 @@ export async function sendFollowUpMessage(followUpId: string, actorUserId: strin
     throw ApiError.badRequest(`Not sent: ${decision.reason.toLowerCase()}`);
   }
 
+  // Messages the AI scheduled at the patient's request follow the AI switches, unless a person sends them.
+  if (!actorUserId && fu.source === PATIENT_REQUEST) {
+    if (fu.lead.aiMode === "OFF" || fu.lead.aiPausedAt) {
+      const row = await prisma.followUp.update({ where: { id: fu.id }, data: { autoSend: false } });
+      return { ok: false as const, error: "Automation is off for this lead: left as a reminder for staff", followUp: row };
+    }
+    if ((await automationState()).dryRun) {
+      const row = await prisma.followUp.update({ where: { id: fu.id }, data: { status: "COMPLETED", completedAt: new Date(), outcome: "Recorded in dry-run (not sent)" } });
+      await logActivity(prisma, fu.leadId, null, "MESSAGE", `Message the patient asked for recorded in dry-run (not sent): ${(fu.message ?? "").slice(0, 120)}`, { metadata: { followUpId: fu.id, dryRun: true } });
+      await syncNextFollowUp(prisma, fu.leadId);
+      return { ok: true as const, followUp: row };
+    }
+  }
+
   const sender = actorUserId ?? fu.createdById ?? fu.assignedToId;
   const label = CHANNEL_LABEL[fu.sendChannel] ?? fu.sendChannel;
   try {
     const conv = await conversationForLead(fu.lead, fu.sendChannel, fu.assignedToId);
     let msg;
-    const template = fu.templateId ? await templateForFollowUp(fu.templateId) : null;
-    if (template && fu.sendChannel === "WHATSAPP" && template.template.metaStatus === "APPROVED" && template.template.metaTemplateName) {
+    let template = fu.templateId ? await templateForFollowUp(fu.templateId) : null;
+    const approved = (t: typeof template) => t?.template.metaStatus === "APPROVED" && !!t.template.metaTemplateName;
+    // Outside 24 hours WhatsApp accepts free text and files but never delivers them, so an automatic
+    // message must not be reported as sent. A person sending now decides for themselves, as in the inbox.
+    if (!actorUserId && fu.sendChannel === "WHATSAPP" && !approved(template) && (!conv.lastInboundAt || Date.now() - conv.lastInboundAt.getTime() > WHATSAPP_WINDOW_MS)) {
+      const { pickAutomationTemplate } = await import("./template.service.js");
+      template = fu.source === PATIENT_REQUEST ? await pickAutomationTemplate("requested_message", "WHATSAPP", fu.lead.patient.preferredLanguage, true) : null;
+      if (!template) throw new Error("The patient's last WhatsApp message is more than 24 hours old, so WhatsApp only allows a template approved by Meta. Use email, or approve a template in Templates.");
+    }
+    if (template && fu.sendChannel === "WHATSAPP" && approved(template)) {
       // A Meta-approved WhatsApp template also reaches patients outside the 24-hour window.
       const { sendTemplateToLead } = await import("./template.service.js");
       msg = await sendTemplateToLead(fu.lead, template, sender);

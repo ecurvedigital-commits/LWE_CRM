@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, FileText, Lock, MessageSquare, Paperclip, PenSquare, PhoneCall, RotateCw, Search, Send, Sparkles, StickyNote, Trash2, UserRound, X } from "lucide-react";
 import { Avatar, Badge, Button, Card, ConfirmDialog, cx, EmptyState, ErrorState, Field, Input, Modal, Select, Skeleton, Tabs, Textarea } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
+import EmailMessage from "./EmailMessage";
 import { MessageText } from "../../components/MessageText";
 import { LeadStatusBadge } from "../../components/StatusBadge";
 import { CHANNELS, DASHBOARD_CHANNELS } from "../../constants/crm";
@@ -419,11 +420,14 @@ function Thread({ id, onBack, onChanged }) {
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/60 px-4 py-5 scroll-thin sm:px-6">
+          {conv.channel === "GMAIL" && conv.subject && <h2 className="mb-4 break-words text-xl text-slate-900">{conv.subject}</h2>}
           {conv.isDemo && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-center text-xs text-amber-700">Demo conversation – sample data, not received from a real account.</p>}
           {loading && !messages ? <Skeleton className="h-40" /> : !messages?.length ? <EmptyState icon={MessageSquare} title="No messages yet" message="Start the conversation below." /> : messages.map((m, i) => (
             <div key={m.id}>
-              {(i === 0 || fmtDate(m.createdAt) !== fmtDate(messages[i - 1].createdAt)) && <p className="my-4 text-center text-[11px] font-semibold text-slate-400">{fmtDate(m.createdAt, { weekday: "short" })}</p>}
-              <MessageBubble m={m} channel={conv.channel} phone={conv.patient?.phone ?? conv.contactHandle} onFilled={(u) => { setMessages((ms) => ms.map((x) => (x.id === u.id ? { ...x, ...u } : x))); onChanged(); }} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined} />
+              {conv.channel !== "GMAIL" && (i === 0 || fmtDate(m.createdAt) !== fmtDate(messages[i - 1].createdAt)) && <p className="my-4 text-center text-[11px] font-semibold text-slate-400">{fmtDate(m.createdAt, { weekday: "short" })}</p>}
+              {conv.channel === "GMAIL" && m.kind === "EMAIL" ? <EmailMessage m={m} conv={conv} startOpen={i === messages.length - 1 || (m.direction === "INBOUND" && !m.readAt)} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined}
+                renderAttachment={(a, n) => <div key={n}><AttachmentItem a={a} channel="GMAIL" externalId={m.externalId} toast={toast} />{m.direction === "INBOUND" && can("ai.review") && a.providerMediaId && (isImage(a) || a.mimeType === "application/pdf") && <ReadWithAi m={m} index={n} a={a} toast={toast} />}</div>} />
+              : <MessageBubble m={m} channel={conv.channel} phone={conv.patient?.phone ?? conv.contactHandle} onFilled={(u) => { setMessages((ms) => ms.map((x) => (x.id === u.id ? { ...x, ...u } : x))); onChanged(); }} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined} />}
             </div>
           ))}
           {failedMessages.length > 0 && can("inbox.reply") && (

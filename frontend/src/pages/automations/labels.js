@@ -7,7 +7,7 @@ export const JOB_LABELS = {
   ai_extract: "AI details extraction", ai_score: "AI lead score", visit_checklist: "Visit checklist", pre_visit: "Pre-visit reminder",
   in_treatment_checkin: "In-treatment check-in", post_discharge: "Post-discharge check-in", payment_reminder: "Payment reminder",
   payment_receipt: "Payment receipt", invoice: "Invoice", refund_notice: "Refund notice", partner_alert: "Partner payment alert",
-  feedback: "Feedback request", referral: "Referral offer", wish: "Greeting", advisory: "Patient advisory", digest: "Team digest",
+  feedback: "Feedback request", referral: "Referral offer", wish: "Greeting", advisory: "Patient advisory", digest: "Team digest", lead_alert: "New-lead alert",
   hospital_request: "Hospital request",
 };
 export const jobLabel = (t) => JOB_LABELS[t] ?? humanize(t);

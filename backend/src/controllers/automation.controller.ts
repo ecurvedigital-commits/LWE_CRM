@@ -359,6 +359,13 @@ export async function digestSendNow(req: Request, res: Response) {
   ok(res, out);
 }
 
+export async function leadAlertTest(req: Request, res: Response) {
+  const { sendTestLeadAlert } = await import("../services/automation/workflows/lead-alert.js");
+  const results = await sendTestLeadAlert();
+  await audit(req, "automation.lead_alert_test", "System", "lead_alert", { recipients: results.length, failed: results.filter((r) => !r.ok).length });
+  ok(res, results);
+}
+
 export const messageParseSchema = z.object({ index: z.coerce.number().int().min(0).max(20).default(0) }).strict();
 
 export async function aiParseDocument(req: Request, res: Response) {

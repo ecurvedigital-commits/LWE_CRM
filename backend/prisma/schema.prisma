@@ -768,6 +768,8 @@ model Message {
   senderUser       User?            @relation(fields: [senderUserId], references: [id], onDelete: SetNull)
   errorMessage     String?
   readAt           DateTime?
+  /// Original email { html, subject, from, to, cc, attachments }, read from the mailbox when first opened.
+  email            Json?
   /// Set on messages sent by an automation ("auto:<key>", "fu", "ai"); used for rate caps and reports.
   automationSource String?
   createdAt        DateTime         @default(now())

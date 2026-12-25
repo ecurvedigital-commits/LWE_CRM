@@ -15,6 +15,8 @@ export const listFollowUpsSchema = z.object({
 export const AUTO_SEND_CHANNELS = ["WHATSAPP", "GMAIL", "INSTAGRAM", "FACEBOOK"] as const;
 const sendChannel = z.enum(AUTO_SEND_CHANNELS);
 const message = z.string().trim().max(4000);
+/** Ids of files uploaded with POST /followups/files. */
+const attachments = z.array(z.string().min(1).max(40)).max(5);
 const dueAt = z.coerce.date({ invalid_type_error: "Choose a valid date and time" });
 
 export const createFollowUpSchema = z.object({
@@ -27,6 +29,7 @@ export const createFollowUpSchema = z.object({
     type: type.optional(),
     sendChannel: sendChannel.optional(),
     message: message.optional(),
+    attachments: attachments.optional(),
   })).min(1).max(30).optional(),
   type: type.default("CALL"),
   notes: z.string().trim().max(2000).optional(),
@@ -35,10 +38,11 @@ export const createFollowUpSchema = z.object({
   sendChannel: sendChannel.optional(),
   /** Default message, used for every date that has no message of its own. */
   message: message.optional(),
+  attachments: attachments.optional(),
 })
   .refine((d) => d.dueAt || d.schedule?.length, { message: "Choose at least one date and time", path: ["dueAt"] })
   .refine((d) => !d.autoSend || (d.schedule ?? [{ sendChannel: d.sendChannel }]).every((s) => s.sendChannel || d.sendChannel), { message: "Choose a message channel for every date", path: ["sendChannel"] })
-  .refine((d) => !d.autoSend || (d.schedule ?? [{ message: d.message }]).every((s) => (s.message || d.message)?.trim()), { message: "Write a message for every date", path: ["message"] });
+  .refine((d) => !d.autoSend || (d.schedule ?? [{ message: d.message, attachments: d.attachments }]).every((s) => (s.message || d.message)?.trim() || s.attachments?.length), { message: "Write a message or attach a file for every date", path: ["message"] });
 
 export const updateFollowUpSchema = z.object({
   dueAt: z.coerce.date().optional(),
@@ -47,6 +51,7 @@ export const updateFollowUpSchema = z.object({
     type: type.optional(),
     sendChannel: sendChannel.optional(),
     message: message.optional(),
+    attachments: attachments.optional(),
   })).min(1).max(30).optional(),
   type: type.optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
@@ -54,8 +59,9 @@ export const updateFollowUpSchema = z.object({
   autoSend: z.boolean().optional(),
   sendChannel: sendChannel.nullable().optional(),
   message: message.nullable().optional(),
-}).refine((d) => !d.autoSend || !d.schedule || d.schedule.every((entry) => entry.sendChannel && entry.message?.trim()), {
-  message: "Choose a message channel and write a message for every date",
+  attachments: attachments.optional(),
+}).refine((d) => !d.autoSend || !d.schedule || d.schedule.every((entry) => entry.sendChannel && (entry.message?.trim() || entry.attachments?.length)), {
+  message: "Choose a message channel and write a message or attach a file for every date",
   path: ["schedule"],
 });
 export const completeFollowUpSchema = z.object({

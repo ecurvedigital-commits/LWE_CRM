@@ -83,6 +83,7 @@ These are on the lead's *Payments* tab and on **Accounts** in the sidebar. They 
 | Feedback after discharge | Sent some days after discharge, with a link to a 1–5 star page. A 4–5 star rating gets the review links you configured. A 1–3 star rating makes the case sensitive, creates an urgent call task, alerts managers and can send an apology. |
 | Referral offer | Some days after a 5-star rating, the patient gets a personal code, such as LWEREF-7K2QX. A new enquiry that mentions the code is linked to them. |
 | Greetings | Birthday, treatment anniversary and festival greetings, from the festival calendar by country. Only for patients who opted in, and never for sensitive cases. All are off by default. |
+| New-lead alert | Every new lead is emailed and sent on WhatsApp to the owner as it arrives. Set the addresses, numbers and the approved WhatsApp template in *Automations › Settings › New-lead alerts*, then use *Send test*. The template needs five values: name, phone, source, message, lead number. Without a template, WhatsApp delivers only within 24 hours of the owner's last message to the business number. |
 | Daily digest | A morning and evening summary for managers, in-app and by email through the connected Gmail account: new and unanswered leads, follow-ups, visits, approvals, payments and failures. *Send now* is in the settings. |
 
 ## Setting up (owner checklist)

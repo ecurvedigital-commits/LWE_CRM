@@ -248,7 +248,7 @@ export type Digest = { kind: "morning" | "evening"; title: string; lines: { labe
 
 const REPORT_LIST_LIMIT = 60;
 const statusLabel = (s: string) => s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, " ");
-const CHANNEL_LABEL: Record<string, string> = { WHATSAPP: "WhatsApp", INSTAGRAM: "Instagram", FACEBOOK: "Facebook", GMAIL: "Gmail", WEBSITE: "Website", PHONE: "Phone", MANUAL: "Added by staff" };
+export const CHANNEL_LABEL: Record<string, string> = { WHATSAPP: "WhatsApp", INSTAGRAM: "Instagram", FACEBOOK: "Facebook", GMAIL: "Gmail", WEBSITE: "Website", PHONE: "Phone", MANUAL: "Added by staff" };
 
 /** Local midnight (office time zone) of the day `now` falls in, `daysBack` days earlier. */
 function localDayStart(now: Date, tz: string, daysBack = 0) {
@@ -357,7 +357,7 @@ async function digestRecipients() {
 }
 
 /** Staff email through the connected Gmail account (never stored as a patient conversation). */
-async function sendStaffEmail(to: string, subject: string, body: string) {
+export async function sendStaffEmail(to: string, subject: string, body: string) {
   const adapter = getAdapter("GMAIL");
   if (!adapter?.send) throw new Error("Email sending is not available");
   const { creds } = await getCredentials("GMAIL");

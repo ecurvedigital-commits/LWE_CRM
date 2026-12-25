@@ -104,12 +104,13 @@ export default function FollowUpsPage() {
                       {f.autoSend && <AutoSendBadge f={f} />}
                     </div>
                     <p className="mt-0.5 truncate text-sm text-slate-600">{f.outcome ?? f.notes ?? (f.message ? `“${f.message}”` : "No notes")}</p>
+                    {f.attachments?.length > 0 && <p className="mt-0.5 truncate text-xs text-slate-500">📎 {f.attachments.map((a) => a.name ?? "Attached file").join(", ")}</p>}
                     {f.status === "PENDING" && f.autoSendError && <p className="mt-0.5 text-xs text-rose-600">Not sent{f.autoSendAttempts ? ` (attempt ${f.autoSendAttempts})` : ""}: {f.autoSendError}</p>}
                     <p className="text-xs text-slate-400">{f.assignedTo?.name ?? "Unassigned"}{f.lead.treatment ? ` · ${f.lead.treatment.name}` : ""}{f.lead.patient.phone ? ` · ${f.lead.patient.phone}` : ""}</p>
                   </div>
                   {f.status === "PENDING" && (
                     <div className="flex shrink-0 gap-1.5">
-                      {f.sendChannel && f.message && <Button size="sm" variant="solid" icon={Send} loading={sending === f.id} onClick={() => sendNow(f)}>Send now</Button>}
+                      {f.sendChannel && (f.message || f.attachments?.length > 0) && <Button size="sm" variant="solid" icon={Send} loading={sending === f.id} onClick={() => sendNow(f)}>Send now</Button>}
                       <Button size="sm" variant="success" icon={CheckCircle2} onClick={() => setModal({ type: "complete", fu: f })}>Complete</Button>
                       <Button size="sm" onClick={() => setModal({ type: "edit", fu: f })}>{f.autoSend ? "Edit" : "Reschedule"}</Button>
                       <Button size="sm" variant="danger-ghost" icon={XCircle} aria-label="Cancel follow-up" onClick={() => setModal({ type: "cancel", fu: f })} />

@@ -11,6 +11,10 @@ import { storeUploadedFiles } from "../services/document.service.js";
 import { isConnected, placeTwilioCall, sendViaChannel } from "../services/integration.service.js";
 import { getLeadForUser, logActivity } from "../services/lead.service.js";
 import { notify } from "../services/notification.service.js";
+import { logger } from "../config/logger.js";
+import { emailAttachment } from "../integrations/email-content.js";
+import { emailContent, emailSource } from "../services/email-content.service.js";
+import { sendAttachment } from "../utils/download.js";
 import { WITHHELD_MESSAGE } from "../integrations/meta.js";
 import { getAdapter } from "../integrations/registry.js";
 import { ApiError } from "../utils/errors.js";
@@ -105,6 +109,7 @@ export async function messages(req: Request, res: Response) {
     where: { conversationId: conv.id, ...(before ? { createdAt: { lt: before } } : {}) },
     orderBy: { createdAt: "desc" },
     take: 100,
+    omit: { email: true }, // loaded per email when it is opened
     include: { senderUser: { select: { id: true, name: true } } },
   });
   if (conv.unreadCount > 0) {
@@ -240,6 +245,27 @@ export async function deleteFailedMessages(req: Request, res: Response) {
     realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { messageStatus: true });
   }
   ok(res, { deleted: failed.length });
+}
+
+async function emailMessage(req: Request) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const m = conv.channel === "GMAIL" ? await prisma.message.findFirst({ where: { id: req.params.messageId as string, conversationId: conv.id, kind: "EMAIL" } }) : null;
+  if (!m) throw ApiError.notFound("Email");
+  return m;
+}
+
+/** The original email for display. null when only the stored text is available. */
+export async function emailOriginal(req: Request, res: Response) {
+  const m = await emailMessage(req);
+  ok(res, await emailContent(m).catch((e) => { logger.warn({ messageId: m.id, error: (e as Error).message }, "Original email could not be read"); return null; }));
+}
+
+export async function emailFile(req: Request, res: Response) {
+  const m = await emailMessage(req);
+  const source = await emailSource(m).catch(() => { throw new ApiError(502, "The mailbox could not be reached. Try again.", "MAILBOX_UNAVAILABLE"); });
+  const file = source && (await emailAttachment(source, Number(req.params.index)));
+  if (!file) throw ApiError.notFound("Attachment");
+  sendAttachment(res, file.bytes, file.name, file.mimeType);
 }
 
 /** Fills in a message whose content WhatsApp withheld. Messages that arrived with their content cannot be changed. */

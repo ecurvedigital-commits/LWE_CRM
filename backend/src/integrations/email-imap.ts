@@ -2,6 +2,7 @@ import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser, type AddressObject } from "mailparser";
 import nodemailer from "nodemailer";
 import type { Credentials, InboundMessage, OutboundAttachment, OutboundTarget } from "./types.js";
+import { textToEmailHtml } from "./email-content.js";
 import { automatedReason } from "./email-filter.js";
 import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
 
@@ -173,6 +174,26 @@ export async function fetchImapHistory(c: Credentials, days = 90, limit = 2000, 
   });
 }
 
+/** The complete original message by its stored id (Message-ID, or Gmail's own id); null when it is gone. */
+export async function fetchImapSource(c: Credentials, id: string): Promise<Buffer | null> {
+  return withImap(c, async (client) => {
+    const boxes = await client.list();
+    const all = isGmailHost(c) ? boxes.find((b) => b.specialUse === "\\All") : undefined;
+    const sent = boxes.find((b) => b.specialUse === "\\Sent");
+    const gmailId = /^(?:gm-)?([0-9a-f]{8,20})$/i.exec(id)?.[1];
+    if (gmailId && !isGmailHost(c)) return null;
+    for (const box of all ? [all.path] : ["INBOX", ...(sent ? [sent.path] : [])]) {
+      await client.mailboxOpen(box, { readOnly: true });
+      const query = gmailId ? { emailId: BigInt(`0x${gmailId}`).toString() } : { header: { "message-id": id } };
+      const uid = ((await client.search(query, { uid: true })) || []).at(-1);
+      if (!uid) continue;
+      const msg = await client.fetchOne(String(uid), { source: { maxLength: 40_000_000 } }, { uid: true });
+      if (msg && msg.source) return msg.source;
+    }
+    return null;
+  });
+}
+
 /** Replies in the same thread when the latest Message-ID of the conversation can be found. */
 export async function sendSmtp(c: Credentials, to: OutboundTarget, body: string, files: OutboundAttachment[] = [], replyTo?: string) {
   if (!to.contactHandle) throw new Error("Recipient email is unknown");
@@ -181,7 +202,7 @@ export async function sendSmtp(c: Credentials, to: OutboundTarget, body: string,
   const totalBytes = files.reduce((t, f) => t + f.size, 0);
   if (totalBytes > 18 * 1024 * 1024) throw new Error("Email attachments must total 18 MB or less");
   const info = await smtpTransport(c).sendMail({
-    from: c.address!, to: to.contactHandle, subject, text: body,
+    from: c.address!, to: to.contactHandle, subject, text: body, html: textToEmailHtml(body),
     ...(replyTo ? { inReplyTo: replyTo, references: [replyTo] } : {}),
     attachments: files.map((f) => ({ filename: f.name, path: f.path, contentType: f.mimeType })),
   });

@@ -335,6 +335,7 @@ export default function LeadDetailPage() {
                       <span className="flex gap-1">{f.autoSend && <Badge tone={f.autoSendError ? "rose" : "violet"}>Auto message{f.autoSendError ? " · failed" : ""}</Badge>}<Badge tone="sky">{FOLLOWUP_TYPES.find((t) => t.key === f.type)?.label}</Badge></span>
                     </div>
                     {f.autoSend && f.message && <p className="mt-1 text-xs italic text-slate-600">“{f.message}”</p>}
+                    {f.attachments?.length > 0 && <p className="mt-1 truncate text-xs text-slate-500">📎 {f.attachments.map((a) => a.name ?? "Attached file").join(", ")}</p>}
                     {f.autoSendError && <p className="mt-1 text-xs text-rose-600">Not sent: {f.autoSendError}</p>}
                     {f.notes && <p className="mt-1 text-xs text-slate-600">{f.notes}</p>}
                     <div className="mt-2 flex items-center justify-between text-xs text-slate-400">

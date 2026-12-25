@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../../config/prisma.js";
 import { ApiError } from "../../utils/errors.js";
+import { normalizePhone } from "../../utils/phone.js";
 
 /**
  * Automation configuration (Automations › Settings). One row, validated by this schema and completed with defaults,
@@ -14,6 +15,13 @@ import { ApiError } from "../../utils/errors.js";
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM (24-hour)");
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
 const positiveDays = z.array(z.number().int().min(0).max(365)).max(10);
+/** "9876543210", "09876543210" and "+91 98765 43210" are the same Indian mobile; other countries need their code. */
+const alertPhone = z.string().trim().transform((v, ctx) => {
+  const bare = v.replace(/[\s\-().]/g, "");
+  const phone = normalizePhone(/^0?[6-9]\d{9}$/.test(bare) ? `+91${bare.slice(-10)}` : v);
+  if (!phone) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Enter a WhatsApp number with its country code" });
+  return phone ?? z.NEVER;
+});
 const TASK_CATEGORY = z.enum(["COLLECT_REPORTS", "SEND_QUOTE", "VISA_LETTER", "COLLECT_PASSPORT", "TRAVEL_DETAILS", "AIRPORT_PICKUP", "ASSIGN_HOSPITAL", "CALL_PATIENT", "POST_CARE_CHECKIN", "OTHER"]);
 
 export const automationConfigSchema = z.object({
@@ -30,6 +38,15 @@ export const automationConfigSchema = z.object({
   rateLimits: z.object({
     maxAutomatedPerPatientPer24h: z.number().int().min(1).max(20).default(3),
     maxGlobalWhatsAppPerHour: z.number().int().min(1).max(5000).default(120),
+  }).default({}),
+  /** Every new lead is sent to these people as it arrives. No emails here = the daily report's extra addresses. */
+  leadAlert: z.object({
+    enabled: z.boolean().default(true),
+    emails: z.array(z.string().trim().toLowerCase().email()).max(20).default([]),
+    whatsappNumbers: z.array(alertPhone).max(10).default([]),
+    /** Meta-approved template with five values: name, phone, source, message, lead number. */
+    whatsappTemplate: z.string().trim().max(512).regex(/^[a-z0-9_]*$/, "Small letters, digits and _ only").default(""),
+    whatsappTemplateLanguage: z.string().trim().min(2).max(10).default("en"),
   }).default({}),
   welcome: z.object({
     enabled: z.boolean().default(true),

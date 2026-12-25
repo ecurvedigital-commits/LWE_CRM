@@ -1,13 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Plus, Trash2 } from "lucide-react";
+import { Paperclip, Plus, Trash2, X } from "lucide-react";
 import { Button, Field, Input, Modal, Select, Textarea } from "../../components/ui";
 import { AUTO_SEND_CHANNELS, FOLLOWUP_TYPES, LEAD_STATUSES } from "../../constants/crm";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
-import { toLocalInput } from "../../utils/format";
+import { fileSize, toLocalInput } from "../../utils/format";
 
 export function StatusModal({ lead, open, onClose, onSaved, initialStatus }) {
   const toast = useToast();
@@ -112,7 +112,38 @@ export function NoteModal({ lead, open, onClose, onSaved }) {
 const DEFAULT_MESSAGE = "Hello {firstName}, this is LWE following up on your enquiry ({leadCode}). Do you have any questions about {treatment}? We are happy to help.";
 const nextHour = (days) => { const t = new Date(Date.now() + days * 86400000); t.setMinutes(0, 0, 0); return t; };
 let rowSeq = 0;
-const newRow = (dueAt, message = "", type = "CALL", sendChannel = "WHATSAPP", isExisting = false) => ({ key: ++rowSeq, dueAt, message, type, sendChannel, isExisting });
+const newRow = (dueAt, message = "", type = "CALL", sendChannel = "WHATSAPP", isExisting = false, files = []) => ({ key: ++rowSeq, dueAt, message, type, sendChannel, isExisting, files });
+const savedFiles = (followUp) => (followUp.attachments ?? []).map((a) => ({ id: a.assistantFileId, name: a.name ?? "Attached file", size: a.size }));
+
+/** Files sent with one scheduled message. They are uploaded when chosen and saved with the follow-up. */
+function RowFiles({ files, onChange, single }) {
+  const toast = useToast();
+  const input = useRef(null);
+  const [uploading, setUploading] = useState(false);
+  const pick = async (e) => {
+    const chosen = [...e.target.files];
+    e.target.value = "";
+    if (!chosen.length) return;
+    if (chosen.length + files.length > (single ? 1 : 5)) return toast.error(single ? "WhatsApp sends one file per message. Add another date for a second file." : "Attach at most 5 files.");
+    const fd = new FormData();
+    chosen.forEach((f) => fd.append("files", f));
+    setUploading(true);
+    try { const saved = await api.post("/followups/files", fd); onChange((current) => [...current, ...saved]); }
+    catch (err) { toast.error(err); } finally { setUploading(false); }
+  };
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <input ref={input} type="file" multiple={!single} className="hidden" onChange={pick} aria-label="Attach files" />
+      <Button size="sm" icon={Paperclip} loading={uploading} onClick={() => input.current?.click()}>Attach file</Button>
+      {files.map((f) => (
+        <span key={f.id} className="inline-flex max-w-full items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-xs text-slate-700">
+          <span className="truncate">{f.name}</span>{f.size ? <span className="text-slate-400">{fileSize(f.size)}</span> : null}
+          <button type="button" aria-label={`Remove ${f.name}`} onClick={() => onChange((current) => current.filter((x) => x.id !== f.id))} className="text-slate-400 hover:text-rose-600"><X className="h-3.5 w-3.5" /></button>
+        </span>
+      ))}
+    </div>
+  );
+}
 
 /**
  * Create or edit follow-ups. Each date is saved as its own follow-up and can use
@@ -132,18 +163,18 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
     setError("");
     if (followUp) {
       setF({ notes: followUp.notes ?? "", assignedToId: followUp.assignedToId ?? "", autoSend: !!followUp.autoSend });
-      setRows([newRow(toLocalInput(followUp.dueAt), followUp.message ?? "", followUp.type, followUp.sendChannel ?? "WHATSAPP", true)]);
+      setRows([newRow(toLocalInput(followUp.dueAt), followUp.message ?? "", followUp.type, followUp.sendChannel ?? "WHATSAPP", true, savedFiles(followUp))]);
     } else {
       setF({ notes: "", assignedToId: lead?.ownerId ?? user?.id ?? "", autoSend: false });
       setRows([newRow(toLocalInput(nextHour(1)), DEFAULT_MESSAGE)]);
     }
   }, [open, followUp, lead, user]);
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
-  const setRow = (key, k, v) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, [k]: v } : r)));
+  const setRow = (key, k, v) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, [k]: typeof v === "function" ? v(r[k]) : v } : r)));
   const addRow = () => setRows((rs) => {
     const last = rs.length ? new Date(rs[rs.length - 1].dueAt || Date.now()) : nextHour(1);
     const previous = rs[rs.length - 1];
-    return [...rs, newRow(toLocalInput(new Date(last.getTime() + 86400000)), previous?.message ?? DEFAULT_MESSAGE, previous?.type ?? "CALL", previous?.sendChannel ?? "WHATSAPP")];
+    return [...rs, newRow(toLocalInput(new Date(last.getTime() + 86400000)), previous?.message ?? DEFAULT_MESSAGE, previous?.type ?? "CALL", previous?.sendChannel ?? "WHATSAPP", false, previous?.files ?? [])];
   });
   const addRepeat = () => {
     const every = Math.max(1, Number(repeat.every) || 1);
@@ -157,7 +188,7 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
     setRows((rs) => {
       const base = rs.length && rs[rs.length - 1].dueAt ? new Date(rs[rs.length - 1].dueAt) : nextHour(0);
       const previous = rs[rs.length - 1];
-      const extra = Array.from({ length: times }, (_, i) => newRow(toLocalInput(new Date(base.getTime() + (i + 1) * every * 86400000)), previous?.message ?? DEFAULT_MESSAGE, previous?.type ?? "CALL", previous?.sendChannel ?? "WHATSAPP"));
+      const extra = Array.from({ length: times }, (_, i) => newRow(toLocalInput(new Date(base.getTime() + (i + 1) * every * 86400000)), previous?.message ?? DEFAULT_MESSAGE, previous?.type ?? "CALL", previous?.sendChannel ?? "WHATSAPP", false, previous?.files ?? []));
       return [...rs, ...extra];
     });
   };
@@ -165,7 +196,7 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
   const save = async () => {
     const filled = rows.filter((r) => r.dueAt);
     if (!filled.length) return setError("Choose at least one date and time.");
-    if (f.autoSend && filled.some((r) => !r.sendChannel || !r.message.trim())) return setError("Choose a message channel and write a message for every date.");
+    if (f.autoSend && filled.some((r) => !r.sendChannel || (!r.message.trim() && !r.files.length))) return setError("Choose a message channel and write a message or attach a file for every date.");
     if (f.autoSend && filled.some((r) => new Date(r.dueAt) < new Date(Date.now() - 60000)) && !window.confirm("Some dates are in the past – those messages will be sent right away. Continue?")) return;
     setSaving(true);
     try {
@@ -177,7 +208,7 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
       const schedule = filled.map((row) => ({
         dueAt: new Date(row.dueAt).toISOString(),
         type: row.type,
-        ...(f.autoSend ? { sendChannel: row.sendChannel, message: row.message.trim() } : {}),
+        ...(f.autoSend ? { sendChannel: row.sendChannel, message: row.message.trim(), attachments: row.files.map((x) => x.id) } : {}),
       }));
       let r;
       if (followUp) {
@@ -190,6 +221,7 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
             notes: f.notes || null,
             sendChannel: f.autoSend ? row.sendChannel : null,
             message: f.autoSend ? row.message.trim() : null,
+            ...(f.autoSend ? { attachments: row.files.map((x) => x.id) } : {}),
           });
         } else {
           r = await api.put(`/followups/${followUp.id}`, { ...common, notes: f.notes || null, schedule });
@@ -197,7 +229,7 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
         toast.success(filled.length > 1 ? `${filled.length} follow-ups saved.` : "Follow-up saved.");
       } else if (filled.length === 1) {
         const row = filled[0];
-        r = await api.post("/followups", { ...common, type: row.type, ...(f.autoSend ? { sendChannel: row.sendChannel, message: row.message.trim() } : {}), leadId: lead.id, dueAt: schedule[0].dueAt });
+        r = await api.post("/followups", { ...common, type: row.type, ...(f.autoSend ? { sendChannel: row.sendChannel, message: row.message.trim(), attachments: row.files.map((x) => x.id) } : {}), leadId: lead.id, dueAt: schedule[0].dueAt });
         toast.success(f.autoSend ? "Automatic message scheduled." : "Follow-up scheduled.");
       } else {
         r = await api.post("/followups", { ...common, leadId: lead.id, schedule });
@@ -252,10 +284,11 @@ export function FollowUpModal({ lead, followUp, open, onClose, onSaved }) {
                 </div>
                 {f.autoSend && (
                   <>
-                    {r.sendChannel === "WHATSAPP" && <p className="mt-2 text-xs text-amber-700">WhatsApp free-text is only delivered if the patient messaged you within the last 24 hours.</p>}
+                    {r.sendChannel === "WHATSAPP" && <p className="mt-2 text-xs text-amber-700">WhatsApp only delivers this if the patient has messaged you in the 24 hours before it is sent. Otherwise it is not sent and you are notified. For later dates, email is safer.</p>}
                     <Field label="Message for this date" hint="Placeholders: {name}, {firstName}, {leadCode}, {treatment}." className="mt-2">
                       <Textarea value={r.message} onChange={(e) => setRow(r.key, "message", e.target.value)} placeholder="Write the message to send on this date" className="min-h-[80px]" maxLength={4000} />
                     </Field>
+                    <RowFiles files={r.files} single={r.sendChannel === "WHATSAPP"} onChange={(update) => setRow(r.key, "files", update)} />
                   </>
                 )}
               </div>

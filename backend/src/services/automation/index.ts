@@ -4,6 +4,7 @@ import { registerAccountsWorkflows, scanPartnerAlerts, scanPaymentReminders } fr
 import { registerAiWorkflows } from "./workflows/ai.js";
 import { registerCareWorkflows, scanPreVisit } from "./workflows/care.js";
 import { registerDocumentWorkflows } from "./workflows/documents.js";
+import { registerLeadAlertWorkflow } from "./workflows/lead-alert.js";
 import { registerRetentionWorkflows, scanDigest, scanFeedback, scanWishes } from "./workflows/retention.js";
 import { registerSalesWorkflows, scanPlanExpiry, scanUntouchedLeads } from "./workflows/sales.js";
 
@@ -25,6 +26,7 @@ export function registerAutomations() {
   if (registered) return;
   registered = true;
   registerCoreJobs();
+  registerLeadAlertWorkflow();
   registerSalesWorkflows();
   registerAiWorkflows();
   registerCareWorkflows();

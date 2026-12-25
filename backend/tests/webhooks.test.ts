@@ -83,6 +83,21 @@ describe("webhooks & integrations", () => {
     await request(app).patch(url).set(admin.auth).send({ body: "Changed" }).expect(400);
   });
 
+  it("returns the stored original email to people who may see the thread, and leaves it out of the message list", async () => {
+    const admin = await userWithToken("ADMIN");
+    const outsider = await userWithToken("SALES_EXECUTIVE");
+    const conv = await prisma.conversation.create({ data: { channel: "GMAIL", externalThreadId: "t-html", contactName: "Desk", contactHandle: "desk@example.com", assignedToId: admin.user.id } });
+    const email = { html: "<p>Hi</p>", subject: "S", from: null, to: [], cc: [], attachments: [] };
+    const m = await prisma.message.create({ data: { conversationId: conv.id, direction: "INBOUND", kind: "EMAIL", body: "Hi", status: "RECEIVED", email } });
+    const old = await prisma.message.create({ data: { conversationId: conv.id, direction: "INBOUND", kind: "EMAIL", body: "Old", status: "RECEIVED", externalId: "<x@y>" } });
+    const url = (id: string) => `/api/conversations/${conv.id}/messages/${id}/email`;
+    expect((await request(app).get(url(m.id)).set(admin.auth).expect(200)).body.data).toEqual(email);
+    expect((await request(app).get(url(old.id)).set(admin.auth).expect(200)).body.data).toBeNull(); // inbox not connected: text only
+    await request(app).get(url(m.id)).set(outsider.auth).expect(404);
+    const list = await request(app).get(`/api/conversations/${conv.id}/messages`).set(admin.auth).expect(200);
+    expect(list.body.data[0]).not.toHaveProperty("email");
+  });
+
   it("refuses replies through an unconnected channel but allows internal notes", async () => {
     const admin = await userWithToken("ADMIN");
     const conv = await prisma.conversation.findFirstOrThrow({ where: { channel: "WHATSAPP" } });

@@ -4,6 +4,7 @@ import { prisma } from "../config/prisma.js";
 import { fetchGmailAttachment } from "../integrations/gmail.js";
 import { fetchWhatsAppMedia } from "../integrations/whatsapp.js";
 import { conversationScope } from "./conversation.controller.js";
+import { sendAttachment } from "../utils/download.js";
 import { ApiError } from "../utils/errors.js";
 
 type ProviderAttachment = {
@@ -21,15 +22,6 @@ async function findMessage(req: Request, channel: "GMAIL" | "WHATSAPP") {
   });
   if (!message) throw ApiError.notFound("Message attachment");
   return message.attachments as ProviderAttachment[] | null;
-}
-
-function sendAttachment(res: Response, body: Buffer, name: string, mimeType?: string) {
-  const validMime = mimeType && /^[\w.+-]+\/[\w.+-]+$/.test(mimeType) ? mimeType : "application/octet-stream";
-  res.setHeader("Content-Type", validMime);
-  res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(name.replace(/[\r\n]/g, "_"))}`);
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Cache-Control", "private, no-store");
-  res.send(body);
 }
 
 export async function gmailAttachment(req: Request, res: Response) {

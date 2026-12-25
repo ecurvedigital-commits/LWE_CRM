@@ -30,6 +30,17 @@ const toMinutes = (hhmm: string) => {
   return h * 60 + m;
 };
 
+/** The moment a wall-clock time (YYYY-MM-DD, minutes after midnight) happens in `tz`. */
+export function zonedToUtc(dateKey: string, minutes: number, tz: string) {
+  const want = Date.parse(`${dateKey}T00:00:00Z`) + minutes * 60_000;
+  let t = want;
+  for (let i = 0; i < 2; i++) {
+    const p = zonedParts(new Date(t), tz);
+    t += want - (Date.UTC(p.year, p.month - 1, p.day) + p.minutes * 60_000);
+  }
+  return new Date(t);
+}
+
 /** Whole calendar days from `from` to `to` in `tz` (e.g. today → visit date). Negative when `to` is earlier. */
 export function calendarDaysBetween(from: Date, to: Date, tz: string) {
   const a = zonedParts(from, tz);

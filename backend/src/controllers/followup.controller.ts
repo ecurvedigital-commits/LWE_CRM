@@ -1,11 +1,14 @@
 import type { Request, Response } from "express";
-import type { Channel, Prisma } from "@prisma/client";
+import { Prisma, type Channel } from "@prisma/client";
 import { prisma } from "../config/prisma.js";
 import { can } from "../middleware/auth.js";
+import { removeFile } from "../middleware/upload.js";
 import type { AuthUser } from "../models/types.js";
 import { realtime } from "../realtime/socket.js";
 import { getLeadForUser, logActivity, syncNextFollowUp } from "../services/lead.service.js";
-import { sendFollowUpMessage } from "../services/followup-message.service.js";
+import { ownFiles, registerUploads } from "../services/assistant-files.service.js";
+import { attachmentIds, sendFollowUpMessage } from "../services/followup-message.service.js";
+import { checkAttachments } from "../services/integration.service.js";
 import { notify } from "../services/notification.service.js";
 import { endOfDay, startOfDay } from "../utils/dates.js";
 import { ApiError } from "../utils/errors.js";
@@ -79,6 +82,31 @@ async function assertReachable(lead: { id: string; patientId: string; patient: {
   }
 }
 
+/** Uploads files to send with a scheduled message; create/update then refer to them by id. */
+export async function uploadFiles(req: Request, res: Response) {
+  const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+  if (!can(req.user, "documents.write")) {
+    files.forEach((f) => removeFile(f.filename));
+    throw ApiError.forbidden("You cannot upload documents");
+  }
+  created(res, await registerUploads(req.user!, files));
+}
+
+/**
+ * The attachments to store on a follow-up. New files must be the user's own uploads; files already on the follow-up
+ * may be kept by whoever edits it. Checks the channel's limits now rather than when the message is due.
+ */
+async function resolveAttachments(user: AuthUser, ids: string[] | undefined, channel: Channel | null | undefined, current: unknown = null): Promise<Prisma.InputJsonValue | typeof Prisma.DbNull> {
+  const unique = [...new Set(ids ?? attachmentIds(current))];
+  if (!unique.length) return Prisma.DbNull;
+  const kept = attachmentIds(current).filter((id) => unique.includes(id));
+  const rows = [...(await prisma.assistantFile.findMany({ where: { id: { in: kept } } })), ...(await ownFiles(user, unique.filter((id) => !kept.includes(id))))];
+  const files = unique.flatMap((id) => rows.find((r) => r.id === id) ?? []).map((f) => ({ assistantFileId: f.id, name: f.fileName, mimeType: f.mimeType, size: f.sizeBytes }));
+  if (!files.length) throw ApiError.badRequest("The attached file is no longer available. Attach it again.");
+  if (channel) checkAttachments(channel, files);
+  return files;
+}
+
 export async function create(req: Request, res: Response) {
   const b = res.locals.body;
   const lead = await getLeadForUser(req.user!, b.leadId);
@@ -86,12 +114,14 @@ export async function create(req: Request, res: Response) {
   if (assignedToId && assignedToId !== req.user!.id && !can(req.user, "leads.assign") && assignedToId !== lead.ownerId) throw ApiError.forbidden("You can only schedule follow-ups for yourself");
   const scheduledEntries = b.schedule?.length
     ? b.schedule
-    : [{ dueAt: b.dueAt, type: b.type, sendChannel: b.sendChannel, message: b.message }];
+    : [{ dueAt: b.dueAt, type: b.type, sendChannel: b.sendChannel, message: b.message, attachments: b.attachments }];
+  const files = new Map<unknown, Awaited<ReturnType<typeof resolveAttachments>>>();
   if (b.autoSend) {
     for (const entry of scheduledEntries) {
       const channel = entry.sendChannel ?? b.sendChannel;
       if (!channel) throw ApiError.badRequest("Choose a message channel for every date");
       await assertReachable(lead, channel);
+      files.set(entry, await resolveAttachments(req.user!, entry.attachments ?? [], channel));
     }
   }
   const rows = await prisma.$transaction(async (tx) => {
@@ -102,7 +132,8 @@ export async function create(req: Request, res: Response) {
       const row = await tx.followUp.create({
         data: {
           leadId: lead.id, dueAt: e.dueAt, type: e.type ?? b.type, notes: b.notes, assignedToId, createdById: req.user!.id,
-          autoSend: !!b.autoSend, sendChannel: b.autoSend ? channel : null, message: message ?? null,
+          autoSend: !!b.autoSend, sendChannel: b.autoSend ? channel : null, message: message || null,
+          attachments: files.get(e) ?? Prisma.DbNull,
         },
         include,
       });
@@ -130,13 +161,15 @@ export async function update(req: Request, res: Response) {
     const autoSend = b.autoSend ?? fu.autoSend;
     const assignedToId = b.assignedToId === undefined ? fu.assignedToId : b.assignedToId;
     const notes = b.notes === undefined ? fu.notes : b.notes;
+    const files: Awaited<ReturnType<typeof resolveAttachments>>[] = [];
     for (let index = 0; index < b.schedule.length; index += 1) {
       const entry = b.schedule[index];
       const channel = entry.sendChannel ?? (index === 0 ? (b.sendChannel === undefined ? fu.sendChannel : b.sendChannel) : b.sendChannel);
       const message = entry.message === undefined ? (index === 0 ? (b.message === undefined ? fu.message : b.message) : b.message) : entry.message;
       if (autoSend) {
         if (!channel) throw ApiError.badRequest("Choose a message channel for every date");
-        if (!message?.trim()) throw ApiError.badRequest("Write a message for every date");
+        files[index] = await resolveAttachments(req.user!, entry.attachments ?? (index === 0 ? undefined : []), channel, index === 0 ? fu.attachments : null);
+        if (!message?.trim() && files[index] === Prisma.DbNull) throw ApiError.badRequest("Write a message or attach a file for every date");
         await assertReachable(fu.lead, channel);
       }
     }
@@ -155,14 +188,15 @@ export async function update(req: Request, res: Response) {
           ...(b.assignedToId !== undefined ? { assignedToId } : {}),
           autoSend,
           sendChannel: autoSend ? firstChannel : null,
-          message: autoSend ? firstMessage : null,
+          message: autoSend ? firstMessage || null : null,
+          attachments: files[0] ?? Prisma.DbNull,
           ...(rescheduled ? { rescheduleCount: { increment: 1 }, reminderSentAt: null } : {}),
           autoSendAttempts: 0,
           autoSendError: null,
         },
         include,
       });
-      for (const entry of additional) {
+      for (const [i, entry] of additional.entries()) {
         const channel = entry.sendChannel ?? b.sendChannel;
         const message = entry.message ?? b.message;
         const added = await tx.followUp.create({
@@ -175,7 +209,8 @@ export async function update(req: Request, res: Response) {
             createdById: req.user!.id,
             autoSend,
             sendChannel: autoSend ? channel : null,
-            message: autoSend ? message : null,
+            message: autoSend ? message || null : null,
+            attachments: files[i + 1] ?? Prisma.DbNull,
           },
           include,
         });
@@ -199,14 +234,15 @@ export async function update(req: Request, res: Response) {
   const sendChannel = b.sendChannel === undefined ? fu.sendChannel : b.sendChannel;
   const message = b.message === undefined ? fu.message : b.message;
   if (autoSend && !sendChannel) throw ApiError.badRequest("Choose the channel to send the message through");
-  if (autoSend && !message?.trim()) throw ApiError.badRequest("Write the message to send");
+  const attachments = autoSend ? await resolveAttachments(req.user!, b.attachments, sendChannel, fu.attachments) : Prisma.DbNull;
+  if (autoSend && !message?.trim() && attachments === Prisma.DbNull) throw ApiError.badRequest("Write the message to send or attach a file");
   if (autoSend && (b.sendChannel !== undefined || b.autoSend)) await assertReachable(fu.lead, sendChannel!);
   // Any change to an automatic message gives it a fresh set of send attempts.
-  const autoChanged = rescheduled || b.autoSend !== undefined || b.sendChannel !== undefined || b.message !== undefined;
+  const autoChanged = rescheduled || b.autoSend !== undefined || b.sendChannel !== undefined || b.message !== undefined || b.attachments !== undefined;
   const updated = await prisma.$transaction(async (tx) => {
     const row = await tx.followUp.update({
       where: { id: fu.id },
-      data: { ...b, ...(rescheduled ? { rescheduleCount: { increment: 1 }, reminderSentAt: null } : {}), ...(autoChanged ? { autoSendAttempts: 0, autoSendError: null } : {}) },
+      data: { ...b, attachments, ...(rescheduled ? { rescheduleCount: { increment: 1 }, reminderSentAt: null } : {}), ...(autoChanged ? { autoSendAttempts: 0, autoSendError: null } : {}) },
       include,
     });
     if (rescheduled) await logActivity(tx, fu.leadId, req.user!.id, "FOLLOWUP_RESCHEDULED", `Follow-up rescheduled from ${fu.dueAt.toISOString()} to ${b.dueAt.toISOString()}`, { metadata: { followUpId: fu.id, from: fu.dueAt, to: b.dueAt } });
@@ -249,7 +285,7 @@ export async function cancel(req: Request, res: Response) {
 export async function sendNow(req: Request, res: Response) {
   const fu = await getFollowUp(req.user!, req.params.id as string);
   if (fu.status !== "PENDING") throw ApiError.badRequest("This follow-up is already closed");
-  if (!fu.sendChannel || !fu.message?.trim()) throw ApiError.badRequest("Add a message and channel to this follow-up first");
+  if (!fu.sendChannel || (!fu.message?.trim() && !attachmentIds(fu.attachments).length)) throw ApiError.badRequest("Add a message and channel to this follow-up first");
   const r = await sendFollowUpMessage(fu.id, req.user!.id);
   if (!r.ok) throw new ApiError(502, r.error, "SEND_FAILED");
   ok(res, await getFollowUp(req.user!, fu.id));

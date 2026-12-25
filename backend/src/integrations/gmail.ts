@@ -1,10 +1,10 @@
-import crypto from "node:crypto";
-import { readFile } from "node:fs/promises";
+import nodemailer from "nodemailer";
 import { providerFetch } from "./http.js";
 import type { ChannelAdapter, Credentials, InboundMessage, OutboundAttachment } from "./types.js";
 import { automatedReason } from "./email-filter.js";
 import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
-import { latestMessageIdInThread, sendSmtp, usesAppPassword, verifyImapSmtp } from "./email-imap.js";
+import { textToEmailHtml } from "./email-content.js";
+import { fetchImapSource, latestMessageIdInThread, sendSmtp, usesAppPassword, verifyImapSmtp } from "./email-imap.js";
 
 async function accessToken(c: Credentials) {
   if (!c.clientId || !c.clientSecret || !c.refreshToken) throw new Error("Connect Gmail with OAuth before verifying or sending");
@@ -52,10 +52,6 @@ function safeFilename(filename: string) {
 function safeHeaderValue(value: string, label: string) {
   if (/[\x00-\x1f\x7f]/.test(value)) throw new Error(`Email ${label} contains invalid header characters`);
   return value;
-}
-
-function wrapBase64(value: string) {
-  return value.match(/.{1,76}/g)?.join("\r\n") ?? "";
 }
 
 function parseFrom(from = "") {
@@ -113,6 +109,20 @@ export async function fetchGmailHistory(c: Credentials, startHistoryId: string):
     });
   }
   return { messages, formLeads, latestHistoryId: String(hist.historyId ?? startHistoryId) };
+}
+
+/** The complete original message (either connection type); null when it is no longer in the mailbox. */
+export async function fetchEmailSource(c: Credentials, id: string): Promise<Buffer | null> {
+  if (usesAppPassword(c)) return fetchImapSource(c, id);
+  const token = await accessToken(c);
+  let gmailId: string | undefined = id;
+  if (!/^[0-9a-f]+$/i.test(id)) {
+    const found = await gapi(`messages?q=${encodeURIComponent(`rfc822msgid:${id.replace(/^<|>$/g, "")}`)}`, token);
+    gmailId = found.messages?.[0]?.id;
+  }
+  if (!gmailId) return null;
+  const msg = await gapi(`messages/${encodeURIComponent(gmailId)}?format=raw`, token);
+  return typeof msg.raw === "string" ? Buffer.from(msg.raw, "base64url") : null;
 }
 
 export async function fetchGmailAttachment(c: Credentials, messageId: string, attachmentId: string) {
@@ -199,36 +209,20 @@ export const gmailAdapter: ChannelAdapter = {
     const subject = to.subject ? (fresh || /^re:/i.test(to.subject) ? to.subject : `Re: ${to.subject}`) : "LWE Medical Tourism";
     const recipient = safeHeaderValue(to.contactHandle, "recipient");
     const safeSubject = safeHeaderValue(subject, "subject");
-    const headers = [`To: ${recipient}`, `Subject: ${safeSubject}`, "MIME-Version: 1.0"];
-    if (!files?.length) {
-      headers.push("Content-Type: text/plain; charset=UTF-8");
-      headers.push("", body);
-    } else {
-      const totalBytes = files.reduce((total, file) => total + file.size, 0);
-      if (totalBytes > 18 * 1024 * 1024) throw new Error("Gmail attachments must total 18 MB or less");
-      const boundary = `lwe-${crypto.randomBytes(18).toString("hex")}`;
-      headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`, "", `--${boundary}`, "Content-Type: text/plain; charset=UTF-8", "", body);
-      for (const file of files) {
-        const content = wrapBase64((await readFile(file.path)).toString("base64"));
-        headers.push(
-          `--${boundary}`,
-          `Content-Type: ${file.mimeType}; name="${safeFilename(file.name)}"`,
-          `Content-Disposition: attachment; filename="${safeFilename(file.name)}"`,
-          "Content-Transfer-Encoding: base64",
-          "",
-          content,
-        );
-      }
-      headers.push(`--${boundary}--`, "");
-    }
+    if ((files ?? []).reduce((total, file) => total + file.size, 0) > 18 * 1024 * 1024) throw new Error("Gmail attachments must total 18 MB or less");
+    let inReplyTo: string | undefined;
     if (to.threadId && !to.threadId.startsWith("new:")) {
       const thread = await gapi(`threads/${encodeURIComponent(to.threadId)}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=Subject`, token);
       const latest = [...(thread.messages ?? [])].reverse().find((message: any) => header(message, "Message-ID"));
-      const inReplyTo = latest && header(latest, "Message-ID");
-      if (inReplyTo) headers.splice(2, 0, `In-Reply-To: ${inReplyTo}`, `References: ${inReplyTo}`);
+      inReplyTo = latest && header(latest, "Message-ID");
     }
-    const mime = headers.join("\r\n");
-    const r = await gapi("messages/send", token, { method: "POST", body: JSON.stringify({ raw: Buffer.from(mime).toString("base64url"), ...(to.threadId.startsWith("new:") ? {} : { threadId: to.threadId }) }) }, { retries: 0 });
+    // Plain text and an HTML copy, so it reads like an email written in Gmail.
+    const { message } = await nodemailer.createTransport({ streamTransport: true, buffer: true, newline: "windows" }).sendMail({
+      ...(c.address ? { from: c.address } : {}), to: recipient, subject: safeSubject, text: body, html: textToEmailHtml(body),
+      ...(inReplyTo ? { inReplyTo, references: [inReplyTo] } : {}),
+      attachments: (files ?? []).map((f) => ({ filename: safeFilename(f.name), path: f.path, contentType: f.mimeType })),
+    });
+    const r = await gapi("messages/send", token, { method: "POST", body: JSON.stringify({ raw: (message as Buffer).toString("base64url"), ...(to.threadId.startsWith("new:") ? {} : { threadId: to.threadId }) }) }, { retries: 0 });
     return { externalId: r.id };
   },
 };
