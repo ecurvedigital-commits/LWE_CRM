@@ -55,3 +55,17 @@ export function inlineTokens(text) {
   if (last < text.length) out.push({ type: "text", value: text.slice(last) });
   return out;
 }
+
+const FILE_LABEL = { image: "📷 Photo", video: "🎥 Video", audio: "🎤 Voice message", document: "📄 Document", sticker: "Sticker" };
+const FILE_PLACEHOLDER = /^\[(image|video|audio|document|sticker)\]$/;
+
+/** "[image]": a file sent without a caption. The file itself is shown, so this text is not. */
+export const isFilePlaceholder = (body) => FILE_PLACEHOLDER.test(body ?? "");
+
+/** The one-line preview in the chat list. */
+export function previewText(body) {
+  const file = FILE_PLACEHOLDER.exec(body ?? "");
+  if (file) return FILE_LABEL[file[1]];
+  if (/^\[(Unsupported message|Message hidden by WhatsApp)/.test(body ?? "")) return "Message not shared by WhatsApp";
+  return body;
+}

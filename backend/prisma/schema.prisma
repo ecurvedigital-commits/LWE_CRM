@@ -502,7 +502,7 @@ model Lead {
   contactRequestedAt DateTime?
   referredByLeadId   String?
   referralCode       String?      @unique
-  aiMode             AiMode       @default(DRAFT)
+  aiMode             AiMode       @default(AUTO)
   aiAnalyses         AiAnalysis[]
   aiDrafts           AiDraft[]
   aiPausedAt         DateTime?

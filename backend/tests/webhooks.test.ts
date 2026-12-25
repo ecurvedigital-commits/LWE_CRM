@@ -83,6 +83,25 @@ describe("webhooks & integrations", () => {
     await request(app).patch(url).set(admin.auth).send({ body: "Changed" }).expect(400);
   });
 
+  it("shows the real text or photo when WhatsApp delivers a withheld message again", async () => {
+    const deliver = async (m: Record<string, unknown>) => { const b = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: "waba", changes: [{ value: { messages: [{ from: "912240280002", timestamp: "1730000000", ...m }] } }] }] }); return (await post(b, sign(b)).expect(200)).body.data.processed; };
+    const hidden = { type: "unsupported", errors: [{ code: 131060 }] };
+    const row = (id: string) => prisma.message.findFirstOrThrow({ where: { externalId: id }, include: { conversation: true } });
+    await deliver({ id: "wamid.h1", ...hidden });
+    expect((await row("wamid.h1")).body).toContain("hidden by WhatsApp");
+    expect((await prisma.integrationLog.findFirstOrThrow({ where: { externalEventId: "wamid.h1" } })).payload).toMatchObject({ withheld: { code: 131060, type: "unsupported" } });
+    expect(await deliver({ id: "wamid.h1", ...hidden })).toBe(0);
+    expect(await deliver({ id: "wamid.h1", type: "text", text: { body: "Knee surgery cost?" } })).toBe(1);
+    expect(await row("wamid.h1")).toMatchObject({ body: "Knee surgery cost?", conversation: { lastMessagePreview: "Knee surgery cost?", unreadCount: 1 } });
+    // Once the content is there, a repeat changes nothing.
+    expect(await deliver({ id: "wamid.h1", type: "text", text: { body: "Other" } })).toBe(0);
+    expect((await row("wamid.h1")).body).toBe("Knee surgery cost?");
+
+    await deliver({ id: "wamid.h2", ...hidden });
+    await deliver({ id: "wamid.h2", type: "image", image: { id: "media1", mime_type: "image/jpeg", caption: "My X-ray" } });
+    expect(await row("wamid.h2")).toMatchObject({ body: "My X-ray", kind: "MEDIA", attachments: [{ providerMediaId: "media1" }] });
+  });
+
   it("returns the stored original email to people who may see the thread, and leaves it out of the message list", async () => {
     const admin = await userWithToken("ADMIN");
     const outsider = await userWithToken("SALES_EXECUTIVE");

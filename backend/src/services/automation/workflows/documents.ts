@@ -7,7 +7,7 @@ import type { DocumentType, PatientDocument } from "@prisma/client";
 import * as z4 from "zod/v4";
 import { prisma } from "../../../config/prisma.js";
 import { fetchGmailAttachment } from "../../../integrations/gmail.js";
-import { fetchWhatsAppMedia } from "../../../integrations/whatsapp.js";
+import { loadWhatsAppMedia } from "../../whatsapp-media.service.js";
 import { uploadDir } from "../../../middleware/upload.js";
 import type { AuthUser } from "../../../models/types.js";
 import { ApiError } from "../../../utils/errors.js";
@@ -185,7 +185,7 @@ export async function parseMessageAttachment(user: AuthUser, conversationId: str
     let bytes: Buffer;
     let mimeType = att.mimeType ?? "application/octet-stream";
     if (msg.conversation.channel === "WHATSAPP" && att.providerMediaId) {
-      const f = await fetchWhatsAppMedia((await getCredentials("WHATSAPP")).creds, att.providerMediaId);
+      const f = await loadWhatsAppMedia(att.providerMediaId);
       bytes = f.buffer;
       mimeType = att.mimeType ?? f.mimeType ?? mimeType;
     } else if (msg.conversation.channel === "GMAIL" && att.providerMessageId && att.providerMediaId) {

@@ -19,8 +19,6 @@ aiRoutes.delete("/api-key", requirePermission("ai.manage"), c.removeKey);
 aiRoutes.get("/dashboard", requirePermission("ai.read"), validate({ query: c.dashboardSchema }), c.dashboard);
 
 aiRoutes.get("/drafts", requirePermission("ai.read"), validate({ query: c.listDraftsSchema }), c.listDrafts);
-aiRoutes.post("/drafts/:id/approve", requirePermission("ai.review"), validate({ params: idParam, body: c.approveDraftSchema }), c.approveDraft);
-aiRoutes.post("/drafts/:id/reject", requirePermission("ai.review"), validate({ params: idParam, body: c.rejectDraftSchema }), c.rejectDraft);
 
 aiRoutes.get("/leads/:id", requirePermission("ai.read"), validate({ params: idParam }), c.leadAi);
 aiRoutes.patch("/leads/:id", requirePermission("ai.review"), validate({ params: idParam, body: c.leadAiSchema }), c.updateLeadAi);

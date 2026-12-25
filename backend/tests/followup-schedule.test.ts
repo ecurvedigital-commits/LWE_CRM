@@ -9,7 +9,7 @@ vi.mock("../src/services/ai-client.service.js", async (orig) => ({
   callClaude: async (call: { tools?: unknown[]; messages: unknown[] }) => {
     const usage = { inputTokens: 1, outputTokens: 1, costUsd: 0 };
     if (!call.tools) {
-      const a = { language: "en", intent: "GENERAL_QUESTION", urgency: "LOW", stage: "CONTACTED", summary: "Asks to be messaged later.", confidence: 0.9, interested: false, handoff_reasons: [], contact_name: null, low_risk_question: true };
+      const a = { language: "en", intent: "GENERAL_QUESTION", urgency: "LOW", stage: "CONTACTED", summary: "Asks to be messaged later.", confidence: 0.9, interested: false, handoff_reasons: [], contact_name: null, company_name: null, low_risk_question: true };
       return { response: { model: "m", stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(a) }] }, usage };
     }
     script.prompt = JSON.stringify(call.messages[0]);

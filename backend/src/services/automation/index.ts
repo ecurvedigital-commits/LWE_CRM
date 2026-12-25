@@ -1,4 +1,6 @@
 import { logger } from "../../config/logger.js";
+import { registerContactNameJob, scanNamelessContacts } from "../contact-name.service.js";
+import { registerWhatsAppMediaJob, scanWhatsAppMedia } from "../whatsapp-media.service.js";
 import { registerCoreJobs } from "./jobs.js";
 import { registerAccountsWorkflows, scanPartnerAlerts, scanPaymentReminders } from "./workflows/accounts.js";
 import { registerAiWorkflows } from "./workflows/ai.js";
@@ -33,6 +35,10 @@ export function registerAutomations() {
   registerAccountsWorkflows();
   registerRetentionWorkflows();
   registerDocumentWorkflows();
+  registerWhatsAppMediaJob();
+  registerContactNameJob();
+  registerScanner("whatsapp_media", 5 * 60_000, () => scanWhatsAppMedia());
+  registerScanner("contact_names", 60 * 60_000, () => scanNamelessContacts());
   registerScanner("plan_expiry", 15 * 60_000, scanPlanExpiry);
   registerScanner("untouched", 15 * 60_000, () => scanUntouchedLeads());
   registerScanner("pre_visit", 15 * 60_000, () => scanPreVisit());

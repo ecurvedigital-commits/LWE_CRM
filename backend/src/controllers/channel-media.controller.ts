@@ -1,8 +1,9 @@
 import type { Request, Response } from "express";
 import { getCredentials } from "../services/integration.service.js";
+import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { fetchGmailAttachment } from "../integrations/gmail.js";
-import { fetchWhatsAppMedia } from "../integrations/whatsapp.js";
+import { loadWhatsAppMedia } from "../services/whatsapp-media.service.js";
 import { conversationScope } from "./conversation.controller.js";
 import { sendAttachment } from "../utils/download.js";
 import { ApiError } from "../utils/errors.js";
@@ -41,7 +42,9 @@ export async function whatsAppAttachment(req: Request, res: Response) {
   const attachments = await findMessage(req, "WHATSAPP");
   const attachment = attachments?.find((item) => item.providerMediaId === mediaId);
   if (!attachment) throw ApiError.notFound("Message attachment");
-  const { creds } = await getCredentials("WHATSAPP");
-  const file = await fetchWhatsAppMedia(creds, mediaId);
+  const file = await loadWhatsAppMedia(mediaId).catch((e: Error) => {
+    logger.warn({ error: e.message }, "WhatsApp media could not be loaded");
+    throw ApiError.badRequest("WhatsApp did not give this file. It keeps files for only 7 days; older ones can be opened in WhatsApp on the phone.");
+  });
   sendAttachment(res, file.buffer, attachment.name ?? "whatsapp-media", attachment.mimeType ?? file.mimeType);
 }

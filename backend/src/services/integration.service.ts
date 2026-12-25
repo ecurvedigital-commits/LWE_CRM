@@ -3,7 +3,7 @@ import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { getAdapter, INTEGRATED_CHANNELS } from "../integrations/registry.js";
-import { fetchLeadgen, graphGet } from "../integrations/meta.js";
+import { fetchLeadgen, graphGet, WITHHELD_MESSAGE } from "../integrations/meta.js";
 import { fetchGmailHistory, gmailCurrentHistoryId, startGmailWatch, stopGmailWatch } from "../integrations/gmail.js";
 import { pollImapInbox, usesAppPassword } from "../integrations/email-imap.js";
 import type { FormLead } from "../integrations/form-lead-email.js";
@@ -458,6 +458,26 @@ export async function applyWhatsAppContacts(contacts: { phone: string; name: str
   return matched;
 }
 
+/**
+ * WhatsApp can first deliver a message as "currently unavailable" and send it again with its content. Puts the real
+ * content into the stored message. Returns false when there is nothing to fill in (an ordinary repeated delivery).
+ */
+export async function fillWithheldMessage(m: InboundMessage) {
+  if (m.channel !== "WHATSAPP" || m.withheld || !m.body.trim()) return false;
+  const old = await prisma.message.findFirst({
+    where: { externalId: m.externalEventId, conversation: { channel: "WHATSAPP", externalThreadId: m.threadId } },
+    select: { id: true, body: true, conversation: { select: { id: true, assignedToId: true, lastMessagePreview: true, lead: { select: { ownerId: true } } } } },
+  });
+  if (!old || !WITHHELD_MESSAGE.test(old.body)) return false;
+  // Only while it is still the notice: text a person typed in meanwhile is kept.
+  const { count } = await prisma.message.updateMany({ where: { id: old.id, body: old.body }, data: { body: m.body, kind: m.kind ?? "TEXT", attachments: m.attachments as Prisma.InputJsonValue | undefined } });
+  if (!count) return false;
+  const conv = old.conversation;
+  if (conv.lastMessagePreview === old.body.slice(0, 160)) await prisma.conversation.update({ where: { id: conv.id }, data: { lastMessagePreview: m.body.slice(0, 160) } });
+  realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { messageStatus: true });
+  return true;
+}
+
 export async function processInboundMessage(m: InboundMessage) {
   if (m.historical) {
     const stored = await storeHistoricalMessage(m);
@@ -530,7 +550,8 @@ export async function processInboundMessage(m: InboundMessage) {
     // Any reply stops automatic follow-ups and reopens a Dormant/Dead lead; then the AI reads the message.
     await onPatientReply(lead).catch((err) => logger.error({ error: (err as Error).message }, "Follow-up cancellation failed"));
     const fresh = await prisma.lead.findUnique({ where: { id: lead.id }, select: { id: true, patientId: true, aiMode: true, aiPausedAt: true } });
-    if (fresh) await queueInboundForAi(messageId, fresh);
+    // Content WhatsApp held back often follows within seconds: give it a moment so the AI answers the real message.
+    if (fresh) await queueInboundForAi(messageId, fresh, m.withheld ? 60_000 : 0);
     emitAutomationEvent("MESSAGE_RECEIVED", { leadId: lead.id, patientId, entityType: "Lead", entityId: lead.id, eventId: messageId, data: { messageId, conversationId: conv.id, channel: m.channel, kind: m.kind ?? "TEXT" } });
   }
   await touchSync(m.channel);

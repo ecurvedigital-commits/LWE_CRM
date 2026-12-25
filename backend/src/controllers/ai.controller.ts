@@ -4,7 +4,6 @@ import { z } from "zod";
 import { stageOf } from "../config/pipeline.js";
 import { prisma } from "../config/prisma.js";
 import { can } from "../middleware/auth.js";
-import { reviewDraft } from "../services/ai-assistant.service.js";
 import { aiConfigured, checkAiConnection, saveApiKey } from "../services/ai-client.service.js";
 import { aiDashboard, leadAiTimeline, listOnboarded, planOnboarding } from "../services/ai-ops.service.js";
 import { applyAiModeToOpenLeads, getAiSettings, updateAiSettings } from "../services/ai-settings.service.js";
@@ -31,7 +30,7 @@ export const updateSettingsSchema = z
   .object({
     globalPause: z.boolean().optional(), dryRun: z.boolean().optional(), replyModel: modelName, classifyModel: modelName,
     sendWindowStart: z.number().int().min(0).max(23).optional(), sendWindowEnd: z.number().int().min(1).max(24).optional(),
-    defaultLeadAiMode: z.enum(["DRAFT", "AUTO", "OFF"]).optional(),
+    defaultLeadAiMode: z.enum(["AUTO", "OFF"]).optional(),
   })
   .strict()
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");
@@ -44,7 +43,7 @@ export async function updateSettings(req: Request, res: Response) {
   ok(res, after);
 }
 
-export const applyLeadModeSchema = z.object({ mode: z.enum(["DRAFT", "AUTO", "OFF"]) }).strict();
+export const applyLeadModeSchema = z.object({ mode: z.enum(["AUTO", "OFF"]) }).strict();
 
 /** Switches all open leads to one AI reply mode (leads someone turned off stay off). */
 export async function applyLeadMode(req: Request, res: Response) {
@@ -142,38 +141,9 @@ export async function listDrafts(req: Request, res: Response) {
   ]);
   const analyses = await prisma.aiAnalysis.findMany({ where: { id: { in: rows.map((r) => r.analysisId).filter((x): x is string => !!x) } } });
   const convs = await prisma.conversation.findMany({ where: { id: { in: rows.map((r) => r.conversationId) } }, select: { id: true, channel: true, lastInboundAt: true } });
-  const lastInbound = await Promise.all(rows.map((r) => prisma.message.findFirst({ where: { conversationId: r.conversationId, direction: "INBOUND", createdAt: { lte: r.createdAt } }, orderBy: { createdAt: "desc" }, select: { body: true, createdAt: true } })));
+  const lastInbound = await Promise.all(rows.map((r) => prisma.message.findFirst({ where: { conversationId: r.conversationId, direction: "INBOUND", createdAt: { lte: r.createdAt } }, orderBy: { createdAt: "desc" }, select: { body: true, createdAt: true, externalId: true, attachments: true } })));
   ok(res, rows.map((r, i) => ({ ...r, analysis: analyses.find((a) => a.id === r.analysisId) ?? null, conversation: convs.find((c) => c.id === r.conversationId) ?? null, patientMessage: lastInbound[i] })), paginationMeta(q.page, q.pageSize, total));
 }
-
-async function draftInScope(req: Request) {
-  const draft = await prisma.aiDraft.findFirst({ where: { id: String(req.params.id), lead: leadScope(req.user!) } });
-  if (!draft) throw ApiError.notFound("Draft");
-  return draft;
-}
-
-export const approveDraftSchema = z.object({ body: z.string().trim().min(1).max(3000).optional(), applyStage: z.boolean().optional() }).strict();
-export async function approveDraft(req: Request, res: Response) {
-  const draft = await draftInScope(req);
-  const input = res.locals.body as z.infer<typeof approveDraftSchema>;
-  const updated = await reviewDraft(draft.id, req.user!.id, { action: "approve", ...input }).catch(asBadRequest);
-  await audit(req, "ai.draft.approve", "AiDraft", draft.id, { edited: !!input.body && input.body !== draft.body, applyStage: !!input.applyStage });
-  ok(res, updated);
-}
-
-export const rejectDraftSchema = z.object({ reason: z.string().trim().max(500).optional() }).strict();
-export async function rejectDraft(req: Request, res: Response) {
-  const draft = await draftInScope(req);
-  const { reason } = res.locals.body as z.infer<typeof rejectDraftSchema>;
-  const updated = await reviewDraft(draft.id, req.user!.id, { action: "reject", reason }).catch(asBadRequest);
-  await audit(req, "ai.draft.reject", "AiDraft", draft.id, { reason });
-  ok(res, updated);
-}
-
-const asBadRequest = (e: unknown): never => {
-  if (e instanceof PermanentJobError) throw ApiError.badRequest(e.message);
-  throw e;
-};
 
 // ───────────────────────── Per-lead AI controls ─────────────────────────
 
@@ -188,7 +158,7 @@ export async function leadAi(req: Request, res: Response) {
   ok(res, { ...lead, stage: stageOf(lead.status), timeline: await leadAiTimeline(lead.id) });
 }
 
-export const leadAiSchema = z.object({ aiMode: z.enum(["DRAFT", "AUTO", "OFF"]).optional(), paused: z.boolean().optional(), clearHandoff: z.literal(true).optional() }).strict()
+export const leadAiSchema = z.object({ aiMode: z.enum(["AUTO", "OFF"]).optional(), paused: z.boolean().optional(), clearHandoff: z.literal(true).optional() }).strict()
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");
 export async function updateLeadAi(req: Request, res: Response) {
   const lead = await leadInScope(req);
@@ -207,7 +177,7 @@ export async function updateLeadAi(req: Request, res: Response) {
 }
 
 export const manualDraftSchema = z.object({ instruction: z.string().trim().max(1000).optional() }).strict();
-/** Staff ask the AI for a draft now (e.g. after reading the chat themselves). It always waits for review. */
+/** Staff ask the AI for a draft now (e.g. after reading the chat themselves). It is sent at once. */
 export async function requestDraft(req: Request, res: Response) {
   const lead = await leadInScope(req);
   const { instruction } = res.locals.body as z.infer<typeof manualDraftSchema>;

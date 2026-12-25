@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import type { Channel } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../config/prisma.js";
-import { applyWhatsAppContacts, getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, handleWebsiteLead, applyStatusUpdates, importWhatsAppHistory, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
+import { applyWhatsAppContacts, fillWithheldMessage, getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, handleWebsiteLead, applyStatusUpdates, importWhatsAppHistory, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
 import { parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../integrations/meta.js";
 import twilio from "twilio";
 import { parsePhoneEvent, twilioPublicUrl, verifyPhoneSignature, verifyTwilioSignature } from "../integrations/phone.js";
@@ -37,7 +37,11 @@ async function ingestMessages(messages: InboundMessage[]) {
   let processed = 0;
   for (const m of messages) {
     const log = await recordInbound(m.channel, "message", m.externalEventId, m);
-    if (!log) continue; // duplicate delivery
+    if (!log) {
+      // Delivered before. The first delivery may have come without its content, which this one now has.
+      if (await fillWithheldMessage(m)) processed++;
+      continue;
+    }
     await runLogged(log.id, () => processInboundMessage({ ...m, timestamp: new Date(m.timestamp) }));
     processed++;
   }

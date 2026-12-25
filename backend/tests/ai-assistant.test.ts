@@ -34,7 +34,7 @@ vi.mock("../src/services/ai-client.service.js", async (importOriginal) => {
 });
 
 const { prisma } = await import("../src/config/prisma.js");
-const { acknowledgement, emergencyNotice, queueInboundForAi, registerAiJobs } = await import("../src/services/ai-assistant.service.js");
+const { emergencyNotice, queueInboundForAi, registerAiJobs } = await import("../src/services/ai-assistant.service.js");
 const { leadContext } = await import("../src/services/ai-context.service.js");
 const { updateAiSettings } = await import("../src/services/ai-settings.service.js");
 const engine = await import("../src/services/followup-engine.service.js");
@@ -72,7 +72,7 @@ afterEach(() => { script.calls = 0; });
 
 const analysis = (over: Record<string, unknown> = {}) => ({
   language: "en", intent: "GREETING", urgency: "LOW", stage: "CONTACTED", summary: "The patient said hello.", confidence: 0.9,
-  interested: false, handoff_reasons: [], contact_name: null, low_risk_question: true, ...over,
+  interested: false, handoff_reasons: [], contact_name: null, company_name: null, low_risk_question: true, ...over,
 });
 
 /** A patient, an open lead and a WhatsApp conversation; `outboundAgo` adds our unanswered message that long ago. */
@@ -254,13 +254,13 @@ describe("STOP", () => {
 const draftsFor = (leadId: string) => prisma.aiDraft.findMany({ where: { leadId }, orderBy: { createdAt: "asc" } });
 
 describe("AI reading and replies", () => {
-  it("drafts a reply for staff to approve (Draft mode) and creates the task it proposed, once", async () => {
-    const { lead, phone } = await makeLead();
+  it("sends the reply and creates the task it proposed, once", async () => {
+    const { lead, phone } = await makeLead({ aiMode: "AUTO" });
     script.analysis = analysis({ intent: "REPORT_SHARED", interested: true });
     await reply(phone, "I will send my MRI tomorrow");
     await drain(); // analyze → draft
     const [draft] = await draftsFor(lead.id);
-    expect(draft).toMatchObject({ status: "PENDING", autoSent: false, body: script.reply.body });
+    expect(draft).toMatchObject({ status: "SENT", autoSent: true, body: script.reply.body });
     expect(await prisma.followUp.count({ where: { leadId: lead.id, category: "COLLECT_REPORTS", source: "AI" } })).toBe(1);
     // A second message: the AI proposes the same task again, but it is not duplicated.
     await reply(phone, "Also my X-ray");
@@ -309,19 +309,53 @@ describe("AI reading and replies", () => {
     expect((await name()).contactName).toBe("Ahmed Ali");
   });
 
-  it("holds a high-risk reply for staff and acknowledges the message once", async () => {
-    const { lead, phone } = await makeLead({ aiMode: "AUTO" });
-    script.reply = { ...script.reply, risk_level: "HIGH" };
-    await reply(phone, "Which medicine should I stop?");
+  it("names a company chat after the company, also for chats received earlier", async () => {
+    const { findContactName, scanNamelessContacts } = await import("../src/services/contact-name.service.js");
+    const nameless = async () => {
+      const l = await makeLead();
+      await prisma.patient.update({ where: { id: l.patient.id }, data: { fullName: `+${l.phone}` } });
+      await prisma.conversation.update({ where: { id: l.conv.id }, data: { contactName: `+${l.phone}` } });
+      return l;
+    };
+    const named = async (id: string) => prisma.conversation.findUniqueOrThrow({ where: { id }, include: { patient: true } });
+    const a = await nameless();
+    script.analysis = analysis({ company_name: "Apollo Pharmacy" });
+    await processInboundMessage({ channel: "WHATSAPP", externalEventId: `wamid.${uid()}`, threadId: a.phone, contactName: `+${a.phone}`, phone: `+${a.phone}`, body: "This is Apollo Pharmacy", timestamp: new Date() });
     await drain();
-    await reply(phone, "Please tell me");
+    expect(await named(a.conv.id)).toMatchObject({ contactName: "Apollo Pharmacy", patient: { fullName: "Apollo Pharmacy" } });
+
+    const b = await nameless();
+    await prisma.message.create({ data: { conversationId: b.conv.id, direction: "INBOUND", body: "Ravi here from City Labs", status: "RECEIVED" } });
+    expect(await scanNamelessContacts()).toBeGreaterThan(0);
+    script.analysis = { contact_name: "Ravi", company_name: "City Labs" };
     await drain();
-    const drafts = await draftsFor(lead.id);
-    expect(drafts.filter((d) => d.kind === "reply").map((d) => d.status)).toEqual(["PENDING", "PENDING"]);
-    expect(drafts.filter((d) => d.kind === "acknowledgement")).toEqual([expect.objectContaining({ status: "SENT", body: acknowledgement("en") })]);
+    expect((await named(b.conv.id)).contactName).toBe("Ravi (City Labs)");
+    script.calls = 0;
+    expect(await findContactName(b.conv.id)).toBeNull(); // already named: no AI call
+    expect(script.calls).toBe(0);
   });
 
-  it("does not auto-answer company emails or reactions", async () => {
+  it("sends a high-risk reply too, without approval", async () => {
+    const { lead, phone } = await makeLead({ aiMode: "AUTO" });
+    script.reply = { ...script.reply, risk_level: "HIGH" };
+    script.handoff = "Asks which medicine to stop";
+    await reply(phone, "Which medicine should I stop?");
+    await drain();
+    expect(await draftsFor(lead.id)).toEqual([expect.objectContaining({ kind: "reply", riskLevel: "HIGH", status: "SENT", autoSent: true })]);
+    expect((await prisma.lead.findUniqueOrThrow({ where: { id: lead.id } })).handoffReason).toBe("Asks which medicine to stop");
+  });
+
+  it("sends the reply in the patient's language, and the emergency notice too", async () => {
+    const { lead, phone } = await makeLead({ aiMode: "AUTO" });
+    script.analysis = analysis({ language: "bn" });
+    script.reply = { ...script.reply, body: "নমস্কার! আপনার কোন চিকিৎসা প্রয়োজন?", language: "bn" };
+    await reply(phone, "আমি চিকিৎসার জন্য আসতে চাই");
+    await drain();
+    expect((await draftsFor(lead.id))[0]).toMatchObject({ status: "SENT", language: "bn", body: "নমস্কার! আপনার কোন চিকিৎসা প্রয়োজন?" });
+    for (const l of ["mr", "gu", "pa", "ta", "te", "kn", "ml", "ur", "ne"]) expect(emergencyNotice(l)).not.toBe(emergencyNotice("en"));
+  });
+
+  it("answers company emails, but not reactions or no-reply addresses", async () => {
     const { lead, conv, phone } = await makeLead({ aiMode: "AUTO" });
     await processInboundMessage({ channel: "WHATSAPP", externalEventId: `wamid.${uid()}`, threadId: phone, contactName: "Amina Test", phone: `+${phone}`, body: "Reacted 👍", noReply: true, timestamp: new Date() });
     expect(await prisma.message.count({ where: { conversationId: conv.id, body: "Reacted 👍" } })).toBe(1);
@@ -332,10 +366,16 @@ describe("AI reading and replies", () => {
     const m = await prisma.message.create({ data: { conversationId: conv.id, direction: "INBOUND", kind: "EMAIL", body: "Estimate attached", status: "RECEIVED" } });
     await queueInboundForAi(m.id, { id: lead.id, patientId: lead.patientId, aiMode: "AUTO", aiPausedAt: null });
     await drain();
-    expect(await draftsFor(lead.id)).toEqual([expect.objectContaining({ kind: "reply", status: "PENDING", autoSent: false })]);
+    expect(await draftsFor(lead.id)).toEqual([expect.objectContaining({ kind: "reply", status: "SENT", autoSent: true })]);
+
+    await prisma.conversation.update({ where: { id: conv.id }, data: { contactHandle: "no-reply@some-hospital.com" } });
+    const n = await prisma.message.create({ data: { conversationId: conv.id, direction: "INBOUND", kind: "EMAIL", body: "Ticket created", status: "RECEIVED" } });
+    await queueInboundForAi(n.id, { id: lead.id, patientId: lead.patientId, aiMode: "AUTO", aiPausedAt: null });
+    await drain();
+    expect((await draftsFor(lead.id)).map((d) => d.status).sort()).toEqual(["SENT", "SKIPPED"]);
   });
 
-  it("hands complaints and symptoms to a person and never auto-sends them", async () => {
+  it("answers complaints and symptoms at once and tells staff", async () => {
     const { lead, phone } = await makeLead({ aiMode: "AUTO" });
     script.analysis = analysis({ intent: "SYMPTOMS_OR_MEDICAL", urgency: "MEDIUM", handoff_reasons: ["SYMPTOMS"] });
     await reply(phone, "My knee is swollen after the injection, is that normal?");
@@ -343,8 +383,7 @@ describe("AI reading and replies", () => {
     const l = await prisma.lead.findUniqueOrThrow({ where: { id: lead.id } });
     expect(l.handoffReason).toMatch(/SYMPTOMS/);
     const drafts = await draftsFor(lead.id);
-    expect(drafts.find((d) => d.kind === "reply")).toMatchObject({ autoSent: false, status: "PENDING" });
-    expect(drafts.find((d) => d.kind === "acknowledgement")).toMatchObject({ autoSent: true, status: "SENT", body: acknowledgement("en") });
+    expect(drafts).toEqual([expect.objectContaining({ kind: "reply", autoSent: true, status: "SENT" })]);
     expect(await prisma.notification.count({ where: { userId: exec.user.id, type: "ai.handoff" } })).toBeGreaterThan(0);
   });
 
@@ -391,23 +430,7 @@ describe("AI reading and replies", () => {
   });
 });
 
-describe("reviewing drafts", () => {
-  it("approve sends once; approving again is refused", async () => {
-    const { lead, phone } = await makeLead();
-    await reply(phone, "Hello");
-    await drain();
-    const [draft] = await draftsFor(lead.id);
-    const first = await request(app).post(`/api/ai/drafts/${draft.id}/approve`).set(exec.auth).send({ body: "Hello Amina! How can we help?" });
-    expect(first.status).toBe(200);
-    const again = await request(app).post(`/api/ai/drafts/${draft.id}/approve`).set(exec.auth).send({});
-    expect(again.status).toBe(400);
-    await drain();
-    await drain();
-    const sent = await prisma.aiDraft.findUniqueOrThrow({ where: { id: draft.id } });
-    expect(sent).toMatchObject({ status: "SENT", body: "Hello Amina! How can we help?", dryRun: true });
-    expect(await prisma.job.count({ where: { type: "ai.send", payload: { path: ["draftId"], equals: draft.id } } })).toBe(1);
-  });
-
+describe("AI replies list", () => {
   it("staff only see drafts for leads they may see", async () => {
     const other = await userWithToken("SALES_EXECUTIVE");
     const res = await request(app).get("/api/ai/drafts").set(other.auth);

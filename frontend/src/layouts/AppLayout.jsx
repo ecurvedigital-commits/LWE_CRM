@@ -40,7 +40,7 @@ const CRM = [
 
 const AI = [
   { to: "/ai", label: "AI Dashboard", icon: Sparkles, perms: ["ai.read"] },
-  { to: "/ai-inbox", label: "AI Inbox", icon: Bot, perms: ["ai.read"], badge: "aiDrafts" },
+  { to: "/ai-inbox", label: "AI Replies", icon: Bot, perms: ["ai.read"] },
   { to: "/tasks", label: "Task Board", icon: ClipboardList, perms: ["ai.read"] },
   { to: "/ai-templates", label: "Templates", icon: FileText, perms: ["ai.read"] },
   { to: "/automations", label: "Automations", icon: Workflow, perms: ["automation.read"], badge: "approvals" },
@@ -74,14 +74,14 @@ function NavItem({ item, collapsed, badge, onNavigate }) {
   );
 }
 
-function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen, followUpsDue, aiDrafts, approvals }) {
+function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen, followUpsDue, approvals }) {
   const { user, can, logout } = useAuth();
   const { channels, inboxCounts, connected } = useRealtime();
   const navigate = useNavigate();
   // Phone leads are logged manually (no telephony provider needed), so Phone always counts as active.
   const status = { ...Object.fromEntries((channels ?? []).map((c) => [c.channel, c.status])), PHONE: "CONNECTED" };
   const close = () => setMobileOpen(false);
-  const badges = { inbox: inboxCounts?.unreadConversations, followups: followUpsDue, aiDrafts, approvals };
+  const badges = { inbox: inboxCounts?.unreadConversations, followups: followUpsDue, approvals };
   const connectedCount = Object.values(status).filter((s) => s === "CONNECTED").length;
 
   const body = (
@@ -266,7 +266,6 @@ export default function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [quickAdd, setQuickAdd] = useState(false);
   const [followUpsDue, setFollowUpsDue] = useState(0);
-  const [aiDrafts, setAiDrafts] = useState(0);
   const [approvals, setApprovals] = useState(0);
   const navigate = useNavigate();
   const location = useLocation();
@@ -277,17 +276,13 @@ export default function AppLayout() {
     api.get("/followups/counts", { assignedToId: "me" }).then((c) => setFollowUpsDue(c.today + c.overdue)).catch(() => {});
   }, [can, location.pathname]);
   useEffect(() => {
-    if (!can("ai.read")) return;
-    api.get("/ai/drafts", { status: "PENDING", pageSize: 1 }).then((r) => setAiDrafts(r.meta?.total ?? 0)).catch(() => {});
-  }, [can, location.pathname]);
-  useEffect(() => {
     if (!can("automation.approve")) return;
     api.get("/automations/approvals", { status: "PENDING", pageSize: 1 }).then((r) => setApprovals(r.meta?.total ?? 0)).catch(() => {});
   }, [can, location.pathname]);
 
   return (
     <div className="min-h-screen bg-slate-50/80">
-      <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} followUpsDue={followUpsDue} aiDrafts={aiDrafts} approvals={approvals} />
+      <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} followUpsDue={followUpsDue} approvals={approvals} />
       <div className={cx("transition-[padding]", collapsed ? "lg:pl-[76px]" : "lg:pl-64")}>
         <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur">
           <div className="flex h-[68px] items-center gap-3 px-4 sm:px-6">

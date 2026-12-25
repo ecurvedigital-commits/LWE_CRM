@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, FileText, Lock, MessageSquare, Paperclip, PenSquare, PhoneCall, RotateCw, Search, Send, Sparkles, StickyNote, Trash2, UserRound, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, Lock, MessageSquare, Paperclip, PenSquare, PhoneCall, RotateCw, Search, Send, Sparkles, StickyNote, Trash2, UserRound, X } from "lucide-react";
 import { Avatar, Badge, Button, Card, ConfirmDialog, cx, EmptyState, ErrorState, Field, Input, Modal, Select, Skeleton, Tabs, Textarea } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
+import { ChatAttachment, isAudio, isImage } from "./ChatAttachment";
 import EmailMessage from "./EmailMessage";
 import { MessageText } from "../../components/MessageText";
 import { LeadStatusBadge } from "../../components/StatusBadge";
@@ -14,7 +15,8 @@ import ReplySuggestions from "../automations/ReplySuggestions";
 import { useApi, useDebounce } from "../../hooks/useApi";
 import { useLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
-import { fileSize, fmtDate, fmtDateTime, fmtTime, timeAgo } from "../../utils/format";
+import { isFilePlaceholder, previewText } from "../../utils/messageText";
+import { fmtDate, fmtDateTime, fmtTime, timeAgo } from "../../utils/format";
 import { FollowUpModal } from "../leads/LeadActions";
 
 /** Meta only delivers free text within 24 hours of the patient's last message. */
@@ -153,7 +155,7 @@ function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
                 {!hasName(c.contactName) && <span className="block text-[11px] font-semibold text-amber-700">No name yet</span>}
                 {c.subject && <span className="block truncate text-xs font-semibold text-slate-600">{c.subject}</span>}
                 <span className="flex items-center justify-between gap-2">
-                  <span className={cx("truncate text-xs", c.unreadCount ? "font-semibold text-slate-700" : "text-slate-500")}>{c.lastMessagePreview}</span>
+                  <span className={cx("truncate text-xs", c.unreadCount ? "font-semibold text-slate-700" : "text-slate-500")}>{previewText(c.lastMessagePreview)}</span>
                   {c.unreadCount > 0 && <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-indigo-600 px-1.5 text-[10px] font-bold text-white">{c.unreadCount}</span>}
                 </span>
                 <span className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">{c.assignedTo ? <><UserRound className="h-3 w-3" />{c.assignedTo.name}</> : "Unassigned"}{c.lead && <> · {c.lead.code}</>}</span>
@@ -171,43 +173,6 @@ function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
         )}
       </div>
     </div>
-  );
-}
-
-const isImage = (a) => a.mimeType?.startsWith("image/") || /\.(jpe?g|png|gif|webp|heic)$/i.test(a.name || "") || a.name === "image";
-const isVideo = (a) => a.mimeType?.startsWith("video/") || /\.(mp4|mov|webm)$/i.test(a.name || "") || a.name === "video";
-const isAudio = (a) => a.mimeType?.startsWith("audio/") || /\.(mp3|ogg|m4a|wav|weba)$/i.test(a.name || "") || a.name === "audio";
-const canOpenInline = (a) => isImage(a) || isVideo(a) || isAudio(a) || a.mimeType === "application/pdf" || /\.pdf$/i.test(a.name || "") || a.mimeType === "text/plain";
-
-function AttachmentItem({ a, channel, externalId, toast }) {
-  const [imgFailed, setImgFailed] = useState(false);
-  const openOrDownload = () => {
-    const action = a.documentId
-      ? (canOpenInline(a) ? api.open(`/documents/${a.documentId}/download`) : api.download(`/documents/${a.documentId}/download`, undefined, a.name))
-      : channel === "GMAIL" && a.providerMessageId && a.providerMediaId
-        ? api.download(`/channels/gmail/messages/${encodeURIComponent(a.providerMessageId)}/attachments/${encodeURIComponent(a.providerMediaId)}`, undefined, a.name)
-        : channel === "WHATSAPP" && a.providerMediaId && externalId
-          ? api.download(`/channels/whatsapp/messages/${encodeURIComponent(externalId)}/media/${encodeURIComponent(a.providerMediaId)}`, undefined, a.name)
-          : a.url ? Promise.resolve(window.open(a.url, "_blank", "noopener")) : Promise.resolve();
-    Promise.resolve(action).catch((e) => toast.error(e));
-  };
-  if (a.url && isImage(a) && !imgFailed) {
-    return (
-      <a href={a.url} target="_blank" rel="noopener noreferrer" className="mt-2 block overflow-hidden rounded-lg border border-black/10">
-        <img src={a.url} alt={a.name || "attachment"} onError={() => setImgFailed(true)} className="max-h-60 w-auto rounded-lg object-contain" />
-      </a>
-    );
-  }
-  if (a.url && isVideo(a)) {
-    return <video controls src={a.url} className="mt-2 max-h-60 w-full rounded-lg bg-black/10" />;
-  }
-  if (a.url && isAudio(a)) {
-    return <audio controls src={a.url} className="mt-2 w-full" />;
-  }
-  return (
-    <button onClick={openOrDownload} className="mt-2 flex w-full items-center gap-2 rounded-lg bg-black/5 px-2.5 py-1.5 text-left text-xs font-semibold hover:bg-black/10">
-      <FileText className="h-4 w-4 shrink-0" /><span className="truncate">{a.name}</span>{a.size ? <span className="opacity-60">{fileSize(a.size)}</span> : null}
-    </button>
   );
 }
 
@@ -274,10 +239,10 @@ function MessageBubble({ m, channel, phone, onDelete, onFilled }) {
           note ? "border border-amber-200 bg-amber-50 text-amber-900" : call ? "border border-violet-200 bg-violet-50 text-violet-900"
             : inbound ? "rounded-tl-md border border-slate-200 bg-white text-slate-800" : m.status === "FAILED" ? "rounded-tr-md border border-rose-200 bg-rose-50 text-rose-900" : "rounded-tr-md bg-indigo-600 text-white")}>
           {(note || call) && <p className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide opacity-70">{note ? <><Lock className="h-3 w-3" />Internal note</> : <><PhoneCall className="h-3 w-3" />Call log</>}</p>}
-          {inbound && channel === "WHATSAPP" && isWithheld(m.body) ? <WithheldMessage m={m} phone={phone} canFill={can("inbox.reply")} onFilled={onFilled} /> : <MessageText body={m.body} />}
+          {inbound && channel === "WHATSAPP" && isWithheld(m.body) ? <WithheldMessage m={m} phone={phone} canFill={can("inbox.reply")} onFilled={onFilled} /> : !(m.attachments?.length && isFilePlaceholder(m.body)) && <MessageText body={m.body} />}
           {Array.isArray(m.attachments) && m.attachments.map((a, i) => (
             <div key={i}>
-              <AttachmentItem a={a} channel={channel} externalId={m.externalId} toast={toast} />
+              <ChatAttachment a={a} channel={channel} externalId={m.externalId} toast={toast} />
               {inbound && can("ai.review") && a.providerMediaId && ["WHATSAPP", "GMAIL"].includes(channel) && (isImage(a) || isAudio(a) || a.mimeType === "application/pdf") && <ReadWithAi m={m} index={i} a={a} toast={toast} />}
             </div>
           ))}
@@ -426,7 +391,7 @@ function Thread({ id, onBack, onChanged }) {
             <div key={m.id}>
               {conv.channel !== "GMAIL" && (i === 0 || fmtDate(m.createdAt) !== fmtDate(messages[i - 1].createdAt)) && <p className="my-4 text-center text-[11px] font-semibold text-slate-400">{fmtDate(m.createdAt, { weekday: "short" })}</p>}
               {conv.channel === "GMAIL" && m.kind === "EMAIL" ? <EmailMessage m={m} conv={conv} startOpen={i === messages.length - 1 || (m.direction === "INBOUND" && !m.readAt)} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined}
-                renderAttachment={(a, n) => <div key={n}><AttachmentItem a={a} channel="GMAIL" externalId={m.externalId} toast={toast} />{m.direction === "INBOUND" && can("ai.review") && a.providerMediaId && (isImage(a) || a.mimeType === "application/pdf") && <ReadWithAi m={m} index={n} a={a} toast={toast} />}</div>} />
+                renderAttachment={(a, n) => <div key={n}><ChatAttachment a={a} channel="GMAIL" externalId={m.externalId} toast={toast} />{m.direction === "INBOUND" && can("ai.review") && a.providerMediaId && (isImage(a) || a.mimeType === "application/pdf") && <ReadWithAi m={m} index={n} a={a} toast={toast} />}</div>} />
               : <MessageBubble m={m} channel={conv.channel} phone={conv.patient?.phone ?? conv.contactHandle} onFilled={(u) => { setMessages((ms) => ms.map((x) => (x.id === u.id ? { ...x, ...u } : x))); onChanged(); }} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined} />}
             </div>
           ))}

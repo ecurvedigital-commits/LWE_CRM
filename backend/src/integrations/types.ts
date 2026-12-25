@@ -33,6 +33,8 @@ export interface InboundMessage {
   timestamp: Date;
   /** Shown in the chat but not something to answer (a reaction, a deleted message, a number change). */
   noReply?: boolean;
+  /** Why WhatsApp sent no content (Meta error code and message type); kept in the webhook log. */
+  withheld?: { code?: number; type?: string };
   /** Imported chat history (WhatsApp coexistence): stored without creating leads, unread counts or notifications. */
   historical?: boolean;
 }

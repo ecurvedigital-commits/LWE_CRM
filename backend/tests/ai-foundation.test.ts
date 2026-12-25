@@ -214,7 +214,8 @@ describe("AI settings and access", () => {
 
   it("new leads start in the AI reply mode chosen in Settings, and it can be applied to open leads", async () => {
     expect((await request(app).get("/api/ai/settings").set(admin.auth)).body.data.defaultLeadAiMode).toBe("AUTO"); // the default
-    await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "DRAFT" });
+    await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "OFF" });
+    expect((await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "DRAFT" })).status).toBe(422); // no approval mode
     expect((await request(app).patch("/api/ai/settings").set(exec.auth).send({ defaultLeadAiMode: "AUTO" })).status).toBe(403);
     expect((await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "FAST" })).status).toBe(422);
 
@@ -225,11 +226,12 @@ describe("AI settings and access", () => {
       return prisma.lead.findUniqueOrThrow({ where: { id: conv.leadId! } });
     };
     const before = await leadOf(phone());
-    expect(before.aiMode).toBe("DRAFT");
+    expect(before.aiMode).toBe("OFF");
+    await prisma.lead.update({ where: { id: before.id }, data: { aiMode: "DRAFT" } }); // an old lead from before approvals were removed
     const off = await leadOf(phone());
     await prisma.lead.update({ where: { id: off.id }, data: { aiMode: "OFF" } });
     const closed = await leadOf(phone());
-    await prisma.lead.update({ where: { id: closed.id }, data: { status: "DROPPED" } });
+    await prisma.lead.update({ where: { id: closed.id }, data: { status: "DROPPED", aiMode: "DRAFT" } });
 
     try {
       const set = await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "AUTO" });
@@ -248,7 +250,7 @@ describe("AI settings and access", () => {
       expect(mode(closed.id)).toBe("DRAFT");
       expect(await prisma.auditLog.count({ where: { action: "ai.lead_mode.apply_open" } })).toBeGreaterThanOrEqual(1);
     } finally {
-      await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "DRAFT" });
+      await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "AUTO" });
       await prisma.lead.updateMany({ where: { aiMode: "AUTO" }, data: { aiMode: "DRAFT" } });
     }
   });

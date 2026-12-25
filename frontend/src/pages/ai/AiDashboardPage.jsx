@@ -20,7 +20,7 @@ function Onboarded() {
       const r = await api.post(`/ai/onboarded/${lead.id}/plan`);
       toast.success([
         r.tasksCreated.length ? `${r.tasksCreated.length} task(s) created` : "No new tasks needed",
-        r.draftQueued ? "a message draft is being written (see AI Inbox)" : r.needsConversation ? "no WhatsApp/email conversation to draft a message in" : null,
+        r.draftQueued ? "the AI is writing to the patient" : r.needsConversation ? "no WhatsApp/email conversation to draft a message in" : null,
       ].filter(Boolean).join("; ") + ".");
       reload();
     } catch (e) { toast.error(e); } finally { setBusy(null); }
@@ -60,14 +60,13 @@ export default function AiDashboardPage() {
     <div>
       <PageHeader title="AI assistant" subtitle="What the AI read, drafted and sent, and what it cost."
         badges={settings && <>{settings.dryRun && <Badge tone="amber">Dry-run: nothing is sent</Badge>}{settings.globalPause && <Badge tone="rose">Paused</Badge>}</>}
-        actions={<><Select value={days} onChange={(e) => setDays(Number(e.target.value))} className="w-36"><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option></Select><Link to="/ai-inbox"><Button variant="primary" icon={Inbox}>AI Inbox{d?.replies.pending ? ` (${d.replies.pending})` : ""}</Button></Link></>} />
+        actions={<><Select value={days} onChange={(e) => setDays(Number(e.target.value))} className="w-36"><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option></Select><Link to="/ai-inbox"><Button variant="primary" icon={Inbox}>AI Replies{d?.replies.pending ? ` (${d.replies.pending})` : ""}</Button></Link></>} />
       {loading && !d && <Skeleton className="h-40" />}
       {error && <Card><ErrorState error={error} onRetry={reload} /></Card>}
       {d && (
         <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard icon={MessageSquareText} label="Messages read" value={fmtNum(d.messagesRead)} tone="indigo" />
-          <StatCard icon={Bot} label="Replies sent" value={fmtNum(d.replies.sent)} sub={<span className="text-xs text-slate-500">{d.replies.autoSent} auto · {d.replies.approvedSent} approved</span>} tone="emerald" />
-          <StatCard icon={Inbox} label="Waiting for review" value={fmtNum(d.replies.pending)} tone="amber" />
+          <StatCard icon={Bot} label="Replies sent" value={fmtNum(d.replies.sent)} tone="emerald" />
           <StatCard icon={ClipboardCheck} label="Dry-run (not sent)" value={fmtNum(d.replies.dryRun)} tone="slate" />
           <StatCard icon={ShieldAlert} label="Handed to a person" value={fmtNum(d.handoffs)} tone="orange" />
           <StatCard icon={Siren} label="Possible emergencies" value={fmtNum(d.emergencies)} tone="rose" />

@@ -68,8 +68,7 @@ function ApiKeyCard({ settings, onChange }) {
 }
 
 const LEAD_MODES = {
-  DRAFT: { label: "Draft", hint: "The AI writes a reply and a person approves it before it is sent." },
-  AUTO: { label: "Auto", hint: "Every message is answered at once, without approval. Medical, complaint and payment-dispute messages get an acknowledgement, and a person writes the full answer. Emails from company addresses are only drafted." },
+  AUTO: { label: "Auto", hint: "The AI answers every message itself, without approval. For medical questions, complaints and payment disputes it sends a careful reply without medical advice or promises, and staff are notified." },
   OFF: { label: "Off", hint: "The AI does not reply to new leads." },
 };
 
@@ -78,7 +77,7 @@ function LeadModeRow({ settings, saving, patch }) {
   const toast = useToast();
   const [confirm, setConfirm] = useState(false);
   const [applying, setApplying] = useState(false);
-  const mode = settings.defaultLeadAiMode ?? "DRAFT";
+  const mode = settings.defaultLeadAiMode ?? "AUTO";
   const apply = async () => {
     setApplying(true);
     try {
@@ -124,7 +123,7 @@ function AutomationCard({ settings, onChange }) {
       <div className="space-y-4 p-5">
         <div className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 p-3">
           <div><p className="text-sm font-semibold text-slate-800">Dry-run mode</p><p className="text-xs text-slate-500">The AI reads, drafts and plans follow-ups, but nothing is sent to patients. Sends are recorded on the lead timeline instead.</p>{settings.dryRunForcedByEnv && <p className="mt-1 text-xs font-semibold text-amber-700">Forced on by AI_DRY_RUN=true on the server.</p>}</div>
-          <Button size="sm" variant={settings.dryRun ? "solid" : "secondary"} disabled={saving || settings.dryRunForcedByEnv} onClick={() => patch({ dryRun: !settings.dryRun }, settings.dryRun ? "Dry-run off: approved and automatic messages will now be sent." : "Dry-run on: nothing will be sent.")}>{settings.dryRun ? "On" : "Off"}</Button>
+          <Button size="sm" variant={settings.dryRun ? "solid" : "secondary"} disabled={saving || settings.dryRunForcedByEnv} onClick={() => patch({ dryRun: !settings.dryRun }, settings.dryRun ? "Dry-run off: messages will now be sent." : "Dry-run on: nothing will be sent.")}>{settings.dryRun ? "On" : "Off"}</Button>
         </div>
         <div className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 p-3">
           <div><p className="text-sm font-semibold text-slate-800">Pause everything</p><p className="text-xs text-slate-500">Stops all AI replies, automatic follow-ups and status changes at once. Queued messages wait until you resume.</p></div>

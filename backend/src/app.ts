@@ -34,7 +34,9 @@ export function createApp() {
         frameSrc: ["'self'", "https://www.facebook.com", "https://web.facebook.com", "https://business.facebook.com"],
         connectSrc: ["'self'", "https://graph.facebook.com", "https://www.facebook.com", "https://connect.facebook.net"],
         // Emails in the inbox show their own pictures, which can be on any https site.
-        imgSrc: ["'self'", "data:", "https:"],
+        // blob: is a protected chat photo, voice note or video the browser has already downloaded.
+        imgSrc: ["'self'", "data:", "blob:", "https:"],
+        mediaSrc: ["'self'", "blob:", "https:"],
       },
     },
   }));

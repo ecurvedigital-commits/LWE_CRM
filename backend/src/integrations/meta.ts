@@ -60,9 +60,10 @@ export function verifyMetaSignature(rawBody: Buffer | undefined, header: string 
 const digitsOnly = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
 /** Body, kind and attachments of one WhatsApp message object (live, echo or history). */
-function waContent(m: any): Pick<InboundMessage, "body" | "kind" | "attachments" | "noReply"> {
+function waContent(m: any): Pick<InboundMessage, "body" | "kind" | "attachments" | "noReply" | "withheld"> {
   let body = "";
   let noReply = false;
+  let withheld: InboundMessage["withheld"];
   let kind: InboundMessage["kind"] = "TEXT";
   const attachments: NonNullable<InboundMessage["attachments"]> = [];
   if (m.type === "text") body = m.text?.body ?? "";
@@ -110,9 +111,10 @@ function waContent(m: any): Pick<InboundMessage, "body" | "kind" | "attachments"
   // Meta sends no content for some messages: say so, with the reason, instead of hiding the message.
   if (!body.trim()) {
     body = unsupportedText(m);
+    withheld = { code: Number(m.errors?.[0]?.code) || undefined, type: String(m.unsupported?.type ?? m.type ?? "") || undefined };
     if (["reaction", "pin", "keep_in_chat", "poll_update"].includes(m.unsupported?.type)) noReply = true;
   }
-  return { body, kind, attachments: attachments.length ? attachments : undefined, ...(noReply ? { noReply } : {}) };
+  return { body, kind, attachments: attachments.length ? attachments : undefined, ...(noReply ? { noReply } : {}), ...(withheld ? { withheld } : {}) };
 }
 
 const TEXT_KEYS = new Set(["body", "text", "caption", "title", "description", "header", "footer", "name", "url", "address"]);
@@ -213,6 +215,9 @@ export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]
       const business = digitsOnly(v.metadata?.display_phone_number);
       const names = new Map<string, string>((v.contacts ?? []).map((c: any) => [digitsOnly(c.wa_id), c.profile?.name?.trim() || c.profile?.username]));
       for (const c of v.contacts ?? []) if (c.user_id) names.set(String(c.user_id), c.profile?.name?.trim() || c.profile?.username);
+      // Some countries' numbers are written differently in the two places: a single contact is still the sender.
+      const only = v.contacts?.length === 1 && new Set((v.messages ?? []).map((m: any) => m?.from ?? m?.from_user_id)).size === 1
+        ? v.contacts[0].profile?.name?.trim() || v.contacts[0].profile?.username : undefined;
       for (const s of v.state_sync ?? []) {
         const phone = digitsOnly(s?.contact?.phone_number);
         const name = String(s?.contact?.full_name || s?.contact?.first_name || "").trim();
@@ -220,7 +225,7 @@ export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]
       }
       for (const m of v.messages ?? []) {
         const from = m?.from ? String(m.from) : m?.from_user_id ? String(m.from_user_id) : "";
-        if (m?.id && from) messages.push(waMessage(m, from, "INBOUND", names.get(digitsOnly(m.from)) || names.get(String(m.from_user_id))));
+        if (m?.id && from) messages.push(waMessage(m, from, "INBOUND", names.get(digitsOnly(m.from)) || names.get(String(m.from_user_id)) || only));
       }
       for (const m of v.message_echoes ?? []) {
         const to = m?.to ? digitsOnly(m.to) : m?.to_user_id ? String(m.to_user_id) : "";
