@@ -89,6 +89,8 @@ export async function update(req: Request, res: Response) {
   const dupe = await findDuplicatePatient(prisma, { phone: data.phone as string, email: data.email as string }, p.id);
   if (dupe) throw ApiError.conflict(`Another patient (${dupe.code}) already uses this phone or email`);
   const updated = await prisma.patient.update({ where: { id: p.id }, data });
+  // The inbox shows the same name as the patient record.
+  if (updated.fullName !== p.fullName) await prisma.conversation.updateMany({ where: { patientId: p.id }, data: { contactName: updated.fullName } });
   await audit(req, "patient.update", "Patient", p.id, Object.keys(res.locals.body));
   ok(res, updated);
 }

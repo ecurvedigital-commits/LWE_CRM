@@ -46,6 +46,31 @@ describe("webhooks & integrations", () => {
     expect(await prisma.message.count({ where: { conversationId: conv.id } })).toBe(2);
   });
 
+  it("names a chat stored under its number from the profile, the phone's contacts or staff, and keeps a real name", async () => {
+    const admin = await userWithToken("ADMIN");
+    const send = async (value: Record<string, unknown>) => { const b = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: "waba", changes: [{ value }] }] }); await post(b, sign(b)).expect(200); };
+    const msg = (from: string, id: string, name?: string) => send({ messages: [{ id, from, timestamp: "1730000000", type: "text", text: { body: "Hi" } }], ...(name ? { contacts: [{ wa_id: from, profile: { name } }] } : {}) });
+    const book = (phone_number: string, full_name: string) => send({ state_sync: [{ type: "contact", action: "add", contact: { full_name, phone_number } }] });
+    const conv = (t: string) => prisma.conversation.findUniqueOrThrow({ where: { channel_externalThreadId: { channel: "WHATSAPP", externalThreadId: t } }, include: { patient: true } });
+
+    await msg("914042960001", "wamid.n1");
+    expect((await conv("914042960001")).contactName).toBe("+914042960001");
+    await msg("914042960001", "wamid.n2", "Ravi Kumar");
+    expect(await conv("914042960001")).toMatchObject({ contactName: "Ravi Kumar", patient: { fullName: "Ravi Kumar" } });
+    await book("914042960001", "Someone Else");
+    expect((await conv("914042960001")).contactName).toBe("Ravi Kumar");
+
+    await msg("914042960002", "wamid.n3");
+    await book("+914042960002", "Hotel Desk");
+    await book("914042960009", "Not In CRM");
+    const c2 = await conv("914042960002");
+    expect(c2).toMatchObject({ contactName: "Hotel Desk", patient: { fullName: "Hotel Desk" } });
+    expect(await prisma.patient.count({ where: { fullName: "Not In CRM" } })).toBe(0);
+
+    await request(app).put(`/api/patients/${c2.patientId}`).set(admin.auth).send({ fullName: "Front Desk" }).expect(200);
+    expect((await conv("914042960002")).contactName).toBe("Front Desk");
+  });
+
   it("refuses replies through an unconnected channel but allows internal notes", async () => {
     const admin = await userWithToken("ADMIN");
     const conv = await prisma.conversation.findFirstOrThrow({ where: { channel: "WHATSAPP" } });

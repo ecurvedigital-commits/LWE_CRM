@@ -13,7 +13,7 @@ import type { AuthUser } from "../models/types.js";
 import { realtime } from "../realtime/socket.js";
 import { decryptJson, encryptJson } from "../utils/crypto.js";
 import { ApiError } from "../utils/errors.js";
-import { normalizeEmail, normalizePhone } from "../utils/phone.js";
+import { isRealName, normalizeEmail, normalizePhone } from "../utils/phone.js";
 import { nextCode } from "../utils/sequence.js";
 import { queueInboundForAi } from "./ai-assistant.service.js";
 import { signedFileUrl } from "./assistant-files.service.js";
@@ -435,6 +435,29 @@ async function withRealMetaName(m: InboundMessage, conv: { id: string; contactNa
   return { ...m, contactName: name };
 }
 
+/** Puts a name on a patient and their chats that are still stored under the phone number. A real name is never replaced. */
+export async function fillMissingName(patientId: string, name: string) {
+  if (!isRealName(name)) return;
+  const patient = await prisma.patient.findUnique({ where: { id: patientId }, select: { fullName: true, conversations: { select: { id: true, contactName: true } } } });
+  if (!patient) return;
+  if (!isRealName(patient.fullName)) await prisma.patient.update({ where: { id: patientId }, data: { fullName: name } });
+  const ids = patient.conversations.filter((c) => !isRealName(c.contactName)).map((c) => c.id);
+  if (ids.length) await prisma.conversation.updateMany({ where: { id: { in: ids } }, data: { contactName: isRealName(patient.fullName) ? patient.fullName : name } });
+}
+
+/** Names from the phone's address book, for numbers already in the CRM. Other contacts are not stored. */
+export async function applyWhatsAppContacts(contacts: { phone: string; name: string }[]) {
+  let matched = 0;
+  for (const c of contacts) {
+    const phone = normalizePhone(c.phone);
+    if (!phone) continue;
+    const patients = await prisma.patient.findMany({ where: { OR: [{ phone }, { whatsappNumber: phone }] }, select: { id: true } });
+    for (const p of patients) await fillMissingName(p.id, c.name);
+    matched += patients.length;
+  }
+  return matched;
+}
+
 export async function processInboundMessage(m: InboundMessage) {
   if (m.historical) {
     const stored = await storeHistoricalMessage(m);
@@ -459,6 +482,10 @@ export async function processInboundMessage(m: InboundMessage) {
   const isNewConversation = !conv;
   let patientId = conv?.patientId ?? null;
   if (!patientId) patientId = (await findOrCreatePatient(m)).id;
+
+  // The number may already have a name in the CRM, or WhatsApp may only now have sent one.
+  if (isRealName(m.contactName) && (m.channel === "WHATSAPP" || m.channel === "PHONE")) await fillMissingName(patientId, m.contactName);
+  else if (!isRealName(m.contactName)) m = { ...m, contactName: (await prisma.patient.findUnique({ where: { id: patientId }, select: { fullName: true } }))?.fullName ?? m.contactName };
 
   const { lead } = await ensureOpenLead(patientId, m.channel, m.body);
 

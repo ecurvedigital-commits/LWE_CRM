@@ -136,6 +136,9 @@ export async function completeSignup(input: SignupResult) {
   const warnings: string[] = [];
   let historySync: "requested" | "failed" | "not_applicable" = "not_applicable";
   if (input.mode === "coexistence") {
+    // Names saved in the phone's address book. Optional: chats work without them.
+    await graphPost(`${number.id}/smb_app_data`, accessToken, { messaging_product: "whatsapp", sync_type: "smb_app_state_sync" })
+      .catch(() => logger.warn({ phoneNumberId: number.id }, "WhatsApp contact sync request failed"));
     // Must be requested within 24 hours of onboarding. Meta only sends history the business chose to share.
     try {
       await graphPost(`${number.id}/smb_app_data`, accessToken, { messaging_product: "whatsapp", sync_type: "history" });

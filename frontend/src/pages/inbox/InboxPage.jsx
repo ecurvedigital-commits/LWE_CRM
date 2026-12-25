@@ -72,6 +72,31 @@ function ComposeEmailModal({ open, onClose, onSent }) {
   );
 }
 
+const hasName = (name) => /\p{L}/u.test(name ?? "");
+
+/** Names a contact WhatsApp sent without a profile name (or corrects one). Saved on the patient, so it shows everywhere. */
+function NameModal({ conv, onClose, onSaved }) {
+  const toast = useToast();
+  const [name, setName] = useState(hasName(conv.contactName) ? conv.contactName : "");
+  const [saving, setSaving] = useState(false);
+  const valid = hasName(name) && name.trim().length >= 2;
+  const save = async (e) => {
+    e.preventDefault();
+    if (!valid) return;
+    setSaving(true);
+    try {
+      const p = await api.put(`/patients/${conv.patient.id}`, { fullName: name.trim() });
+      toast.success("Name saved.");
+      onSaved(p.fullName);
+    } catch (err) { toast.error(err); } finally { setSaving(false); }
+  };
+  return (
+    <Modal open onClose={onClose} title="Contact name" subtitle={conv.contactHandle} footer={<><Button onClick={onClose}>Cancel</Button><Button variant="solid" loading={saving} disabled={!valid} onClick={save}>Save</Button></>}>
+      <form onSubmit={save}><Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus /></Field></form>
+    </Modal>
+  );
+}
+
 function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
   // "All" is the default: imported earlier chats are filed as resolved and must still be visible.
   const [filter, setFilter] = useState("everything");
@@ -260,7 +285,8 @@ function Thread({ id, onBack, onChanged }) {
   const endRef = useRef(null);
   const fileRef = useRef(null);
 
-  useEffect(() => { setMode("REPLY"); setText(""); setFiles([]); }, [id]);
+  const [naming, setNaming] = useState(false);
+  useEffect(() => { setMode("REPLY"); setText(""); setFiles([]); setNaming(false); }, [id]);
   // Email replies go to the conversation's address with its subject unless the user changes them.
   useEffect(() => { setEmailTo(conv?.contactHandle ?? ""); setEmailSubject(conv?.subject ?? ""); setSubjectEdited(false); }, [conv?.id, conv?.contactHandle, conv?.subject]);
   useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [messages]);
@@ -330,13 +356,18 @@ function Thread({ id, onBack, onChanged }) {
 
   return (
     <div className="@container h-full min-h-0">
+    {naming && <NameModal conv={conv} onClose={() => setNaming(false)} onSaved={(name) => { setNaming(false); setConv((c) => ({ ...c, contactName: name, patient: { ...c.patient, fullName: name } })); onChanged(); }} />}
     <div className="grid h-full min-h-0 grid-cols-1 @min-[900px]:grid-cols-[minmax(0,1fr)_290px]">
       <div className="flex min-h-0 flex-col">
         <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-3">
           <button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden" onClick={onBack} aria-label="Back"><ArrowLeft className="h-5 w-5" /></button>
           <Avatar name={conv.contactName} />
           <div className="min-w-0 flex-1">
-            <p className="flex items-center gap-2 truncate font-bold text-slate-900">{conv.contactName}<ChannelIcon channel={conv.channel} /></p>
+            <p className="flex items-center gap-2 truncate font-bold text-slate-900">{conv.contactName}<ChannelIcon channel={conv.channel} />
+              {conv.patient && can("patients.write") && (hasName(conv.contactName)
+                ? <button type="button" onClick={() => setNaming(true)} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Edit name" title="Edit name"><PenSquare className="h-3.5 w-3.5" /></button>
+                : <button type="button" onClick={() => setNaming(true)} className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">Add name</button>)}
+            </p>
             <p className="truncate text-xs text-slate-500">{conv.contactHandle}{conv.subject ? ` · ${conv.subject}` : ""}</p>
           </div>
           <Select className="h-8 w-32 text-xs" value={conv.status} onChange={(e) => update("status", { status: e.target.value }, "Conversation status updated.")} disabled={!can("inbox.reply")} aria-label="Status">

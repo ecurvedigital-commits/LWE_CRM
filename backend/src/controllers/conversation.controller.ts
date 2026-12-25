@@ -13,6 +13,7 @@ import { getLeadForUser, logActivity } from "../services/lead.service.js";
 import { notify } from "../services/notification.service.js";
 import { getAdapter } from "../integrations/registry.js";
 import { ApiError } from "../utils/errors.js";
+import { isRealName } from "../utils/phone.js";
 import { skipTake } from "../utils/pagination.js";
 import { created, ok, paginationMeta } from "../utils/response.js";
 
@@ -37,10 +38,14 @@ const convInclude = {
   lead: { select: { id: true, code: true, status: true, ownerId: true, treatment: { select: { name: true } } } },
 } satisfies Prisma.ConversationInclude;
 
+/** Chats stored under a number show the patient's name when the CRM knows it. */
+const withName = <T extends { contactName: string | null; patient: { fullName: string } | null }>(c: T): T =>
+  !isRealName(c.contactName) && isRealName(c.patient?.fullName) ? { ...c, contactName: c.patient!.fullName } : c;
+
 export async function getConversation(user: AuthUser, id: string) {
   const conv = await prisma.conversation.findFirst({ where: { id, ...conversationScope(user) }, include: convInclude });
   if (!conv) throw ApiError.notFound("Conversation");
-  return conv;
+  return withName(conv);
 }
 
 export async function list(req: Request, res: Response) {
@@ -69,7 +74,7 @@ export async function list(req: Request, res: Response) {
     prisma.conversation.count({ where }),
     prisma.conversation.findMany({ where, orderBy: { lastMessageAt: "desc" }, include: convInclude, ...skipTake(q.page, q.pageSize) }),
   ]);
-  ok(res, rows, paginationMeta(q.page, q.pageSize, total));
+  ok(res, rows.map(withName), paginationMeta(q.page, q.pageSize, total));
 }
 
 export async function counts(req: Request, res: Response) {

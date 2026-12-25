@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import type { Channel } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../config/prisma.js";
-import { getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, handleWebsiteLead, applyStatusUpdates, importWhatsAppHistory, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
+import { applyWhatsAppContacts, getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, handleWebsiteLead, applyStatusUpdates, importWhatsAppHistory, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
 import { parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../integrations/meta.js";
 import twilio from "twilio";
 import { parsePhoneEvent, twilioPublicUrl, verifyPhoneSignature, verifyTwilioSignature } from "../integrations/phone.js";
@@ -54,9 +54,10 @@ async function ingestStatuses(channel: MetaChannel, statuses: Awaited<ReturnType
 
 export async function whatsapp(req: Request, res: Response) {
   await requireMetaSignature(req, "WHATSAPP");
-  const { messages, statuses, history } = parseWhatsAppWebhook(req.body);
+  const { messages, statuses, history, contacts } = parseWhatsAppWebhook(req.body);
   const processed = await ingestMessages(messages);
   await ingestStatuses("WHATSAPP", statuses);
+  await applyWhatsAppContacts(contacts);
   // Coexistence chat history arrives in chunks of many messages: one log entry per chunk, messages dedupe on their WhatsApp id.
   let historyMessages = 0;
   for (const chunk of history) {

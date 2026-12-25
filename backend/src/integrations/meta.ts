@@ -149,12 +149,16 @@ export interface WhatsAppHistoryChunk {
   error?: string;
 }
 
+/** A contact saved in the phone's address book, shared by the WhatsApp Business app (`smb_app_state_sync`). */
+export interface WhatsAppContactName { phone: string; name: string }
+
 /**
  * WhatsApp Cloud API webhook → normalised messages + delivery statuses.
  * Also handles WhatsApp Business app coexistence: `smb_message_echoes` (messages the business sent from
  * the phone app, recorded as OUTBOUND) and `history` (chat history shared during onboarding).
  */
-export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]; statuses: StatusUpdate[]; history: WhatsAppHistoryChunk[] } {
+export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]; statuses: StatusUpdate[]; history: WhatsAppHistoryChunk[]; contacts: WhatsAppContactName[] } {
+  const contacts: WhatsAppContactName[] = [];
   const messages: InboundMessage[] = [];
   const statuses: StatusUpdate[] = [];
   const history: WhatsAppHistoryChunk[] = [];
@@ -162,12 +166,17 @@ export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]
     for (const change of entry?.changes ?? []) {
       const v = change?.value ?? {};
       const business = digitsOnly(v.metadata?.display_phone_number);
-      const names = new Map<string, string>((v.contacts ?? []).map((c: any) => [c.wa_id, c.profile?.name]));
+      const names = new Map<string, string>((v.contacts ?? []).map((c: any) => [digitsOnly(c.wa_id), c.profile?.name?.trim() || c.profile?.username]));
+      for (const s of v.state_sync ?? []) {
+        const phone = digitsOnly(s?.contact?.phone_number);
+        const name = String(s?.contact?.full_name || s?.contact?.first_name || "").trim();
+        if (s?.type === "contact" && s.action !== "remove" && phone && name) contacts.push({ phone: `+${phone}`, name: name.slice(0, 120) });
+      }
       for (const m of v.messages ?? []) {
-        if (m?.id && m.from) messages.push(waMessage(m, m.from, "INBOUND", names.get(m.from)));
+        if (m?.id && m.from) messages.push(waMessage(m, m.from, "INBOUND", names.get(digitsOnly(m.from))));
       }
       for (const m of v.message_echoes ?? []) {
-        if (m?.id && m.to) messages.push(waMessage(m, digitsOnly(m.to), "OUTBOUND", names.get(m.to)));
+        if (m?.id && m.to) messages.push(waMessage(m, digitsOnly(m.to), "OUTBOUND", names.get(digitsOnly(m.to))));
       }
       (v.history ?? []).forEach((h: any, index: number) => {
         const meta = h?.metadata ?? {};
@@ -191,7 +200,7 @@ export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]
       }
     }
   }
-  return { messages, statuses, history };
+  return { messages, statuses, history, contacts };
 }
 
 /**

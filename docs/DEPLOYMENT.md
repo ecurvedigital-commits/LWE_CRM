@@ -152,7 +152,7 @@ One-time setup in the Meta app (developers.facebook.com):
 1. The app must be a **Business** app with the WhatsApp product, onboarded as a **Tech Provider** (or Solution Partner), with Advanced Access to `whatsapp_business_management` and `whatsapp_business_messaging`. Embedded Signup for other businesses needs this.
 2. **Facebook Login for Business › Configurations:** create a configuration for WhatsApp Embedded Signup and copy its **Configuration ID**.
 3. **Facebook Login for Business › Settings:** add the CRM frontend's domain (for example the Netlify site) to **Allowed domains for the JavaScript SDK** and turn on Login with the JavaScript SDK. HTTPS is required.
-4. **WhatsApp › Configuration › Webhooks:** callback URL `<PUBLIC_API_URL>/api/webhooks/whatsapp` with the verify token, then subscribe to the fields `messages`, `smb_message_echoes` (messages sent from the phone app) and `history` (shared chat history).
+4. **WhatsApp › Configuration › Webhooks:** callback URL `<PUBLIC_API_URL>/api/webhooks/whatsapp` with the verify token, then subscribe to the fields `messages`, `smb_message_echoes` (messages sent from the phone app), `history` (shared chat history) and `smb_app_state_sync` (names saved in the phone's contacts).
 
 In the CRM, open **Settings › Channels › WhatsApp** and save the **Meta App ID**, **Embedded Signup configuration ID**, **Meta App Secret** and **webhook verify token** (or set `META_APP_ID`, `WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`). Then either:
 

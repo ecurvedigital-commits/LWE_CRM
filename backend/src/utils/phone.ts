@@ -10,3 +10,6 @@ export function normalizePhone(input?: string | null): string | null {
 }
 
 export const normalizeEmail = (e?: string | null) => (e && e.trim() ? e.trim().toLowerCase() : null);
+
+/** A contact without a known name is stored under the phone number: "+91 40 4296 1070" is not a real name. */
+export const isRealName = (name: string | null | undefined): name is string => /\p{L}/u.test(name ?? "");
