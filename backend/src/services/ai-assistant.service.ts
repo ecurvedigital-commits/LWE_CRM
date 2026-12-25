@@ -13,7 +13,7 @@ import { aiConfigured, aiModels, callClaude, textOf } from "./ai-client.service.
 import { contextMessage, knowledgeBase, leadContext } from "./ai-context.service.js";
 import { automationState } from "./ai-settings.service.js";
 import { messagingDecision } from "./consent.service.js";
-import { sendViaChannel } from "./integration.service.js";
+import { fillMissingName, sendViaChannel } from "./integration.service.js";
 import { DeferJobError, PermanentJobError, UncertainOutcomeError, enqueueJob, registerJobHandler } from "./job-queue.service.js";
 import { changeStatus, logActivity, syncNextFollowUp } from "./lead.service.js";
 import { notify, notifyPermissionHolders } from "./notification.service.js";
@@ -109,6 +109,7 @@ const AnalysisSchema = z4.object({
   confidence: z4.number().describe("0 to 1: how sure you are of this reading"),
   interested: z4.boolean().describe("True if the patient asks for a quote, a call or an appointment, shares reports, or gives a travel date"),
   handoff_reasons: z4.array(z4.enum(HANDOFF_REASONS)).describe("Empty unless a human must handle this"),
+  contact_name: z4.string().nullable().describe("The name the person writing gives as their own ('I am Ahmed', a signature). Null if they did not state it; never a relative, doctor or company"),
   low_risk_question: z4.boolean().describe("True only for a simple question answerable from approved knowledge with no medical, price or personal judgement"),
 });
 type Analysis = z4.infer<typeof AnalysisSchema>;
@@ -138,6 +139,8 @@ export async function analyzeMessage(messageId: string) {
   const parsed = AnalysisSchema.safeParse(JSON.parse(textOf(response) || "null"));
   if (!parsed.success) throw new Error(`Analysis did not match the schema: ${parsed.error.message.slice(0, 200)}`);
   const a: Analysis = parsed.data;
+  // Only fills a contact still stored under a phone number; a real name is never replaced.
+  if (a.contact_name?.trim()) await fillMissingName(message.conversation.patientId ?? "", a.contact_name.trim().slice(0, 120));
   const emergency = a.urgency === "EMERGENCY" || a.intent === "EMERGENCY" || looksLikeEmergency(message.body);
   const reasons = new Set<string>(a.handoff_reasons);
   if (emergency) reasons.add("EMERGENCY");
@@ -226,7 +229,7 @@ const DRAFT_TOOLS: Anthropic.Beta.BetaTool[] = [
 ];
 
 const DRAFT_SYSTEM = `You draft WhatsApp/email replies for the patient care team of a medical tourism company in India that helps international patients.
-Write in the patient's language (the language of their latest message), warmly and briefly (under 120 words), like a helpful coordinator. Ask at most one question per reply. When details are missing, ask for them one at a time in this order: treatment needed, country, medical reports, preferred travel date.
+Write in the patient's language (the language of their latest message), warmly and briefly (under 120 words), like a helpful coordinator. Ask at most one question per reply. When details are missing, ask for them one at a time in this order: their name (only if patient_first_name is unknown), treatment needed, country, medical reports, preferred travel date.
 ${SAFETY_RULES}
 Process: call create_task for concrete next steps (no duplicates), propose_stage_change if the stage clearly changed, request_handoff if a person must take over, and finally call submit_reply exactly once.
 risk_level: LOW = greeting, question or simple factual reply; MEDIUM = other ordinary replies, e.g. thanking for reports or saying a team member will confirm a price or date; HIGH = sensitive (medical judgement, payment disputes, complaints) or anything a coordinator must check before it is sent. LOW and MEDIUM replies may be sent without review.

@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "../config/prisma.js";
 import { stageOf } from "../config/pipeline.js";
+import { isRealName } from "../utils/phone.js";
 
 /**
  * Builds what Claude sees about a lead. Data minimisation: first name, country, language, journey stage,
@@ -37,7 +38,7 @@ export async function leadContext(leadId: string, conversationId?: string) {
   const docTypes = [...new Set(lead.patient.documents.map((d) => d.type))];
   const profile = {
     // A WhatsApp contact without a profile name is stored under the phone number, which is never sent.
-    patient_first_name: /\p{L}/u.test(lead.patient.fullName) ? firstName(lead.patient.fullName) : "unknown",
+    patient_first_name: isRealName(lead.patient.fullName) ? firstName(lead.patient.fullName) : "unknown",
     country: lead.patient.country ?? "unknown",
     preferred_language: lead.patient.preferredLanguage ?? "unknown",
     journey_stage: stageOf(lead.status).label,

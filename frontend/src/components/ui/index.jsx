@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ChevronLeft, ChevronRight, Inbox, Loader2, Lock, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Inbox, Loader2, Lock, RefreshCw, UserRound, X } from "lucide-react";
 import { TONES } from "../../constants/crm";
 
 export const cx = (...c) => c.filter(Boolean).join(" ");
@@ -75,7 +75,7 @@ export function Badge({ tone = "slate", children, dot, className }) {
 export function Avatar({ name, className, tone = "indigo" }) {
   const init = (name || "?").replace(/^Dr\.?\s*/i, "").split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join("").toUpperCase();
   const grads = { indigo: "from-indigo-500 to-violet-500", emerald: "from-emerald-500 to-teal-500", rose: "from-rose-500 to-pink-500", amber: "from-amber-500 to-orange-500", sky: "from-sky-500 to-blue-500" };
-  return <span className={cx("inline-flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-bold text-white", grads[tone] ?? grads.indigo, className ?? "h-9 w-9")}>{init || "?"}</span>;
+  return <span className={cx("inline-flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-bold text-white", grads[tone] ?? grads.indigo, className ?? "h-9 w-9")}>{/\p{L}/u.test(init) ? init : <UserRound className="h-1/2 w-1/2" aria-hidden="true" />}</span>;
 }
 
 // ───────────────────────── Forms ─────────────────────────

@@ -72,7 +72,7 @@ afterEach(() => { script.calls = 0; });
 
 const analysis = (over: Record<string, unknown> = {}) => ({
   language: "en", intent: "GREETING", urgency: "LOW", stage: "CONTACTED", summary: "The patient said hello.", confidence: 0.9,
-  interested: false, handoff_reasons: [], low_risk_question: true, ...over,
+  interested: false, handoff_reasons: [], contact_name: null, low_risk_question: true, ...over,
 });
 
 /** A patient, an open lead and a WhatsApp conversation; `outboundAgo` adds our unanswered message that long ago. */
@@ -291,6 +291,22 @@ describe("AI reading and replies", () => {
     const drafts = await draftsFor(other.lead.id);
     expect(drafts).toHaveLength(2);
     expect(drafts[1]).toMatchObject({ kind: "reply", autoSent: true, status: "SENT" });
+  });
+
+  it("saves the name a nameless contact gives, and never replaces a real one", async () => {
+    const { patient, conv, phone } = await makeLead();
+    await prisma.patient.update({ where: { id: patient.id }, data: { fullName: `+${phone}` } });
+    await prisma.conversation.update({ where: { id: conv.id }, data: { contactName: `+${phone}` } });
+    const name = async () => (await prisma.conversation.findUniqueOrThrow({ where: { id: conv.id }, include: { patient: true } }));
+    const send = (body: string) => processInboundMessage({ channel: "WHATSAPP", externalEventId: `wamid.${uid()}`, threadId: phone, contactName: `+${phone}`, phone: `+${phone}`, body, timestamp: new Date() });
+    script.analysis = analysis({ contact_name: "Ahmed Ali" });
+    await send("I am Ahmed Ali");
+    await drain();
+    expect(await name()).toMatchObject({ contactName: "Ahmed Ali", patient: { fullName: "Ahmed Ali" } });
+    script.analysis = analysis({ contact_name: "Other" });
+    await send("Other");
+    await drain();
+    expect((await name()).contactName).toBe("Ahmed Ali");
   });
 
   it("holds a high-risk reply for staff and acknowledges the message once", async () => {

@@ -11,6 +11,7 @@ import { storeUploadedFiles } from "../services/document.service.js";
 import { isConnected, placeTwilioCall, sendViaChannel } from "../services/integration.service.js";
 import { getLeadForUser, logActivity } from "../services/lead.service.js";
 import { notify } from "../services/notification.service.js";
+import { WITHHELD_MESSAGE } from "../integrations/meta.js";
 import { getAdapter } from "../integrations/registry.js";
 import { ApiError } from "../utils/errors.js";
 import { isRealName } from "../utils/phone.js";
@@ -239,6 +240,20 @@ export async function deleteFailedMessages(req: Request, res: Response) {
     realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { messageStatus: true });
   }
   ok(res, { deleted: failed.length });
+}
+
+/** Fills in a message whose content WhatsApp withheld. Messages that arrived with their content cannot be changed. */
+export async function fillMessageContent(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const { body } = res.locals.body as { body: string };
+  const m = await prisma.message.findFirst({ where: { id: req.params.messageId as string, conversationId: conv.id } });
+  if (!m) throw ApiError.notFound("Message");
+  if (!WITHHELD_MESSAGE.test(m.body)) throw ApiError.badRequest("Only a message WhatsApp did not share can be filled in");
+  const updated = await prisma.message.update({ where: { id: m.id }, data: { body }, include: { senderUser: { select: { id: true, name: true } } } });
+  if (conv.lastMessagePreview === m.body.slice(0, 160)) await prisma.conversation.update({ where: { id: conv.id }, data: { lastMessagePreview: body.slice(0, 160) } });
+  await audit(req, "conversation.message.fill", "Message", m.id, { conversationId: conv.id });
+  realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { messageStatus: true });
+  ok(res, updated);
 }
 
 export async function call(req: Request, res: Response) {

@@ -4,7 +4,7 @@ import { requirePermission } from "../middleware/auth.js";
 import { upload } from "../middleware/upload.js";
 import { validate } from "../middleware/validate.js";
 import { idParam } from "../validators/common.js";
-import { conversationAssignSchema, conversationStatusSchema, linkLeadSchema, listConversationsSchema, composeEmailSchema, sendMessageSchema, startConversationSchema } from "../validators/inbox.validators.js";
+import { conversationAssignSchema, conversationStatusSchema, linkLeadSchema, listConversationsSchema, composeEmailSchema, messageContentSchema, sendMessageSchema, startConversationSchema } from "../validators/inbox.validators.js";
 
 export const conversationRoutes = Router();
 conversationRoutes.use(requirePermission("inbox.read"));
@@ -17,6 +17,7 @@ conversationRoutes.get("/:id/messages", validate({ params: idParam }), c.message
 conversationRoutes.post("/:id/messages", requirePermission("inbox.reply"), upload.array("files", 5), validate({ params: idParam, body: sendMessageSchema }), c.sendMessage);
 conversationRoutes.delete("/:id/messages/failed", requirePermission("inbox.reply"), validate({ params: idParam }), c.deleteFailedMessages);
 conversationRoutes.delete("/:id/messages/:messageId", requirePermission("inbox.reply"), c.deleteFailedMessages);
+conversationRoutes.patch("/:id/messages/:messageId/content", requirePermission("inbox.reply"), validate({ body: messageContentSchema }), c.fillMessageContent);
 conversationRoutes.post("/:id/messages/:messageId/retry", requirePermission("inbox.reply"), c.retryMessage);
 conversationRoutes.post("/:id/calls", requirePermission("inbox.reply"), validate({ params: idParam }), c.call);
 conversationRoutes.post("/:id/calls/:messageId/retry", requirePermission("inbox.reply"), c.retryCall);

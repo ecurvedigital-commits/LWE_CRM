@@ -72,7 +72,8 @@ function ComposeEmailModal({ open, onClose, onSent }) {
   );
 }
 
-const hasName = (name) => /\p{L}/u.test(name ?? "");
+const hasName = (name) => /\p{L}/u.test(name ?? "") && !/^WhatsApp user \w{1,4}$/.test(name ?? "");
+const isWithheld = (body) => /^\[(Unsupported message|Message hidden by WhatsApp)[^\]\n]*\]$/.test(body ?? "");
 
 /** Names a contact WhatsApp sent without a profile name (or corrects one). Saved on the patient, so it shows everywhere. */
 function NameModal({ conv, onClose, onSaved }) {
@@ -148,6 +149,7 @@ function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
                   <b className={cx("truncate text-sm", c.unreadCount ? "text-slate-900" : "text-slate-700")}>{c.contactName}</b>
                   <span className="shrink-0 text-[11px] text-slate-400">{timeAgo(c.lastMessageAt)}</span>
                 </span>
+                {!hasName(c.contactName) && <span className="block text-[11px] font-semibold text-amber-700">No name yet</span>}
                 {c.subject && <span className="block truncate text-xs font-semibold text-slate-600">{c.subject}</span>}
                 <span className="flex items-center justify-between gap-2">
                   <span className={cx("truncate text-xs", c.unreadCount ? "font-semibold text-slate-700" : "text-slate-500")}>{c.lastMessagePreview}</span>
@@ -226,7 +228,37 @@ function ReadWithAi({ m, index, a, toast }) {
   );
 }
 
-function MessageBubble({ m, channel, onDelete }) {
+/** WhatsApp withheld this message: say why, open the chat in WhatsApp, and let staff type in what it says. */
+function WithheldMessage({ m, phone, canFill, onFilled }) {
+  const toast = useToast();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    try { onFilled(await api.patch(`/conversations/${m.conversationId}/messages/${m.id}/content`, { body: text.trim() })); toast.success("Message saved."); }
+    catch (e) { toast.error(e); setSaving(false); }
+  };
+  const digits = /^\+?\d/.test(phone ?? "") ? phone.replace(/\D/g, "") : "";
+  return (
+    <div>
+      <p className="flex items-start gap-1.5"><AlertCircle className="mt-1 h-3.5 w-3.5 shrink-0 text-amber-600" /><span>{m.body.slice(1, -1)}</span></p>
+      {editing ? (
+        <div className="mt-2 space-y-2">
+          <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} maxLength={4000} placeholder="Copy the message from WhatsApp" aria-label="Message text" autoFocus />
+          <div className="flex gap-2"><Button size="sm" variant="solid" loading={saving} disabled={!text.trim()} onClick={save}>Save</Button><Button size="sm" onClick={() => setEditing(false)}>Cancel</Button></div>
+        </div>
+      ) : (
+        <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-indigo-700">
+          {digits && <a href={`https://wa.me/${digits}`} target="_blank" rel="noopener noreferrer" className="hover:underline">Open in WhatsApp</a>}
+          {canFill && <button type="button" onClick={() => setEditing(true)} className="hover:underline">Add its text here</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MessageBubble({ m, channel, phone, onDelete, onFilled }) {
   const toast = useToast();
   const { can } = useAuth();
   if (m.kind === "SYSTEM") return <p className="my-3 text-center text-xs text-slate-400">{m.body} · {fmtTime(m.createdAt)}</p>;
@@ -241,7 +273,7 @@ function MessageBubble({ m, channel, onDelete }) {
           note ? "border border-amber-200 bg-amber-50 text-amber-900" : call ? "border border-violet-200 bg-violet-50 text-violet-900"
             : inbound ? "rounded-tl-md border border-slate-200 bg-white text-slate-800" : m.status === "FAILED" ? "rounded-tr-md border border-rose-200 bg-rose-50 text-rose-900" : "rounded-tr-md bg-indigo-600 text-white")}>
           {(note || call) && <p className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide opacity-70">{note ? <><Lock className="h-3 w-3" />Internal note</> : <><PhoneCall className="h-3 w-3" />Call log</>}</p>}
-          <MessageText body={m.body} />
+          {inbound && channel === "WHATSAPP" && isWithheld(m.body) ? <WithheldMessage m={m} phone={phone} canFill={can("inbox.reply")} onFilled={onFilled} /> : <MessageText body={m.body} />}
           {Array.isArray(m.attachments) && m.attachments.map((a, i) => (
             <div key={i}>
               <AttachmentItem a={a} channel={channel} externalId={m.externalId} toast={toast} />
@@ -391,7 +423,7 @@ function Thread({ id, onBack, onChanged }) {
           {loading && !messages ? <Skeleton className="h-40" /> : !messages?.length ? <EmptyState icon={MessageSquare} title="No messages yet" message="Start the conversation below." /> : messages.map((m, i) => (
             <div key={m.id}>
               {(i === 0 || fmtDate(m.createdAt) !== fmtDate(messages[i - 1].createdAt)) && <p className="my-4 text-center text-[11px] font-semibold text-slate-400">{fmtDate(m.createdAt, { weekday: "short" })}</p>}
-              <MessageBubble m={m} channel={conv.channel} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined} />
+              <MessageBubble m={m} channel={conv.channel} phone={conv.patient?.phone ?? conv.contactHandle} onFilled={(u) => { setMessages((ms) => ms.map((x) => (x.id === u.id ? { ...x, ...u } : x))); onChanged(); }} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined} />
             </div>
           ))}
           {failedMessages.length > 0 && can("inbox.reply") && (

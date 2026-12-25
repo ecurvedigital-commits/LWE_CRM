@@ -100,15 +100,56 @@ function waContent(m: any): Pick<InboundMessage, "body" | "kind" | "attachments"
     noReply = true;
     body = "Opened the chat";
   }
-  // Meta sends no content for some types (polls, view-once media, events…): say so instead of hiding the message.
-  if (!body.trim()) body = unsupportedText(m);
+  // A type this CRM does not know yet: show whatever text or file Meta did include.
+  if (!body.trim() && m.type !== "unsupported") {
+    const found = readUnknown(m[m.type]);
+    body = found.text;
+    attachments.push(...found.files);
+    if (found.files.length) { kind = "MEDIA"; body ||= `[${found.files[0].name}]`; }
+  }
+  // Meta sends no content for some messages: say so, with the reason, instead of hiding the message.
+  if (!body.trim()) {
+    body = unsupportedText(m);
+    if (["reaction", "pin", "keep_in_chat", "poll_update"].includes(m.unsupported?.type)) noReply = true;
+  }
   return { body, kind, attachments: attachments.length ? attachments : undefined, ...(noReply ? { noReply } : {}) };
 }
 
+const TEXT_KEYS = new Set(["body", "text", "caption", "title", "description", "header", "footer", "name", "url", "address"]);
+
+/** Readable text and media ids anywhere inside a message part this CRM has no special handling for. */
+function readUnknown(part: any): { text: string; files: NonNullable<InboundMessage["attachments"]> } {
+  const lines = new Set<string>();
+  const files: NonNullable<InboundMessage["attachments"]> = [];
+  const walk = (v: any, depth: number) => {
+    if (!v || typeof v !== "object" || depth > 6) return;
+    if (!Array.isArray(v) && v.id && v.mime_type) files.push({ name: v.filename ?? String(v.mime_type).split("/")[0], mimeType: v.mime_type, providerMediaId: String(v.id) });
+    for (const [k, x] of Object.entries(v)) {
+      if (typeof x === "string") { if (TEXT_KEYS.has(k) && x.trim() && !(k === "url" && v.mime_type)) lines.add(x.trim()); } else walk(x, depth + 1);
+    }
+  };
+  walk(part, 0);
+  return { text: [...lines].join("\n").slice(0, 4000), files };
+}
+
+/** What Meta calls the message kinds it withholds, in words staff understand. */
+const UNSUPPORTED_KIND: Record<string, string> = {
+  hsm: "business template message", interactive: "message with buttons", button: "button reply", list: "list message", image: "photo", gif: "GIF",
+  poll_creation: "poll", poll_update: "poll vote", group_invite: "group invitation", link_preview: "link", media_placeholder: "photo or file",
+  edit: "edited message", keep_in_chat: "kept message", pin: "pinned message",
+};
+const FIRST_MESSAGE_WITHHELD = 131060;
+/** Matches the notice below: WhatsApp withheld the content, so staff may type it in. */
+export const WITHHELD_MESSAGE = /^\[(Unsupported message|Message hidden by WhatsApp)[^\]\n]*\]$/;
+
 /** Bracketed like other placeholders, so a later history import can fill in the real text. */
 function unsupportedText(m: any) {
-  const type = String(m.unsupported?.type ?? (m.type && m.type !== "unsupported" ? m.type : "")).replace(/[^\w -]/g, "").replace(/_/g, " ").slice(0, 40);
-  return `[Unsupported message${type && type !== "unknown" ? ` (${type})` : ""}: WhatsApp did not share its content. Open WhatsApp on the phone to see it.]`;
+  if ((m.errors ?? []).some((e: any) => Number(e?.code) === FIRST_MESSAGE_WITHHELD)) {
+    return "[Message hidden by WhatsApp: this usually happens with a new contact's first message. Open WhatsApp on the phone to read it.]";
+  }
+  const raw = String(m.unsupported?.type ?? (m.type && m.type !== "unsupported" ? m.type : ""));
+  const type = UNSUPPORTED_KIND[raw] ?? raw.replace(/[^\w -]/g, "").replace(/_/g, " ").slice(0, 40);
+  return `[Unsupported message${type && !["unknown", "errors"].includes(type) ? ` (${type})` : ""}: WhatsApp did not share its content. Open WhatsApp on the phone to see it.]`;
 }
 
 /** The answers of a submitted WhatsApp form (Flow), one per line. */
@@ -123,15 +164,19 @@ function formReply(reply: any): string | undefined {
   return reply.body;
 }
 
+/** A business-scoped user id: country code, period, id. */
+export const isWhatsAppUserId = (id: string) => /^[A-Z]{2}\./.test(id);
+
 function waMessage(m: any, customer: string, direction: "INBOUND" | "OUTBOUND", name?: string, historical = false): InboundMessage {
-  const phone = `+${customer}`;
+  // WhatsApp may withhold the number and send only its own user id, e.g. "US.13491208655302741918".
+  const phone = isWhatsAppUserId(customer) ? undefined : `+${customer}`;
   return {
     channel: "WHATSAPP",
     direction,
     externalEventId: String(m.id),
     threadId: customer,
-    contactName: name || phone,
-    contactHandle: phone,
+    contactName: name || phone || `WhatsApp user ${customer.slice(-4)}`,
+    contactHandle: phone ?? customer,
     phone,
     ...waContent(m),
     timestamp: m.timestamp ? new Date(Number(m.timestamp) * 1000) : new Date(),
@@ -167,16 +212,19 @@ export function parseWhatsAppWebhook(payload: any): { messages: InboundMessage[]
       const v = change?.value ?? {};
       const business = digitsOnly(v.metadata?.display_phone_number);
       const names = new Map<string, string>((v.contacts ?? []).map((c: any) => [digitsOnly(c.wa_id), c.profile?.name?.trim() || c.profile?.username]));
+      for (const c of v.contacts ?? []) if (c.user_id) names.set(String(c.user_id), c.profile?.name?.trim() || c.profile?.username);
       for (const s of v.state_sync ?? []) {
         const phone = digitsOnly(s?.contact?.phone_number);
         const name = String(s?.contact?.full_name || s?.contact?.first_name || "").trim();
         if (s?.type === "contact" && s.action !== "remove" && phone && name) contacts.push({ phone: `+${phone}`, name: name.slice(0, 120) });
       }
       for (const m of v.messages ?? []) {
-        if (m?.id && m.from) messages.push(waMessage(m, m.from, "INBOUND", names.get(digitsOnly(m.from))));
+        const from = m?.from ? String(m.from) : m?.from_user_id ? String(m.from_user_id) : "";
+        if (m?.id && from) messages.push(waMessage(m, from, "INBOUND", names.get(digitsOnly(m.from)) || names.get(String(m.from_user_id))));
       }
       for (const m of v.message_echoes ?? []) {
-        if (m?.id && m.to) messages.push(waMessage(m, digitsOnly(m.to), "OUTBOUND", names.get(digitsOnly(m.to))));
+        const to = m?.to ? digitsOnly(m.to) : m?.to_user_id ? String(m.to_user_id) : "";
+        if (m?.id && to) messages.push(waMessage(m, to, "OUTBOUND", names.get(to)));
       }
       (v.history ?? []).forEach((h: any, index: number) => {
         const meta = h?.metadata ?? {};

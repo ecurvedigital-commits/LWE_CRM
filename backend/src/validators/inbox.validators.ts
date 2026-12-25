@@ -19,6 +19,9 @@ export const sendMessageSchema = z.object({
   subject: z.string().trim().max(300).optional(),
 });
 
+/** The text of a message WhatsApp withheld, typed in by staff from the phone. */
+export const messageContentSchema = z.object({ body: z.string().trim().min(1, "Type the message").max(4000) });
+
 /** A new email to any address, from the inbox. Sent as multipart so files can be attached. */
 export const composeEmailSchema = z.object({
   to: z.string().trim().toLowerCase().email().max(254),

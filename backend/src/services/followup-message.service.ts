@@ -3,6 +3,7 @@ import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { realtime } from "../realtime/socket.js";
 import { ApiError } from "../utils/errors.js";
+import { isRealName } from "../utils/phone.js";
 import { automationState } from "./ai-settings.service.js";
 import { messagingDecision } from "./consent.service.js";
 import type { OutboundAttachment } from "../integrations/types.js";
@@ -55,7 +56,7 @@ export async function conversationForLead(lead: LeadForConversation, channel: Ch
 export function renderMessage(text: string, lead: { code: string; patient: { fullName: string }; treatment?: { name: string } | null }, extra: Record<string, string | null | undefined> = {}) {
   // A contact without a profile name is stored under the phone number: greet with "Hello there", not the number.
   const fullName = lead.patient.fullName.trim();
-  const name = /\p{L}/u.test(fullName) ? fullName : "there";
+  const name = isRealName(fullName) ? fullName : "there";
   const vars: Record<string, string> = {
     name,
     firstname: name.replace(/^(dr|mr|mrs|ms|miss)\.?\s+/i, "").split(/\s+/)[0] ?? name,

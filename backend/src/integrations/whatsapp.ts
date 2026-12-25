@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { graphGet, graphPost, graphUrl } from "./meta.js";
+import { graphGet, graphPost, graphUrl, isWhatsAppUserId } from "./meta.js";
 import { providerFetch } from "./http.js";
 import type { ChannelAdapter, OutboundAttachment } from "./types.js";
+
+/** A phone number goes in `to`; a contact whose number WhatsApp hides is addressed by user id in `recipient`. */
+const recipient = (threadId: string) => (isWhatsAppUserId(threadId) ? { recipient: threadId } : { to: threadId.replace(/^\+/, "") });
 
 export const whatsappAdapter: ChannelAdapter = {
   channel: "WHATSAPP",
@@ -56,7 +59,7 @@ export const whatsappAdapter: ChannelAdapter = {
       const r = await graphPost(`${c.phoneNumberId}/messages`, c.accessToken, {
         messaging_product: "whatsapp",
         recipient_type: "individual",
-        to: to.threadId.replace(/^\+/, ""),
+        ...recipient(to.threadId),
         type: mediaType,
         [mediaType]: { ...media, ...(mediaType === "document" ? { filename: file.name } : {}) },
       });
@@ -65,7 +68,7 @@ export const whatsappAdapter: ChannelAdapter = {
     const r = await graphPost(`${c.phoneNumberId}/messages`, c.accessToken, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
-      to: to.threadId.replace(/^\+/, ""),
+      ...recipient(to.threadId),
       type: "text",
       text: { preview_url: false, body },
     });

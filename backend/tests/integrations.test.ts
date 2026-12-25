@@ -1,6 +1,7 @@
 import { createHmac, generateKeyPairSync, sign } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { graphPost, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../src/integrations/meta.js";
+import { graphPost, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature, WITHHELD_MESSAGE } from "../src/integrations/meta.js";
+import { whatsappAdapter } from "../src/integrations/whatsapp.js";
 import { verifyGooglePubSubToken } from "../src/integrations/google-pubsub.js";
 import { facebookAdapter } from "../src/integrations/facebook.js";
 
@@ -42,6 +43,28 @@ describe("Meta webhook integration", () => {
     const unknown = parse({ type: "unsupported", unsupported: { type: "poll" }, errors: [{ code: 131051 }] });
     expect(unknown.body).toMatch(/^\[Unsupported message \(poll\): .*\]$/);
     expect(unknown.noReply).toBeUndefined();
+    expect(parse({ type: "unsupported", unsupported: { type: "hsm" }, errors: [{ code: 131051 }] }).body).toContain("(business template message)");
+    const hidden = parse({ type: "unsupported", errors: [{ code: 131060, title: "This message is currently unavailable." }] }).body;
+    expect(hidden).toMatch(/^\[Message hidden by WhatsApp: .*first message/);
+    for (const b of [unknown.body, hidden]) expect(b).toMatch(WITHHELD_MESSAGE);
+    // A type added by Meta later still shows its text and file.
+    expect(parse({ type: "event_card", event_card: { title: "Visit", details: { description: "Monday 10:00" }, cover: { id: "9", mime_type: "image/png" } } })).toMatchObject({ body: "Visit\nMonday 10:00", kind: "MEDIA", attachments: [{ providerMediaId: "9" }] });
+  });
+
+  it("keeps messages from people whose phone number WhatsApp hides, and replies to their user id", async () => {
+    const id = "US.13491208655302741918";
+    const read = (contacts: unknown[]) => parseWhatsAppWebhook({ entry: [{ changes: [{ value: { contacts, messages: [{ id: "wamid.b", from_user_id: id, type: "text", text: { body: "Hi" } }] } }] }] }).messages;
+    expect(read([{ user_id: id, profile: { name: "Sheena" } }])).toEqual([expect.objectContaining({ threadId: id, contactName: "Sheena", contactHandle: id, body: "Hi", phone: undefined })]);
+    expect(read([])[0].contactName).toBe("WhatsApp user 1918");
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ messages: [{ id: "wamid.out" }] }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const sent = () => JSON.parse(String((fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit])[1].body));
+    await whatsappAdapter.send!({ phoneNumberId: "1", accessToken: "t" }, { threadId: id }, "Hello");
+    expect(sent()).toMatchObject({ recipient: id });
+    expect(sent().to).toBeUndefined();
+    await whatsappAdapter.send!({ phoneNumberId: "1", accessToken: "t" }, { threadId: "+15551234567" }, "Hello");
+    expect(sent()).toMatchObject({ to: "15551234567" });
   });
 
   it("records messages sent from the WhatsApp Business app (coexistence echoes) as outbound", () => {

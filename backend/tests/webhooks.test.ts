@@ -71,6 +71,18 @@ describe("webhooks & integrations", () => {
     expect((await conv("914042960002")).contactName).toBe("Front Desk");
   });
 
+  it("lets staff type in a message WhatsApp withheld, and only that", async () => {
+    const admin = await userWithToken("ADMIN");
+    const b = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: "waba", changes: [{ value: { messages: [{ id: "wamid.w1", from: "912240280001", timestamp: "1730000000", type: "unsupported", errors: [{ code: 131060 }] }] } }] }] });
+    await post(b, sign(b)).expect(200);
+    const m = await prisma.message.findFirstOrThrow({ where: { externalId: "wamid.w1" } });
+    const url = `/api/conversations/${m.conversationId}/messages/${m.id}/content`;
+    await request(app).patch(url).set(admin.auth).send({ body: " " }).expect(422);
+    expect((await request(app).patch(url).set(admin.auth).send({ body: "Need a knee surgery quote" }).expect(200)).body.data.body).toBe("Need a knee surgery quote");
+    expect((await prisma.conversation.findUniqueOrThrow({ where: { id: m.conversationId } })).lastMessagePreview).toBe("Need a knee surgery quote");
+    await request(app).patch(url).set(admin.auth).send({ body: "Changed" }).expect(400);
+  });
+
   it("refuses replies through an unconnected channel but allows internal notes", async () => {
     const admin = await userWithToken("ADMIN");
     const conv = await prisma.conversation.findFirstOrThrow({ where: { channel: "WHATSAPP" } });
