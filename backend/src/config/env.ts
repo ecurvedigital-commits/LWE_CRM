@@ -45,6 +45,8 @@ const schema = z.object({
   TWILIO_RECORD_CALLS: z.enum(["true", "false"]).optional(),
   PHONE_WEBHOOK_SECRET: z.string().optional(),
   WEBSITE_WEBHOOK_SECRET: z.string().optional(),
+  /** The "Key" entered in Google Ads › lead form › Webhook integration. */
+  GOOGLE_ADS_WEBHOOK_KEY: z.string().optional(),
   /** Claude API key: backend only, never sent to the browser or written to logs. */
   ANTHROPIC_API_KEY: z.string().optional(),
   /** Drafts replies and templates. */

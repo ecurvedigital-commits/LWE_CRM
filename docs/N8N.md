@@ -128,7 +128,17 @@ Point the form at the Production URL. Add the hidden anti-bot field and the star
 
 WordPress (Contact Form 7, WPForms, Elementor) and other form builders can usually send a webhook. Use the same URL. n8n understands their field names too (`your-name`, `your-email`, `first_name`, `mobile`, `comments`…).
 
-**Only one path per form.** If the form also emails "[New Lead] …" to the Gmail inbox connected to the CRM, that email turns into a second lead that skips n8n. Turn off that email, or send it to a different inbox.
+**Only one path per form.** If the form also emails the Gmail inbox connected to the CRM, that email is read as a lead too and skips n8n. Copies that arrive within 10 minutes join the same lead, but spam that n8n rejects would still come in by email. Turn off that email, or send it to a different inbox.
+
+### Google Ads lead forms
+
+Leads from Google-hosted lead forms can go straight to the CRM:
+
+1. On the VPS, set a key: `echo "GOOGLE_ADS_WEBHOOK_KEY=$(openssl rand -hex 16)" >> /var/www/lwe-crm/backend/.env && pm2 restart lwe-crm --update-env`
+2. In Google Ads, open the lead form › **Export leads › Webhook integration**. Webhook URL: `https://YOUR-CRM-DOMAIN/api/webhooks/google-ads`. Key: the value from step 1.
+3. Press **Send test data**. The CRM accepts it but creates no lead, because it is marked as a test.
+
+Visitors who click a Google ad and fill in the website form are filed under **Google Ads** when the page URL (`pageUrl`) or the form email contains `gclid` or the paid-search `utm_` tags.
 
 ### 5. Test it
 

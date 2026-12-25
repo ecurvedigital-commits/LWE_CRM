@@ -1,7 +1,7 @@
 import nodemailer from "nodemailer";
 import { providerFetch } from "./http.js";
 import type { ChannelAdapter, Credentials, InboundMessage, OutboundAttachment } from "./types.js";
-import { automatedReason } from "./email-filter.js";
+import { automatedReason, formVisitor } from "./email-filter.js";
 import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
 import { textToEmailHtml } from "./email-content.js";
 import { fetchImapSource, latestMessageIdInThread, sendSmtp, usesAppPassword, verifyImapSmtp } from "./email-imap.js";
@@ -86,14 +86,18 @@ export async function fetchGmailHistory(c: Credentials, startHistoryId: string):
     const subject = header(msg, "Subject");
     const text = (textBody(msg.payload) || htmlText(msg.payload) || msg.snippet || "").trim();
     // Website-form submissions (often sent from the inbox to itself) become website leads.
-    const formLead = parseFormLeadEmail({ subject, text, messageId: header(msg, "Message-ID") || msg.id, replyTo: parseFrom(header(msg, "Reply-To")).email || undefined, ownAddress: c.address || "" });
+    const reply = header(msg, "Reply-To") ? parseFrom(header(msg, "Reply-To")) : null;
+    const bulk = !!header(msg, "List-Unsubscribe");
+    const formLead = parseFormLeadEmail({ subject, text, messageId: header(msg, "Message-ID") || msg.id, replyTo: reply?.email || undefined, ownAddress: c.address || "", fromEmail: from.email, bulk });
     if (formLead) {
       formLeads.push({ ...formLead, source: { subject, body: text.slice(0, 20000), timestamp: msg.internalDate ? new Date(Number(msg.internalDate)) : new Date() } });
       continue;
     }
+    const visitor = formVisitor({ fromEmail: from.email, replyTo: reply, ownAddress: c.address || "", bulk });
+    if (visitor) Object.assign(from, visitor);
     if (c.address && from.email === c.address.toLowerCase()) continue; // our own sent mail
     // Only people writing to the team: notifications, newsletters, receipts and auto-replies are skipped.
-    if (automatedReason({ fromEmail: from.email, fromName: from.name, subject, body: text, labels: msg.labelIds, header: (n) => header(msg, n) })) continue;
+    if (!visitor && automatedReason({ fromEmail: from.email, fromName: from.name, subject, body: text, labels: msg.labelIds, header: (n) => header(msg, n) })) continue;
     messages.push({
       channel: "GMAIL",
       externalEventId: msg.id,

@@ -29,12 +29,12 @@ export function conversationScope(user: AuthUser): Prisma.ConversationWhereInput
 }
 
 /**
- * Gmail threads that are not leads (notifications, newsletters, imported mail nobody answered) stay out of the
- * inbox lists and counts. A thread shows once it is linked to a lead or the team has written in it. Nothing is
- * deleted: such a thread appears as soon as it gets a lead (e.g. "Create leads from old emails").
+ * Every email that passed the filter (lastInboundAt is set) shows, imported ones and hospital replies included.
+ * Threads stored before the filter existed stay out of the lists and counts unless they have a lead or the team
+ * wrote in them; importing old emails again brings back the genuine ones. Nothing is deleted.
  */
 const HIDE_GMAIL_NON_LEADS: Prisma.ConversationWhereInput = {
-  NOT: { channel: "GMAIL", leadId: null, messages: { none: { direction: "OUTBOUND" } } },
+  NOT: { channel: "GMAIL", leadId: null, lastInboundAt: null, messages: { none: { direction: "OUTBOUND" } } },
 };
 
 const convInclude = {

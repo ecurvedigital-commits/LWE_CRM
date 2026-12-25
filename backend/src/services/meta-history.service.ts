@@ -195,14 +195,14 @@ async function gmailContext() {
   return creds;
 }
 
-/** Earlier emails (last 90 days: Primary inbox and sent mail) over IMAP, stored as history. */
+/** Earlier emails (last 90 days: genuine inbox and sent mail) over IMAP, stored as history. */
 async function runGmailImport(logId: string) {
   const creds = await gmailContext();
   const threads = new Set<string>();
   let stored = 0;
   let found = 0;
   let websiteLeads = 0;
-  const { seen } = await fetchImapHistory(creds, 90, 2000, async (m) => {
+  const { seen } = await fetchImapHistory(creds, 90, 5000, async (m) => {
     found++;
     threads.add(m.threadId);
     if ((await storeHistoricalMessage(m)) === true) stored++;

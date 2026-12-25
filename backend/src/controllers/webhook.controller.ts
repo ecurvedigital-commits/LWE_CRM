@@ -6,6 +6,7 @@ import { applyWhatsAppContacts, fillWithheldMessage, getCredentials, getWebhookS
 import { parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../integrations/meta.js";
 import twilio from "twilio";
 import { parsePhoneEvent, twilioPublicUrl, verifyPhoneSignature, verifyTwilioSignature } from "../integrations/phone.js";
+import { adSourceName } from "../integrations/form-lead-email.js";
 import { verifyGooglePubSubToken } from "../integrations/google-pubsub.js";
 import { env } from "../config/env.js";
 import type { InboundMessage } from "../integrations/types.js";
@@ -135,6 +136,63 @@ const websiteLeadSchema = z.object({
   externalId: z.string().trim().max(200).optional(),
 });
 
+const googleLeadSchema = z.object({
+  lead_id: z.string().trim().min(1).max(200),
+  google_key: z.string().max(200).optional(),
+  is_test: z.boolean().optional(),
+  campaign_id: z.union([z.string(), z.number()]).optional(),
+  form_id: z.union([z.string(), z.number()]).optional(),
+  user_column_data: z.array(z.object({ column_id: z.string().max(200).optional(), column_name: z.string().max(200).optional(), string_value: z.string().max(3000).optional() })).max(100).default([]),
+});
+
+/**
+ * Leads from Google Ads lead forms (Google Ads › lead form › Webhook integration). The "Key" set there must be
+ * GOOGLE_ADS_WEBHOOK_KEY. "Send test data" is accepted but creates no lead.
+ */
+export async function googleAds(req: Request, res: Response) {
+  if (!env.GOOGLE_ADS_WEBHOOK_KEY) throw new ApiError(503, "Google Ads webhook not configured: set GOOGLE_ADS_WEBHOOK_KEY in the backend environment", "NOT_CONFIGURED");
+  const key = typeof req.body?.google_key === "string" ? req.body.google_key : "";
+  if (!key || !safeEqual(key, env.GOOGLE_ADS_WEBHOOK_KEY)) throw new ApiError(401, "Invalid Google Ads webhook key", "BAD_SIGNATURE");
+  const parsed = googleLeadSchema.safeParse(req.body);
+  if (!parsed.success) throw ApiError.badRequest(parsed.error.issues[0]?.message ?? "Invalid Google Ads lead payload");
+  const d = parsed.data;
+  if (d.is_test) return ok(res, { accepted: true, test: true });
+
+  const used = new Set<string>();
+  const col = (...ids: string[]) => {
+    for (const id of ids) {
+      used.add(id);
+      const v = d.user_column_data.find((c) => c.column_id === id)?.string_value?.trim();
+      if (v) return v;
+    }
+    return undefined;
+  };
+  const first = col("FIRST_NAME");
+  const last = col("LAST_NAME");
+  const phone = col("PHONE_NUMBER", "WORK_PHONE")?.slice(0, 50);
+  const email = col("EMAIL", "WORK_EMAIL")?.slice(0, 200);
+  const fullName = (col("FULL_NAME") ?? [first, last].filter(Boolean).join(" ")) || phone || email;
+  if (!fullName) throw ApiError.badRequest("The lead has no name, phone or email");
+  const country = col("COUNTRY")?.slice(0, 100);
+  const city = col("CITY")?.slice(0, 100);
+  // The form's own questions become the enquiry.
+  const answers = d.user_column_data.filter((c) => c.string_value?.trim() && !used.has(c.column_id ?? ""))
+    .map((c) => `${c.column_name || (c.column_id ?? "Answer").replace(/_/g, " ").toLowerCase()}: ${c.string_value!.trim()}`);
+  const payload = {
+    fullName: fullName.slice(0, 120), email, phone, country, city,
+    enquiry: answers.join("\n").slice(0, 2000) || undefined,
+    notes: ["Google Ads lead form", d.campaign_id ? `Campaign ID: ${d.campaign_id}` : "", d.form_id ? `Form ID: ${d.form_id}` : ""].filter(Boolean).join("\n"),
+    externalRef: `gads:${d.lead_id}`, sourceName: "Google Ads",
+  };
+  const log = await recordInbound("WEBSITE", "website.lead", payload.externalRef, payload);
+  if (!log) return ok(res, { accepted: true, duplicate: true });
+  await runLogged(log.id, () => handleWebsiteLead(payload));
+  // A stored event that failed can be retried in Settings; an error status makes Google send it again as well.
+  const done = await prisma.integrationLog.findUnique({ where: { id: log.id }, select: { status: true } });
+  if (done?.status === "FAILED") throw new ApiError(500, "Google Ads lead could not be stored", "LEAD_NOT_STORED");
+  ok(res, { accepted: true });
+}
+
 /** Public endpoint for website contact/enquiry forms, authenticated by WEBSITE_WEBHOOK_SECRET. */
 export async function website(req: Request, res: Response) {
   if (!env.WEBSITE_WEBHOOK_SECRET) {
@@ -164,6 +222,7 @@ export async function website(req: Request, res: Response) {
     enquiry: rawEnquiry || undefined,
     notes: metaNotes,
     externalRef,
+    sourceName: adSourceName(d.pageUrl, d.utmCampaign, d.notes),
   };
   const log = await recordInbound("WEBSITE", "website.lead", d.externalId, payload);
   if (!log) return ok(res, { accepted: true, duplicate: true });

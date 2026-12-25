@@ -5,7 +5,7 @@
  */
 
 // Local parts used by machines, not people: noreply@, notifications@, mailer-daemon@ …
-const AUTOMATED_LOCAL = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply|dont[-_.]?reply|mailer[-_.]?daemon|postmaster|bounces?|notifications?|notify|alerts?|newsletters?|news|updates?|digest|marketing|promotions?|offers?|deals|automated|auto[-_.]?(reply|confirm|mailer)|system|daemon|calendar[-_.]?notification|accounts?[-_.]?(security|noreply)|security[-_.]?(alert|noreply)|requests?\d*|ticket(s|ing)?|billing|invoices?|receipts?|orders?|feedback|survey|hello|team)(\b|[-_.+])/i;
+const AUTOMATED_LOCAL = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply|dont[-_.]?reply|mailer[-_.]?daemon|postmaster|bounces?|notifications?|notify|alerts?|newsletters?|news|updates?|digest|marketing|promotions?|offers?|deals|automated|auto[-_.]?(reply|confirm|mailer)|system|daemon|calendar[-_.]?notification|accounts?[-_.]?(security|noreply)|security[-_.]?(alert|noreply)|requests?\d*|ticket(s|ing)?|billing|invoices?|receipts?|survey)(\b|[-_.+])/i;
 const AUTOMATED_LOCAL_ANYWHERE = /no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|bounce/i;
 
 // Senders whose mail is always platform notifications for this inbox.
@@ -18,7 +18,7 @@ const AUTOMATED_DOMAINS = [
   "whatsapp.com", "metricool.com", "notion.so", "figma.com", "anthropic.com", "openai.com",
 ];
 
-const AUTOMATED_NAME = /\b(no[- ]?reply|do not reply|notifications?|alerts?|newsletter|team|support|security|accounts?|billing|digest|updates?)\b/i;
+const AUTOMATED_NAME = /\b(no[- ]?reply|do not reply|notifications?|alerts?|newsletter|billing|digest)\b/i;
 
 const AUTOMATED_SUBJECT = /^(\s*(automatic reply|auto[- ]?reply|out of (the )?office|undeliverable|delivery status notification|mail delivery (failed|subsystem)|returned mail|read:|accepted:|declined:|invitation:|updated invitation|security alert|sign[- ]?in|new sign[- ]?in|verify your|verification code|your (otp|code|verification|account|order|invoice|receipt|subscription|payment|password)|password reset|reset your password|welcome to|thank you for (your (request|enquiry|inquiry|order|registration|submission|application|interest|purchase|payment|subscription)|registering|subscribing|submitting|contacting|choosing)|thanks for (registering|subscribing|signing)|confirm your|account (recovered|recovery|update|alert)|weekly|monthly|daily|newsletter|webinar|offer|sale\b|% off|invoice|receipt|order (confirmation|#|no))|.*\b(otp|one[- ]time password|verification code|unsubscribe)\b)/i;
 
@@ -63,13 +63,17 @@ export function automatedReason(m: EmailForFilter): string | null {
   if (isAutomatedAddress(m.fromEmail)) return "automated sender address";
   const h = (n: string) => m.header?.(n)?.toString().trim();
   const labels = m.labels ?? [];
-  if (labels.some((l) => ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES", "CATEGORY_FORUMS", "SPAM"].includes(l))) return "Gmail category";
   if (h("list-unsubscribe") || h("list-id") || h("list-post")) return "mailing list";
   const precedence = h("precedence")?.toLowerCase();
   if (precedence && /bulk|junk|list|auto/.test(precedence)) return "bulk precedence";
   const autoSubmitted = h("auto-submitted")?.toLowerCase();
   if (autoSubmitted && autoSubmitted !== "no") return "auto-submitted";
   if (h("x-autoreply") || h("x-autorespond") || h("x-auto-response-suppress") || h("x-mailgun-sid") || h("x-mc-user") || h("x-sg-eid") || h("x-campaign") || h("x-campaignid")) return "bulk mail service";
+  // A person's own mailbox, or a reply to a mail we sent: words like "offer", "invoice" or "monthly" prove nothing.
+  if (labels.includes("SPAM")) return "spam";
+  if (isPersonalMailbox(m.fromEmail) || h("in-reply-to")) return null;
+  // Updates and Forums hold plenty of real mail (forms, hospitals, agencies), so only these two tabs count.
+  if (labels.some((l) => l === "CATEGORY_PROMOTIONS" || l === "CATEGORY_SOCIAL")) return "Gmail category";
   if (m.fromName && AUTOMATED_NAME.test(m.fromName)) return "automated sender name";
   if (m.subject && AUTOMATED_SUBJECT.test(m.subject)) return "automated subject";
   if (m.body && AUTOMATED_BODY.test(ownText(m.body))) return "automated content";
@@ -77,3 +81,15 @@ export function automatedReason(m: EmailForFilter): string | null {
 }
 
 export const isAutomatedEmail = (m: EmailForFilter) => automatedReason(m) !== null;
+
+/**
+ * Website forms often send from the inbox itself or from wordpress@ / noreply@, with the visitor in Reply-To.
+ * Returns that visitor, or null when Reply-To names nobody a person could be reached at.
+ */
+export function formVisitor(m: { fromEmail: string; replyTo?: { name?: string | null; email?: string | null } | null; ownAddress: string; bulk?: boolean }) {
+  const email = m.replyTo?.email?.trim().toLowerCase();
+  const from = m.fromEmail.toLowerCase();
+  const own = m.ownAddress.toLowerCase();
+  if (!email || m.bulk || email === own || email === from || !isPersonalMailbox(email)) return null;
+  return from === own || isAutomatedAddress(from) || /^(wordpress|website|web|forms?|contact|enquir(y|ies)|inquir(y|ies)|leads?)@/.test(from) ? { email, name: m.replyTo?.name?.trim() || email } : null;
+}

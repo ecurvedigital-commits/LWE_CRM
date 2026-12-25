@@ -47,7 +47,7 @@ async function main() {
     return;
   }
   await prisma.$transaction([
-    prisma.conversation.updateMany({ where: { id: { in: [...junkIds] } }, data: { leadId: null, unreadCount: 0, status: "RESOLVED" } }),
+    prisma.conversation.updateMany({ where: { id: { in: [...junkIds] } }, data: { leadId: null, lastInboundAt: null, unreadCount: 0, status: "RESOLVED" } }),
     prisma.lead.updateMany({ where: { id: { in: binLeads.map((l) => l.id) } }, data: { deletedAt: new Date() } }),
   ]);
   console.log(`✔ Hid ${junk.length} conversations (none deleted) and moved ${binLeads.length} leads to the bin.`);

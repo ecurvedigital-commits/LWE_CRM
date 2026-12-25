@@ -441,7 +441,7 @@ export async function handleHospitalEmail(m: InboundMessage, conv: Conversation 
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return { duplicate: true, conversationId: thread.id };
     throw e;
   }
-  await prisma.conversation.update({ where: { id: thread.id }, data: { unreadCount: { increment: 1 }, lastMessageAt: m.timestamp, lastMessagePreview: m.body.slice(0, 160), status: "OPEN", ...(m.subject ? { subject: m.subject } : {}) } });
+  await prisma.conversation.update({ where: { id: thread.id }, data: { unreadCount: { increment: 1 }, lastMessageAt: m.timestamp, lastInboundAt: m.timestamp, lastMessagePreview: m.body.slice(0, 160), status: "OPEN", ...(m.subject ? { subject: m.subject } : {}) } });
   if (request) {
     await prisma.hospitalRequest.update({ where: { id: request.id }, data: { status: "RESPONDED", respondedAt: request.respondedAt ?? m.timestamp, conversationId: thread.id } });
     await logActivity(prisma, request.leadId, null, "NOTE", `${hospital.name} replied to the ${HOSPITAL_REQUEST_LABEL[request.kind].toLowerCase()} request`, { metadata: { conversationId: thread.id, hospitalRequestId: request.id } });

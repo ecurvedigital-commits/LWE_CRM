@@ -3,7 +3,7 @@ import { simpleParser, type AddressObject } from "mailparser";
 import nodemailer from "nodemailer";
 import type { Credentials, InboundMessage, OutboundAttachment, OutboundTarget } from "./types.js";
 import { textToEmailHtml } from "./email-content.js";
-import { automatedReason } from "./email-filter.js";
+import { automatedReason, formVisitor } from "./email-filter.js";
 import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
 
 /**
@@ -62,30 +62,42 @@ const textOf = (parsed: Parsed) =>
  * Reads one fetched IMAP message: a website-form submission (subject "[New Lead] …") becomes a lead, anything
  * else a CRM message. Both are null for mail that should not appear.
  */
-async function readMessage(c: Credentials, msg: FetchMessageObject, historical: boolean): Promise<{ inbound: InboundMessage | null; formLead: FormLead | null }> {
+async function readMessage(c: Credentials, msg: FetchMessageObject, historical: boolean, labels: string[] = []): Promise<{ inbound: InboundMessage | null; formLead: FormLead | null }> {
   if (!msg.source) return { inbound: null, formLead: null };
   const parsed = await simpleParser(msg.source, { skipHtmlToText: false, skipTextToHtml: true, skipImageLinks: true });
   const messageId = parsed.messageId || (msg.emailId ? `gm-${hex(msg.emailId)}` : `uid-${msg.uid}`);
   const text = textOf(parsed);
-  const formLead = parseFormLeadEmail({ subject: parsed.subject, text, messageId, replyTo: firstAddress(parsed.replyTo)?.address, ownAddress: c.address! });
+  const formLead = parseFormLeadEmail({ subject: parsed.subject, text, messageId, replyTo: firstAddress(parsed.replyTo)?.address, ownAddress: c.address!, fromEmail: firstAddress(parsed.from)?.address, bulk: !!headerOf(parsed, "list-unsubscribe") });
   if (formLead) return { inbound: null, formLead: { ...formLead, source: { subject: parsed.subject, body: text.slice(0, 20000), timestamp: parsed.date ?? msg.internalDate ?? new Date() } } };
-  return { inbound: toInbound(c, parsed, msg, historical), formLead: null };
+  return { inbound: toInbound(c, parsed, msg, historical, labels), formLead: null };
+}
+
+/** One header as text. mailparser groups every List-* header under "list". */
+function headerOf(parsed: Parsed, name: string) {
+  const v = parsed.headers.get(name) ?? (name.startsWith("list-") ? (parsed.headers.get("list") as unknown as Record<string, unknown> | undefined)?.[name.slice(5)] : undefined);
+  return v == null ? undefined : typeof v === "string" ? v : JSON.stringify(v);
 }
 
 /** Converts one parsed message into a CRM message; null for mail that should not appear. */
-function toInbound(c: Credentials, parsed: Parsed, msg: FetchMessageObject, historical: boolean): InboundMessage | null {
+function toInbound(c: Credentials, parsed: Parsed, msg: FetchMessageObject, historical: boolean, labels: string[]): InboundMessage | null {
   const me = c.address!.toLowerCase();
   const from = firstAddress(parsed.from);
   const fromEmail = from?.address?.toLowerCase();
   if (!fromEmail) return null;
-  const outbound = fromEmail === me;
-  const other = outbound ? firstAddress(parsed.to) : from;
+  const reply = firstAddress(parsed.replyTo);
+  const toMe = [parsed.to].flat().some((a) => a?.value?.some((v) => v.address?.toLowerCase() === me));
+  const visitor = fromEmail !== me || toMe
+    ? formVisitor({ fromEmail, replyTo: reply ? { name: reply.name, email: reply.address } : null, ownAddress: me, bulk: !!headerOf(parsed, "list-unsubscribe") })
+    : null;
+  const outbound = !visitor && fromEmail === me;
+  const other = visitor ? { address: visitor.email, name: visitor.name } : outbound ? firstAddress(parsed.to) : from;
   const otherEmail = other?.address?.toLowerCase();
   if (!otherEmail || otherEmail === me) return null;
   // Only people writing to the team: notifications, newsletters, receipts and auto-replies never reach the CRM.
-  if (outbound ? automatedReason({ fromEmail: otherEmail }) : automatedReason({
+  if (visitor) { /* a website form: the visitor is a person */ }
+  else if (outbound ? automatedReason({ fromEmail: otherEmail }) : automatedReason({
     fromEmail: otherEmail, fromName: other?.name, subject: parsed.subject, body: textOf(parsed),
-    header: (n) => { const v = parsed.headers.get(n); return v == null ? undefined : typeof v === "string" ? v : JSON.stringify(v); },
+    header: (n) => headerOf(parsed, n), labels,
   })) return null;
 
   const messageId = parsed.messageId || (msg.emailId ? `gm-${hex(msg.emailId)}` : `uid-${msg.uid}`);
@@ -110,6 +122,8 @@ function toInbound(c: Credentials, parsed: Parsed, msg: FetchMessageObject, hist
   };
 }
 
+/** Gmail tabs where company mail is advertising; people writing from their own mailbox are still kept. */
+const PROMO = "{category:promotions category:social}";
 const FETCH = { uid: true, source: { maxLength: 400_000 }, internalDate: true, threadId: true, emailId: true } as const;
 
 export async function verifyImapSmtp(c: Credentials) {
@@ -121,7 +135,7 @@ export async function verifyImapSmtp(c: Credentials) {
 export interface ImapCursor { uidValidity?: string; lastUid?: number }
 
 /**
- * New INBOX mail since the cursor (Primary category only on Gmail). A missing or stale cursor is set to
+ * New INBOX mail since the cursor, from every Gmail tab; the filter decides what is genuine. A missing or stale cursor is set to
  * the current end of the mailbox without importing anything.
  */
 export async function pollImapInbox(c: Credentials, cursor: ImapCursor): Promise<{ messages: InboundMessage[]; formLeads: FormLead[]; cursor: ImapCursor }> {
@@ -132,15 +146,14 @@ export async function pollImapInbox(c: Credentials, cursor: ImapCursor): Promise
     if (!cursor.lastUid || cursor.uidValidity !== uidValidity) return { messages: [], formLeads: [], cursor: { uidValidity, lastUid: end } };
     if (end <= cursor.lastUid) return { messages: [], formLeads: [], cursor };
     const range = `${cursor.lastUid + 1}:*`;
-    const uids = isGmailHost(c)
-      ? (await client.search({ uid: range, gmailraw: "category:primary" }, { uid: true })) || []
-      : (await client.search({ uid: range }, { uid: true })) || [];
+    const uids = (await client.search({ uid: range }, { uid: true })) || [];
+    const promo = new Set(isGmailHost(c) ? (await client.search({ uid: range, gmailraw: PROMO }, { uid: true })) || [] : []);
     const messages: InboundMessage[] = [];
     const formLeads: FormLead[] = [];
     const wanted = uids.filter((u) => u > cursor.lastUid!);
     if (wanted.length) {
       for await (const msg of client.fetch(wanted.join(","), FETCH, { uid: true })) {
-        const { inbound, formLead } = await readMessage(c, msg, false);
+        const { inbound, formLead } = await readMessage(c, msg, false, promo.has(msg.uid) ? ["CATEGORY_PROMOTIONS"] : []);
         if (formLead) formLeads.push(formLead);
         else if (inbound && inbound.direction === "INBOUND") messages.push(inbound);
       }
@@ -149,23 +162,24 @@ export async function pollImapInbox(c: Credentials, cursor: ImapCursor): Promise
   });
 }
 
-/** Earlier conversations: Primary inbox mail and sent mail from the last `days` days (Gmail), oldest first. */
-export async function fetchImapHistory(c: Credentials, days = 90, limit = 2000, onMessage: (m: InboundMessage) => Promise<void>, onFormLead?: (l: FormLead) => Promise<void>) {
+/** Earlier conversations: genuine inbox mail (every Gmail tab) and sent mail from the last `days` days (Gmail), oldest first. */
+export async function fetchImapHistory(c: Credentials, days = 90, limit = 5000, onMessage: (m: InboundMessage) => Promise<void>, onFormLead?: (l: FormLead) => Promise<void>) {
   return withImap(c, async (client) => {
     let mailbox = "INBOX";
     let query: Parameters<ImapFlow["search"]>[0] = { since: new Date(Date.now() - days * 86_400_000) };
     if (isGmailHost(c)) {
       const all = (await client.list()).find((b) => b.specialUse === "\\All");
       if (all) mailbox = all.path;
-      query = { gmailraw: `newer_than:${days}d ((in:inbox category:primary) OR in:sent) -in:chats` };
+      query = { gmailraw: `newer_than:${days}d (in:inbox OR in:sent) -in:chats` };
     }
     await client.mailboxOpen(mailbox, { readOnly: true });
     const uids = ((await client.search(query, { uid: true })) || []).slice(-limit);
+    const promo = new Set(isGmailHost(c) ? (await client.search({ gmailraw: `newer_than:${days}d ${PROMO}` }, { uid: true })) || [] : []);
     let seen = 0;
     for (let i = 0; i < uids.length; i += 100) {
       for await (const msg of client.fetch(uids.slice(i, i + 100).join(","), FETCH, { uid: true })) {
         seen++;
-        const { inbound, formLead } = await readMessage(c, msg, true);
+        const { inbound, formLead } = await readMessage(c, msg, true, promo.has(msg.uid) ? ["CATEGORY_PROMOTIONS"] : []);
         if (formLead) await onFormLead?.(formLead);
         else if (inbound) await onMessage(inbound);
       }

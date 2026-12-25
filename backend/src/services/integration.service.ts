@@ -318,6 +318,13 @@ export async function storeHistoricalMessage(m: InboundMessage): Promise<boolean
     }
   }
   const direction = m.direction ?? "INBOUND";
+  // Marks the email as genuine for the inbox list, also when an earlier import already stored it.
+  if (m.channel === "GMAIL" && direction === "INBOUND") {
+    await prisma.conversation.updateMany({
+      where: { id: conv.id, OR: [{ lastInboundAt: null }, { lastInboundAt: { lt: m.timestamp } }] },
+      data: { lastInboundAt: m.timestamp, ...(m.subject && !conv.subject ? { subject: m.subject } : {}) },
+    });
+  }
   try {
     await prisma.message.create({
       data: {
@@ -690,10 +697,14 @@ export interface WebsiteLeadInput {
   enquiry?: string;
   notes?: string;
   externalRef?: string;
+  /** Lead source name when it is known ("Google Ads"); otherwise the lead is filed under Website. */
+  sourceName?: string;
 }
 
+const SAME_FORM_MS = 10 * 60_000;
+
 /** Creates a patient (or matches an existing one by phone/email) and opens a WEBSITE lead. */
-export async function handleWebsiteLead(input: WebsiteLeadInput, opts: { silent?: boolean } = {}) {
+export async function handleWebsiteLead(input: WebsiteLeadInput & Pick<FormLead, "source">, opts: { silent?: boolean } = {}) {
   if (input.externalRef) {
     const existing = await prisma.lead.findUnique({ where: { externalRef: input.externalRef } });
     if (existing) return { duplicate: true, leadId: existing.id, code: existing.code };
@@ -703,9 +714,23 @@ export async function handleWebsiteLead(input: WebsiteLeadInput, opts: { silent?
   if (input.country && !patient.country) updates.country = input.country;
   if (input.city && !patient.city) updates.city = input.city;
   if (Object.keys(updates).length) await prisma.patient.update({ where: { id: patient.id }, data: updates });
+  // One form can reach the CRM twice (webhook and email): the second copy joins the first lead.
+  const at = input.source ? new Date(input.source.timestamp).getTime() : Date.now();
+  const twin = await prisma.lead.findFirst({
+    where: { patientId: patient.id, channel: "WEBSITE", deletedAt: null, createdAt: { gte: new Date(at - SAME_FORM_MS), lte: new Date(at + SAME_FORM_MS) } },
+    orderBy: { createdAt: "desc" }, select: { id: true, code: true },
+  });
+  if (twin) {
+    await showWebsiteLeadInInbox(twin.id, input, opts);
+    return { duplicate: true, leadId: twin.id, code: twin.code };
+  }
+  const source = input.sourceName
+    ? await prisma.leadSource.upsert({ where: { name: input.sourceName }, update: {}, create: { name: input.sourceName, channel: "WEBSITE" } })
+    : null;
   const lead = await createLead(null, {
     patientId: patient.id,
     channel: "WEBSITE",
+    ...(source ? { sourceId: source.id } : {}),
     enquiry: input.enquiry?.slice(0, 2000),
     notes: input.notes?.slice(0, 5000),
     allowDuplicate: true,
@@ -715,11 +740,13 @@ export async function handleWebsiteLead(input: WebsiteLeadInput, opts: { silent?
   if (!opts.silent) {
     await notifyPermissionHolders("leads.assign", {
       type: "lead.new",
-      title: "New website enquiry",
+      title: source ? `New ${source.name} lead` : "New website enquiry",
       body: `${lead.patient.fullName} (${lead.code})`,
       link: `/leads/${lead.id}`,
     });
   }
+  // The enquiry also shows in the inbox. A problem there must not lose the lead.
+  await showWebsiteLeadInInbox(lead.id, input, opts).catch((e) => logger.error({ leadId: lead.id, error: (e as Error).message }, "Website lead not shown in the inbox"));
   await touchSync("WEBSITE");
   return { duplicate: false, leadId: lead.id, code: lead.code };
 }
@@ -737,38 +764,58 @@ export async function importFormLeadEmail(l: FormLead, opts: { silent?: boolean 
   await runLogged(log.id, async () => {
     const r = await handleWebsiteLead(l, opts);
     created = !r.duplicate;
-    if (created) await showFormLeadInGmail(r.leadId, l, opts);
   });
   return created;
 }
 
 /**
- * Files a website-form email in the Gmail inbox as a conversation with the patient, linked to the new lead, so
- * the team can reply to the patient by email straight away. Needs the patient's email address.
+ * Files a website or Google Ads enquiry in the inbox as a conversation with the patient, linked to the new lead:
+ * under Gmail when an email address was given, otherwise under WhatsApp with the phone number.
  */
-async function showFormLeadInGmail(leadId: string, l: FormLead, opts: { silent?: boolean }) {
-  if (!l.source?.body) return;
-  const lead = await prisma.lead.findUnique({ where: { id: leadId }, include: { patient: { select: { id: true, fullName: true, email: true } } } });
-  const handle = lead?.patient.email || l.email;
-  if (!lead || !handle) return;
-  const timestamp = new Date(l.source.timestamp);
-  const subject = (l.source.subject ?? "").replace(/^\W*\[\s*new\s+(lead|enquiry|inquiry)\s*\]\s*/i, "").trim() || `Your enquiry with LWE (${lead.code})`;
-  const preview = `Website enquiry: ${l.source.body}`.slice(0, 160);
-  const conv = await prisma.conversation.upsert({
-    where: { channel_externalThreadId: { channel: "GMAIL", externalThreadId: `new:${handle}:${lead.code}` } },
-    update: {},
-    create: {
-      channel: "GMAIL", externalThreadId: `new:${handle}:${lead.code}`, patientId: lead.patientId, leadId: lead.id,
-      contactName: lead.patient.fullName, contactHandle: handle, subject, assignedToId: lead.ownerId,
-      status: opts.silent ? "RESOLVED" : "OPEN", unreadCount: opts.silent ? 0 : 1,
-      lastMessageAt: timestamp, lastInboundAt: timestamp, lastMessagePreview: preview,
+async function showWebsiteLeadInInbox(leadId: string, l: WebsiteLeadInput & Pick<FormLead, "source">, opts: { silent?: boolean }) {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, include: { patient: { select: { fullName: true, email: true, phone: true, whatsappNumber: true } } } });
+  if (!lead) return;
+  const email = lead.patient.email || normalizeEmail(l.email);
+  const phone = lead.patient.whatsappNumber || lead.patient.phone;
+  const handle = email || phone;
+  if (!handle) return;
+  const channel: Channel = email ? "GMAIL" : "WHATSAPP";
+  const timestamp = l.source ? new Date(l.source.timestamp) : new Date();
+  const details = l.source?.body || [
+    `Name: ${l.fullName}`, l.phone && `Phone: ${l.phone}`, l.email && `Email: ${l.email}`, l.country && `Country: ${l.country}`, l.city && `City: ${l.city}`,
+    l.enquiry && `\n${l.enquiry}`, l.notes && `\n${l.notes}`,
+  ].filter(Boolean).join("\n");
+  const title = l.sourceName ? `${l.sourceName} enquiry` : "Website enquiry";
+  const subject = (l.source?.subject ?? "").replace(/^\W*\[\s*new\s+(lead|enquiry|inquiry)\s*\]\s*/i, "").trim() || `Your enquiry with LWE (${lead.code})`;
+  const latest = { lastMessageAt: timestamp, lastMessagePreview: `${title}: ${details}`.slice(0, 160) };
+  const unread = opts.silent ? 0 : 1;
+  const where = { channel_externalThreadId: { channel, externalThreadId: email ? `new:${email}:${lead.code}` : handle.replace(/^\+/, "") } };
+  const existing = await prisma.conversation.findUnique({ where });
+  const conv = existing ?? await prisma.conversation.create({
+    data: {
+      ...where.channel_externalThreadId, patientId: lead.patientId, leadId: lead.id, contactName: lead.patient.fullName, contactHandle: handle,
+      subject: email ? subject : null, assignedToId: lead.ownerId, status: opts.silent ? "RESOLVED" : "OPEN", unreadCount: unread, ...latest,
+      // WhatsApp's 24-hour window opens only when the patient writes on WhatsApp, not by a form.
+      ...(email ? { lastInboundAt: timestamp } : {}),
     },
   });
   await prisma.message.create({
-    data: { conversationId: conv.id, direction: "INBOUND", kind: "EMAIL", body: `Website enquiry form\n\n${l.source.body}`, status: "RECEIVED", externalId: l.externalRef, createdAt: timestamp },
+    data: { conversationId: conv.id, direction: "INBOUND", kind: email ? "EMAIL" : "TEXT", body: `${title} form\n\n${details}`, status: "RECEIVED", externalId: l.externalRef ?? `web-lead:${lead.id}`, createdAt: timestamp },
   }).catch((e) => { if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")) throw e; });
-  await touchSync("GMAIL");
-  if (!opts.silent) realtime.conversationEvent("conversation:new", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: lead.ownerId });
+  if (existing && !opts.silent) await prisma.conversation.update({ where: { id: conv.id }, data: { ...latest, unreadCount: { increment: 1 }, status: "OPEN", leadId: existing.leadId ?? lead.id, patientId: existing.patientId ?? lead.patientId } });
+  await touchSync(channel);
+  if (!opts.silent) realtime.conversationEvent(existing ? "message:new" : "conversation:new", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: lead.ownerId });
+}
+
+/** One email that cannot be stored is logged as a failed event (it can be retried) and never holds up the others. */
+async function importEmail(m: InboundMessage) {
+  try {
+    await processInboundMessage(m);
+  } catch (e) {
+    logger.error({ error: (e as Error).message }, "Email could not be stored");
+    const log = await recordInbound("GMAIL", "message", m.externalEventId, m);
+    if (log) await markLog(log.id, "FAILED", (e as Error).message);
+  }
 }
 
 export async function handleGmailPush(historyId: string) {
@@ -779,7 +826,7 @@ export async function handleGmailPush(historyId: string) {
   const cfg = (conn.config ?? {}) as { lastHistoryId?: string };
   const start = cfg.lastHistoryId ?? historyId;
   const { messages, formLeads, latestHistoryId } = await fetchGmailHistory(creds, start);
-  for (const m of messages) await processInboundMessage(m);
+  for (const m of messages) await importEmail(m);
   for (const l of formLeads) await importFormLeadEmail(l);
   await prisma.channelConnection.update({ where: { channel: "GMAIL" }, data: { config: { ...cfg, lastHistoryId: latestHistoryId } } });
 }
@@ -800,7 +847,7 @@ export async function pollGmailIfNeeded() {
     if (usesAppPassword(creds)) {
       const cfg = (row.config ?? {}) as { imapUidValidity?: string; imapLastUid?: number };
       const { messages, formLeads, cursor } = await pollImapInbox(creds, { uidValidity: cfg.imapUidValidity, lastUid: cfg.imapLastUid });
-      for (const m of messages) await processInboundMessage(m);
+      for (const m of messages) await importEmail(m);
       for (const l of formLeads) await importFormLeadEmail(l);
       if (cursor.lastUid !== cfg.imapLastUid || cursor.uidValidity !== cfg.imapUidValidity) {
         await prisma.channelConnection.update({ where: { channel: "GMAIL" }, data: { config: { ...cfg, imapUidValidity: cursor.uidValidity, imapLastUid: cursor.lastUid } } });

@@ -5,6 +5,8 @@
  * and its "Label: value" lines are read into a website lead. Nothing in the email is treated as an instruction.
  */
 
+import { isAutomatedAddress, isPersonalMailbox } from "./email-filter.js";
+
 export interface FormLead {
   fullName: string;
   email?: string;
@@ -14,6 +16,8 @@ export interface FormLead {
   enquiry?: string;
   notes?: string;
   externalRef: string;
+  /** Lead source name when it is known to be an ad ("Google Ads"). */
+  sourceName?: string;
   /** The form email itself, shown in the Gmail inbox next to the lead. */
   source?: { subject?: string | null; body: string; timestamp: Date | string };
 }
@@ -21,6 +25,19 @@ export interface FormLead {
 const SUBJECT = /\[\s*new\s+(?:lead|enquiry|inquiry)\s*\]|^\W*new\s+(?:lead|enquiry|inquiry)\b|new\s+patient\s+consultation\s+request/i;
 
 export const isFormLeadSubject = (subject?: string | null) => !!subject && SUBJECT.test(subject);
+
+// Subjects used by common form plugins (Contact Form 7, Elementor, WPForms, Google Ads lead forms…). Too general to
+// prove anything alone: the email must also carry the visitor's name and contact details.
+const LOOSE_SUBJECT = /\b(form\s+(submission|entry|response)|new\s+(entry|message|submission|contact|booking|appointment|callback|query|request|patient)|(website|web|contact|online|landing\s*page|quote|callback|appointment)\s+(form|enquiry|inquiry|lead|request|query)|enquiry\s+(from|form)|inquiry\s+(from|form)|lead\s+(form|from)|google\s+ads\s+lead|you\s+have\s+a\s+new\s+lead)\b/i;
+
+/** The CRM's own alert emails carry a lead's name and phone and can land in the inbox it reads: never a new lead. */
+const isOwnAlert = (subject: string | null | undefined, text: string) => /\bLWE CRM\b/i.test(subject ?? "") || /\bLead no\.\s*:/i.test(text.replace(/\*/g, ""));
+
+/** "Google Ads" when the enquiry carries a Google Ads click id, ad tags or says so; otherwise undefined. */
+export function adSourceName(...texts: (string | null | undefined)[]) {
+  const t = texts.filter(Boolean).join("\n");
+  return /[?&](gclid|gbraid|wbraid|gad_source)=|\bgclid\s*[:=]\s*\S|\bgoogle[\s_-]*(ads|adwords)\b|utm_source\s*[=:]\s*google\b[\s\S]{0,200}utm_medium\s*[=:]\s*(cpc|ppc|paid)|utm_medium\s*[=:]\s*(cpc|ppc|paid)[\s\S]{0,200}utm_source\s*[=:]\s*google\b/i.test(t) ? "Google Ads" : undefined;
+}
 
 type Field = "name" | "firstName" | "lastName" | "email" | "phone" | "whatsapp" | "country" | "city" | "treatment" | "message" | "date" | "age" | "gender";
 
@@ -106,13 +123,32 @@ const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 const PHONE_RE = /(\+?\d[\d\s().-]{7,18}\d)/;
 
 /**
+ * A form email without the "[New Lead]" subject: sent by a machine (or the inbox itself), naming the visitor and a
+ * way to reach them. A person or partner writing in keeps their email as an ordinary message.
+ */
+function looksLikeForm(m: { subject?: string | null; ownAddress: string; fromEmail?: string; bulk?: boolean; replyTo?: string | null }, f: Partial<Record<Field, string>>) {
+  if (!m.fromEmail || m.bulk || /^\s*(re|fwd?):/i.test(m.subject ?? "")) return false;
+  const own = m.ownAddress.toLowerCase();
+  const from = m.fromEmail.toLowerCase();
+  const email = f.email?.match(EMAIL_RE)?.[0]?.toLowerCase();
+  const reachable = (!!email && email !== own) || PHONE_RE.test(f.phone ?? f.whatsapp ?? "");
+  if (!(f.name || f.firstName) || !reachable) return false;
+  const loose = LOOSE_SUBJECT.test(m.subject ?? "");
+  const byMachine = from === own || isAutomatedAddress(from) || (!isPersonalMailbox(from) && (loose || (!!email && m.replyTo?.toLowerCase() === email)));
+  // Receipts and account mail also print a name and an email: ask for a form-like subject or an enquiry field.
+  return byMachine && (loose || !!(f.message || f.treatment));
+}
+
+/**
  * Turns a website-form email into a lead. `ownAddress` is the inbox itself: it is never taken as the patient's
  * email. Returns null when the email is not a form submission or names no patient.
  */
-export function parseFormLeadEmail(m: { subject?: string | null; text: string; messageId: string; replyTo?: string | null; ownAddress: string }): FormLead | null {
-  if (!isFormLeadSubject(m.subject)) return null;
+export function parseFormLeadEmail(m: { subject?: string | null; text: string; messageId: string; replyTo?: string | null; ownAddress: string; fromEmail?: string; bulk?: boolean }): FormLead | null {
+  if (isOwnAlert(m.subject, m.text)) return null;
+  const marked = isFormLeadSubject(m.subject);
   const f = parseFields(m.text);
-  const s = parseSubject(m.subject ?? "");
+  if (!marked && !looksLikeForm(m, f)) return null;
+  const s = marked ? parseSubject(m.subject ?? "") : { name: undefined, treatment: undefined, tag: undefined };
   const own = m.ownAddress.toLowerCase();
 
   const fullName = clean([f.firstName, f.lastName].filter(Boolean).join(" ")) || f.name || s.name;
@@ -145,5 +181,6 @@ export function parseFormLeadEmail(m: { subject?: string | null; text: string; m
     ...(enquiry ? { enquiry: enquiry.slice(0, 2000) } : {}),
     notes,
     externalRef: `email:${m.messageId}`.slice(0, 190),
+    ...(adSourceName(m.subject, m.text) ? { sourceName: "Google Ads" } : {}),
   };
 }
