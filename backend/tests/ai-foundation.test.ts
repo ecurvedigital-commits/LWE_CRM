@@ -213,7 +213,8 @@ describe("AI settings and access", () => {
   });
 
   it("new leads start in the AI reply mode chosen in Settings, and it can be applied to open leads", async () => {
-    expect((await request(app).get("/api/ai/settings").set(admin.auth)).body.data.defaultLeadAiMode).toBe("DRAFT");
+    expect((await request(app).get("/api/ai/settings").set(admin.auth)).body.data.defaultLeadAiMode).toBe("AUTO"); // the default
+    await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "DRAFT" });
     expect((await request(app).patch("/api/ai/settings").set(exec.auth).send({ defaultLeadAiMode: "AUTO" })).status).toBe(403);
     expect((await request(app).patch("/api/ai/settings").set(admin.auth).send({ defaultLeadAiMode: "FAST" })).status).toBe(422);
 

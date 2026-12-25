@@ -6,6 +6,7 @@ import * as z4 from "zod/v4";
 import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { PIPELINE_STAGES, stageOf } from "../config/pipeline.js";
+import { isPersonalMailbox } from "../integrations/email-filter.js";
 import { realtime } from "../realtime/socket.js";
 import { loadAuthUser } from "../middleware/auth.js";
 import { aiConfigured, aiModels, callClaude, textOf } from "./ai-client.service.js";
@@ -23,8 +24,6 @@ export const INTENTS = [
   "GREETING", "GENERAL_QUESTION", "TREATMENT_ENQUIRY", "PRICE_QUESTION", "REPORT_SHARED", "APPOINTMENT_OR_CALL_REQUEST",
   "TRAVEL_VISA", "FOLLOW_UP_REPLY", "COMPLAINT", "PAYMENT_DISPUTE", "SYMPTOMS_OR_MEDICAL", "EMERGENCY", "OTHER",
 ] as const;
-/** Only these may be answered automatically (lead in AUTO mode, low risk, no handoff). */
-export const LOW_RISK_INTENTS = new Set<string>(["GREETING", "GENERAL_QUESTION", "TRAVEL_VISA", "FOLLOW_UP_REPLY"]);
 const HANDOFF_REASONS = ["SYMPTOMS", "EMERGENCY", "COMPLAINT", "PAYMENT_DISPUTE", "MEDICAL_ADVICE_REQUESTED", "LOW_CONFIDENCE", "OTHER"] as const;
 export const MIN_CONFIDENCE = 0.6;
 export const TASK_CATEGORIES = [
@@ -53,6 +52,45 @@ const EMERGENCY_NOTICE: Record<string, string> = {
   uz: "Agar bu shoshilinch tibbiy holat bo'lsa, darhol mahalliy tez yordam xizmatiga murojaat qiling yoki eng yaqin shifoxonaga boring. Jamoamiz a'zosi ham imkon qadar tezroq siz bilan bog'lanadi.",
 };
 export const emergencyNotice = (language: string) => EMERGENCY_NOTICE[language.toLowerCase().slice(0, 2)] ?? EMERGENCY_NOTICE.en;
+
+/** Fixed acknowledgement (not model-written) for messages only a person may answer: the patient still gets a reply at once. */
+const ACKNOWLEDGEMENT: Record<string, string> = {
+  en: "Thank you for your message. We have received it, and a member of our team will review it and reply to you here.",
+  ar: "شكراً لرسالتك. لقد استلمناها، وسيقوم أحد أعضاء فريقنا بمراجعتها والرد عليك هنا.",
+  fr: "Merci pour votre message. Nous l'avons bien reçu ; un membre de notre équipe va l'examiner et vous répondra ici.",
+  ru: "Спасибо за ваше сообщение. Мы его получили, сотрудник нашей команды рассмотрит его и ответит вам здесь.",
+  pt: "Obrigado pela sua mensagem. Recebemo-la e um membro da nossa equipa irá analisá-la e responder-lhe aqui.",
+  es: "Gracias por su mensaje. Lo hemos recibido y un miembro de nuestro equipo lo revisará y le responderá aquí.",
+  sw: "Asante kwa ujumbe wako. Tumeupokea, na mmoja wa timu yetu ataupitia na kukujibu hapa.",
+  bn: "আপনার বার্তার জন্য ধন্যবাদ। আমরা এটি পেয়েছি এবং আমাদের দলের একজন সদস্য এটি দেখে এখানেই আপনাকে উত্তর দেবেন।",
+  hi: "आपके संदेश के लिए धन्यवाद। हमें यह मिल गया है और हमारी टीम का एक सदस्य इसे देखकर आपको यहीं उत्तर देगा।",
+  uz: "Xabaringiz uchun rahmat. Biz uni oldik, jamoamiz a'zosi uni ko'rib chiqib, sizga shu yerda javob beradi.",
+};
+export const acknowledgement = (language: string) => ACKNOWLEDGEMENT[language.toLowerCase().slice(0, 2)] ?? ACKNOWLEDGEMENT.en;
+/** Several sensitive messages in a row get one acknowledgement, not the same sentence each time. */
+const ACK_GAP_MS = 10 * 60_000;
+/** Stops an endless exchange with another company's bot. */
+export const MAX_AUTO_REPLIES_PER_HOUR = 30;
+
+/** Low confidence alone does not need a person: the AI asks the patient to clarify. Every other reason does. */
+const needsPerson = (a: { handoff: boolean; handoffReason: string | null }) =>
+  a.handoff && (a.handoffReason ?? "OTHER").split(", ").some((r) => r !== "LOW_CONFIDENCE");
+
+/** Emails from hospitals, agencies and other companies are never answered automatically; personal mailboxes and chats are. */
+async function mayAutoReply(lead: { aiMode: string; aiPausedAt: Date | null; deletedAt: Date | null }, conversationId: string) {
+  if (lead.aiMode !== "AUTO" || lead.aiPausedAt || lead.deletedAt) return false;
+  const conv = await prisma.conversation.findUniqueOrThrow({ where: { id: conversationId }, select: { channel: true, contactHandle: true } });
+  return conv.channel !== "GMAIL" || isPersonalMailbox(conv.contactHandle ?? "");
+}
+
+async function sendAcknowledgement(lead: { id: string; patientId: string }, analysis: { id: string; conversationId: string; language: string }) {
+  const recent = await prisma.aiDraft.findFirst({ where: { conversationId: analysis.conversationId, kind: "acknowledgement", status: { in: ["APPROVED", "SENT"] }, createdAt: { gte: new Date(Date.now() - ACK_GAP_MS) } }, select: { id: true } });
+  if (recent) return;
+  const draft = await prisma.aiDraft.create({
+    data: { leadId: lead.id, conversationId: analysis.conversationId, analysisId: analysis.id, kind: "acknowledgement", body: acknowledgement(analysis.language), language: analysis.language, riskLevel: "LOW", status: "APPROVED", autoSent: true, model: "fixed-text" },
+  });
+  await enqueueJob("ai.send", { draftId: draft.id, patientId: lead.patientId }, { idempotencyKey: `ai.send:${draft.id}` });
+}
 
 /** Backstop for emergencies, checked before and independently of the model. */
 const EMERGENCY_PATTERN = /\b(emergency|can'?t breathe|cannot breathe|not breathing|chest pain|heart attack|stroke|unconscious|fainted|seizure|bleeding (heavily|a lot)|severe bleeding|overdose|suicid\w*|kill myself|ambulance)\b/i;
@@ -140,6 +178,8 @@ export async function afterAnalysis(analysisId: string) {
     return { emergency: true };
   }
   if (lead.aiMode === "OFF" || lead.aiPausedAt || lead.deletedAt) return { drafted: false };
+  // The patient is answered at once; the AI still prepares a full reply for staff.
+  if (needsPerson(analysis) && (await mayAutoReply(lead, analysis.conversationId))) await sendAcknowledgement(lead, analysis);
   await enqueueJob("ai.draft", { analysisId, patientId: lead.patientId }, { idempotencyKey: `ai.draft:${analysisId}` });
   return { drafted: true };
 }
@@ -189,7 +229,9 @@ const DRAFT_SYSTEM = `You draft WhatsApp/email replies for the patient care team
 Write in the patient's language (the language of their latest message), warmly and briefly (under 120 words), like a helpful coordinator. Ask at most one question per reply. When details are missing, ask for them one at a time in this order: treatment needed, country, medical reports, preferred travel date.
 ${SAFETY_RULES}
 Process: call create_task for concrete next steps (no duplicates), propose_stage_change if the stage clearly changed, request_handoff if a person must take over, and finally call submit_reply exactly once.
-risk_level: LOW = simple factual reply from approved knowledge; MEDIUM = anything a coordinator should check; HIGH = sensitive (medical, money, complaints, documents).
+risk_level: LOW = greeting, question or simple factual reply; MEDIUM = other ordinary replies, e.g. thanking for reports or saying a team member will confirm a price or date; HIGH = sensitive (medical judgement, payment disputes, complaints) or anything a coordinator must check before it is sent. LOW and MEDIUM replies may be sent without review.
+If the latest message is only a placeholder in square brackets, you cannot see its content: say so politely and ask the patient to describe it or send it as text, a photo or a PDF. Files marked [attached] were received: thank the patient for them, never comment on their content.
+If the first name is unknown, greet without a name. Never say the team is offline or closed.
 In knowledge_ids list the ids of the <approved_knowledge> items you relied on.`;
 
 const MAX_TOOL_TURNS = 5;
@@ -236,8 +278,9 @@ export async function draftReply(input: { leadId: string; conversationId: string
     const alert = { type: "ai.handoff", title: "Patient needs a person", body: `${lead.patient.fullName}: ${handoff}`, link: `/leads/${lead.id}` };
     if (lead.ownerId) await notify(lead.ownerId, alert); else await notifyPermissionHolders("leads.assign", alert);
   }
-  const autoEligible = !!analysis && lead.aiMode === "AUTO" && !handoff && !analysis.handoff && analysis.confidence >= MIN_CONFIDENCE
-    && reply.risk_level === "LOW" && LOW_RISK_INTENTS.has(analysis.intent) && (input.kind ?? "reply") === "reply";
+  // Auto mode answers every message by itself; only sensitive replies wait for a person (the patient gets an acknowledgement).
+  const autoReply = !!analysis && (input.kind ?? "reply") === "reply" && (await mayAutoReply(lead, input.conversationId));
+  const autoEligible = autoReply && !handoff && !needsPerson(analysis!) && reply.risk_level !== "HIGH";
 
   const draft = await prisma.aiDraft.create({
     data: {
@@ -246,6 +289,7 @@ export async function draftReply(input: { leadId: string; conversationId: string
       proposedActions: actions as Prisma.InputJsonValue, model: modelUsed, inputTokens: totals.inputTokens, outputTokens: totals.outputTokens, costUsd: money(totals.costUsd),
     },
   });
+  if (autoReply && !autoEligible && !needsPerson(analysis!)) await sendAcknowledgement(lead, analysis!); // otherwise already sent after reading
   if (autoEligible) await enqueueJob("ai.send", { draftId: draft.id, patientId: lead.patientId }, { idempotencyKey: `ai.send:${draft.id}` });
   else if (lead.ownerId) {
     realtime.toUser(lead.ownerId, "ai:draft", { id: draft.id, leadId: lead.id });
@@ -318,6 +362,10 @@ export async function sendDraft(draftId: string) {
   if (draft.autoSent && draft.kind !== "emergency" && (draft.lead.aiMode !== "AUTO" || draft.lead.aiPausedAt)) return skip("Automatic replies were turned off for this lead");
   if (conv.channel === "WHATSAPP" && (!conv.lastInboundAt || Date.now() - conv.lastInboundAt.getTime() > WHATSAPP_WINDOW_MS)) {
     return skip("WhatsApp's 24-hour window has closed: only an approved template can be sent now", "FAILED");
+  }
+  if (draft.autoSent && draft.kind !== "emergency") {
+    const sentLastHour = await prisma.message.count({ where: { conversationId: conv.id, direction: "OUTBOUND", automationSource: "ai", createdAt: { gte: new Date(Date.now() - 3_600_000) } } });
+    if (sentLastHour >= MAX_AUTO_REPLIES_PER_HOUR) return skip(`More than ${MAX_AUTO_REPLIES_PER_HOUR} automatic replies in an hour: a person should check this chat`);
   }
   const sender = draft.reviewedById ?? draft.lead.ownerId;
   if (state.dryRun) {

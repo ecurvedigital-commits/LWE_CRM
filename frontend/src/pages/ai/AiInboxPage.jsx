@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertTriangle, Bot, Check, Edit3, ShieldAlert, X } from "lucide-react";
 import { Badge, Button, Card, Checkbox, EmptyState, ErrorState, Modal, PageHeader, Pagination, Skeleton, Tabs, Textarea } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
+import { MessageText } from "../../components/MessageText";
 import { LeadStatusBadge } from "../../components/StatusBadge";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
@@ -55,7 +56,7 @@ function DraftCard({ d, onDone }) {
       </div>
       {d.lead.handoffReason && <p className="mt-2 flex items-center gap-1.5 rounded-lg bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700"><ShieldAlert className="h-4 w-4" />Needs a person: {d.lead.handoffReason}</p>}
       {d.analysis && <p className="mt-2 text-xs text-slate-500"><span className="font-semibold text-slate-600">AI reading:</span> {d.analysis.intent.toLowerCase().replace(/_/g, " ")} · urgency {d.analysis.urgency.toLowerCase()} · {d.analysis.language} · confidence {Math.round(d.analysis.confidence * 100)}% — {d.analysis.summary}</p>}
-      {d.patientMessage && <div className="mt-3 rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-700"><p className="mb-0.5 text-[11px] font-semibold uppercase text-slate-400">Patient wrote · {timeAgo(d.patientMessage.createdAt)}</p><p className="whitespace-pre-wrap">{d.patientMessage.body}</p></div>}
+      {d.patientMessage && <div className="mt-3 rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-700"><p className="mb-0.5 text-[11px] font-semibold uppercase text-slate-400">Patient wrote · {timeAgo(d.patientMessage.createdAt)}</p><MessageText body={d.patientMessage.body} /></div>}
       <div className="mt-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2">
         <p className="mb-0.5 flex items-center gap-1 text-[11px] font-semibold uppercase text-indigo-500"><Bot className="h-3.5 w-3.5" />Draft reply ({d.language})</p>
         {editing ? <Textarea rows={5} value={body} onChange={(e) => setBody(e.target.value)} /> : <p className="whitespace-pre-wrap text-sm text-slate-800">{d.body}</p>}
@@ -95,7 +96,7 @@ export default function AiInboxPage() {
   useRealtimeEvent(["ai:draft"], () => setTick((t) => t + 1));
   return (
     <div>
-      <PageHeader title="AI Inbox" subtitle="Replies the AI drafted. Approve, edit or reject them; only low-risk replies on leads in Auto mode are sent without review." />
+      <PageHeader title="AI Inbox" subtitle="On leads in Auto mode the AI replies by itself. Only sensitive replies, company emails and leads in Draft mode wait here." />
       <Tabs className="mb-4" value={status} onChange={(s) => { setStatus(s); setPage(1); }} tabs={[
         { key: "PENDING", label: "Needs review" }, { key: "SENT", label: "Sent" }, { key: "FAILED", label: "Failed" }, { key: "SKIPPED", label: "Skipped" }, { key: "REJECTED", label: "Rejected" }, { key: "", label: "All" },
       ]} />

@@ -18,7 +18,7 @@ Everything is managed in **Automations** in the sidebar. You need the `automatio
 - **No medical advice.**
   - Automations never diagnose or interpret reports.
   - Automations never promise outcomes, and never quote a price that is not in the approved knowledge base or the treatment catalogue.
-  - A worrying reply ("pain", "fever", "unhappy"…) becomes an urgent task for the coordinator and is never answered automatically.
+  - A worrying reply ("pain", "fever", "unhappy"…) becomes an urgent task for the coordinator and is never given an automatic medical answer; in Auto mode the patient only gets a short acknowledgement.
 - **People approve.** These wait in *Automations › Approvals* and change nothing until someone approves them:
   - everything the AI reads from a document;
   - patient merges;
@@ -35,8 +35,8 @@ Each automation is a built-in rule in *Automations › Rules*. You can switch it
 
 | Rule | What happens |
 | --- | --- |
-| Instant first response | A new enquiry from WhatsApp, Instagram, Messenger, email or the website gets a welcome within seconds. Leads created by staff are not messaged. |
-| Off-hours auto-reply | Outside office hours, the patient is told when the team will reply, and a morning call task is created. |
+| Instant first response | A new enquiry from WhatsApp, Instagram, Messenger, email or the website gets a welcome within seconds, unless the AI has already answered. Leads created by staff are not messaged. |
+| Off-hours morning task | A message outside office hours creates a call task for the next office morning. The patient is not told the team is offline; the AI answers as usual. |
 | Tasks on status change | Moving a lead to a new stage creates the next task for the owner. For example, *Reports Pending* creates "Collect the patient's medical reports". |
 | Treatment plan follow-ups | Follow-ups go out on day 1, 3 and 7 after a plan is shared. They stop when the patient replies or the plan is accepted or rejected. |
 | Treatment plan viewed / expiry | The owner is told when the patient opens the plan link. A reminder goes out before the hospital estimate expires. |

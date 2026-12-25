@@ -18,7 +18,7 @@ const SECTIONS = [
   { key: "general", title: "General", subtitle: "Pause and dry run live in Settings › AI Assistant and stop all automated sending.", fields: [
     { path: "enabled", type: "toggle", label: "Automations are on" },
   ] },
-  { key: "officeHours", title: "Office hours", subtitle: "Used for off-hours replies, escalation timing and when tasks are due.", fields: [
+  { key: "officeHours", title: "Office hours", subtitle: "Used for off-hours tasks, escalation timing and when tasks are due.", fields: [
     { path: "officeHours.timezone", type: "text", label: "Time zone", hint: "For example Asia/Kolkata" },
     { path: "officeHours.days", type: "days", label: "Working days" },
     { path: "officeHours.start", type: "time", label: "Opens" },
@@ -33,8 +33,7 @@ const SECTIONS = [
     { path: "welcome.enabled", type: "toggle", label: "Send a welcome message to new enquiries" },
     { path: "welcome.channels", type: "multi", label: "Channels", options: WELCOME_CHANNELS },
     { path: "welcome.delaySeconds", type: "number", label: "Wait before sending (seconds)", min: 0, max: 3600, hint: "Skipped when a team member replies first" },
-    { path: "offHours.enabled", type: "toggle", label: "Reply outside office hours with the opening time" },
-    { path: "offHours.createMorningTask", type: "toggle", label: "Create a task for the next office morning" },
+    { path: "offHours.createMorningTask", type: "toggle", label: "Create a task for the next office morning when a message arrives outside office hours" },
     { path: "escalation.enabled", type: "toggle", label: "Escalate new leads nobody answered" },
     { path: "escalation.untouchedOfficeHours", type: "number", label: "Escalate after (office hours)", min: 0.5, max: 72, step: 0.5 },
     { path: "escalation.autoReassign", type: "toggle", label: "Reassign to another executive after twice that time" },

@@ -497,7 +497,8 @@ export async function processInboundMessage(m: InboundMessage) {
   });
   await logActivity(prisma, lead.id, null, m.kind === "CALL_LOG" ? "CALL" : "MESSAGE", `${m.kind === "CALL_LOG" ? "Call" : "Message"} ${direction === "INBOUND" ? "received" : "recorded"} via ${m.channel.toLowerCase()}`, { metadata: { conversationId: conv.id } });
   // "STOP" (and its equivalents) from the patient is a permanent opt-out of automated messages.
-  if (direction === "INBOUND" && isStopMessage(m.body)) await optOutPatient(patientId, `inbound ${m.channel.toLowerCase()}: "${m.body.trim().slice(0, 40)}"`);
+  if (m.noReply) { /* shown in the chat, nothing to answer */ }
+  else if (direction === "INBOUND" && isStopMessage(m.body)) await optOutPatient(patientId, `inbound ${m.channel.toLowerCase()}: "${m.body.trim().slice(0, 40)}"`);
   else if (direction === "INBOUND" && m.kind !== "CALL_LOG") {
     // Any reply stops automatic follow-ups and reopens a Dormant/Dead lead; then the AI reads the message.
     await onPatientReply(lead).catch((err) => logger.error({ error: (err as Error).message }, "Follow-up cancellation failed"));

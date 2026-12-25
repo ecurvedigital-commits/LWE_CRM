@@ -2,7 +2,7 @@ export const humanize = (s) => (s ? String(s).charAt(0) + String(s).slice(1).toL
 
 /** Plain names for automation job types shown in the queue. */
 export const JOB_LABELS = {
-  welcome: "Welcome message", off_hours: "Off-hours reply", contact_ask: "Ask for WhatsApp number", tp_followup: "Treatment plan follow-up",
+  welcome: "Welcome message", off_hours: "Off-hours morning task", contact_ask: "Ask for WhatsApp number", tp_followup: "Treatment plan follow-up",
   tp_expiry: "Plan expiry reminder", tp_viewed_prompt: "Plan opened – check-in", escalate: "Untouched lead escalation", rule_action: "Custom rule action",
   ai_extract: "AI details extraction", ai_score: "AI lead score", visit_checklist: "Visit checklist", pre_visit: "Pre-visit reminder",
   in_treatment_checkin: "In-treatment check-in", post_discharge: "Post-discharge check-in", payment_reminder: "Payment reminder",

@@ -69,7 +69,7 @@ function ApiKeyCard({ settings, onChange }) {
 
 const LEAD_MODES = {
   DRAFT: { label: "Draft", hint: "The AI writes a reply and a person approves it before it is sent." },
-  AUTO: { label: "Auto", hint: "Simple replies (greetings, general questions, follow-up answers) are sent at once. Medical, price and unclear messages still go to a person." },
+  AUTO: { label: "Auto", hint: "Every message is answered at once, without approval. Medical, complaint and payment-dispute messages get an acknowledgement, and a person writes the full answer. Emails from company addresses are only drafted." },
   OFF: { label: "Off", hint: "The AI does not reply to new leads." },
 };
 

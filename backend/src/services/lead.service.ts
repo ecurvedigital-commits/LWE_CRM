@@ -214,7 +214,7 @@ export async function createLead(user: AuthUser | null, input: z.infer<typeof cr
         notes: input.notes,
         isDemo: input.isDemo ?? false,
         externalRef: input.externalRef,
-        aiMode: aiDefaults?.defaultLeadAiMode ?? "DRAFT",
+        aiMode: aiDefaults?.defaultLeadAiMode ?? "AUTO",
       },
     });
     await logActivity(tx, lead.id, user?.id, "CREATED", reusedPatient ? "Lead created for existing patient" : "Lead created", { toStatus: status, metadata: { channel } });

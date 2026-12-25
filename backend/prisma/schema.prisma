@@ -911,8 +911,8 @@ model AiSettings {
   /// Automatic messages go out only between these hours in the patient's time zone (24h clock, end exclusive).
   sendWindowStart   Int       @default(10)
   sendWindowEnd     Int       @default(19)
-  /// AI reply mode new leads start with: DRAFT (a person approves each reply) or AUTO (low-risk replies are sent by themselves).
-  defaultLeadAiMode AiMode    @default(DRAFT)
+  /// AI reply mode new leads start with: AUTO (every message is answered by itself) or DRAFT (a person approves each reply).
+  defaultLeadAiMode AiMode    @default(AUTO)
   updatedById       String?
   updatedAt         DateTime  @updatedAt
 }

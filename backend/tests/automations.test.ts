@@ -82,6 +82,33 @@ describe("automations: welcome", () => {
     expect(await prisma.job.count({ where: { type: "auto.welcome", idempotencyKey: `auto:welcome:${lead.id}` } })).toBe(1);
   });
 
+  it("never tells a patient the team is offline; outside office hours it welcomes and creates a morning task", async () => {
+    await updateAutomationSettings({ officeHours: { ...ALWAYS_OPEN, start: "00:00", end: "00:01" } }, admin.user.id);
+    clearAutomationSettingsCache();
+    try {
+      const phone = phoneNo();
+      await inbound(phone, "Hello");
+      await settle();
+      const lead = await leadForPhone(phone);
+      const run = await prisma.automationRun.findUniqueOrThrow({ where: { idempotencyKey: `auto:welcome:${lead.id}` } });
+      expect(run.status).toBe("DRY_RUN");
+      expect(JSON.stringify(run)).not.toMatch(/offline/i);
+      expect(await prisma.followUp.count({ where: { leadId: lead.id, category: "CALL_PATIENT", status: "PENDING" } })).toBe(1);
+    } finally {
+      await updateAutomationSettings({ officeHours: ALWAYS_OPEN }, admin.user.id);
+      clearAutomationSettingsCache();
+    }
+  });
+
+  it("does not add a welcome when the AI has already answered", async () => {
+    const phone = phoneNo();
+    const { conversationId, leadId } = (await inbound(phone, "Hello")) as { conversationId: string; leadId: string };
+    await prisma.aiDraft.create({ data: { leadId, conversationId, kind: "reply", body: "Hi!", language: "en", riskLevel: "LOW", status: "SENT", autoSent: true, model: "test" } });
+    await settle();
+    const run = await prisma.automationRun.findUniqueOrThrow({ where: { idempotencyKey: `auto:welcome:${leadId}` } });
+    expect(run).toMatchObject({ status: "SKIPPED", reason: "ALREADY_DONE" });
+  });
+
   it("does not welcome leads created by staff", async () => {
     const res = await request(app).post("/api/leads").set(admin.auth).send({ patient: { fullName: "Staff Lead", phone: `+${phoneNo()}`, country: "India" }, sourceId: await sourceId() }).expect(201);
     await settle();

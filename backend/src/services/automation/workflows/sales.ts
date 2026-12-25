@@ -3,18 +3,19 @@ import { prisma } from "../../../config/prisma.js";
 import { sha256 } from "../../../utils/crypto.js";
 import { logActivity } from "../../lead.service.js";
 import { notify, notifyPermissionHolders } from "../../notification.service.js";
-import { describeOpening, isOfficeOpen, localDateKey, nextOfficeOpening, officeHoursBetween } from "../conditions.js";
-import { emitAutomationEvent, onAutomationEvent } from "../events.js";
+import { isOfficeOpen, localDateKey, nextOfficeOpening, officeHoursBetween } from "../conditions.js";
+import { emitAutomationEvent, leadFacts, onAutomationEvent } from "../events.js";
 import { defineAutomationJob, notifyOwnerOrManagers } from "../jobs.js";
 import { cancelAutomations, cancelAutomationsForLead, scheduleAutomation, withAdvisoryLock } from "../queue.js";
 import { ruleAllows } from "../rules.js";
 import { recordRun } from "../run-log.js";
+import { DeferJobError } from "../../job-queue.service.js";
 import { sendAutomated } from "../send.js";
 import { getAutomationSettings } from "../settings.js";
 import { createAutomationTask } from "../tasks.js";
 
 /**
- * Lead intake, sales and pipeline automations: first response, off-hours reply, tasks on status change, treatment
+ * Lead intake, sales and pipeline automations: first response, off-hours task, tasks on status change, treatment
  * plan follow-ups / viewed alert / expiry reminder, and escalation of leads nobody answered.
  */
 
@@ -42,6 +43,16 @@ async function staffRepliedSince(leadId: string, since: Date) {
 
 async function patientRepliedSince(leadId: string, since: Date) {
   return (await prisma.message.count({ where: { direction: "INBOUND", kind: { not: "CALL_LOG" }, createdAt: { gt: since }, conversation: { leadId } } })) > 0;
+}
+
+const AI_WAIT_MS = 5 * 60_000;
+
+/** Has the AI answered this lead by itself, or is it still working on an answer? Avoids a welcome on top of an AI reply. */
+async function aiReplyState(lead: { id: string; patientId: string; aiMode: string; aiPausedAt: Date | null }): Promise<"answered" | "working" | "none"> {
+  if (await prisma.aiDraft.count({ where: { leadId: lead.id, autoSent: true, status: { in: ["APPROVED", "SENT"] } } })) return "answered";
+  if (lead.aiMode !== "AUTO" || lead.aiPausedAt) return "none";
+  const working = await prisma.job.count({ where: { type: { in: ["ai.analyze", "ai.draft"] }, status: { in: ["QUEUED", "RUNNING"] }, payload: { path: ["patientId"], equals: lead.patientId } } });
+  return working ? "working" : "none";
 }
 
 async function morningTask(leadId: string, reason: string) {
@@ -119,7 +130,7 @@ export function presentPlan<T extends { publicTokenHash?: string | null }>(plan:
 type LeadPayload = { leadId: string; patientId: string };
 
 export function registerSalesWorkflows() {
-  // New lead from a channel → welcome (or off-hours reply) + WhatsApp number request when needed.
+  // New lead from a channel → welcome (unless the AI answers) + WhatsApp number request when needed.
   onAutomationEvent("LEAD_CREATED", "welcome", async (e) => {
     if (!e.leadId) return;
     const cfg = await getAutomationSettings();
@@ -134,28 +145,26 @@ export function registerSalesWorkflows() {
   });
 
   defineAutomationJob<LeadPayload>("welcome", false, async (p, job) => {
-    const lead = await prisma.lead.findUnique({ where: { id: p.leadId }, select: { createdAt: true } });
+    const lead = await prisma.lead.findUnique({ where: { id: p.leadId }, select: { id: true, patientId: true, createdAt: true, aiMode: true, aiPausedAt: true } });
     if (!lead) return { skipped: "lead not found" };
     const base = { key: job.idempotencyKey, trigger: "LEAD_CREATED", jobId: job.id, entityType: "Lead", entityId: p.leadId, leadId: p.leadId };
     if (await staffRepliedSince(p.leadId, new Date(lead.createdAt.getTime() - 1000))) {
       return recordRun({ ...base, status: "SKIPPED", reason: "ALREADY_DONE", summary: "Welcome not sent – the team already replied" });
     }
     const cfg = await getAutomationSettings();
-    const closed = !isOfficeOpen(new Date(), cfg.officeHours);
-    if (closed && cfg.offHours.enabled && (await ruleAllows("off_hours")).allowed) {
-      const opens = nextOfficeOpening(new Date(), cfg.officeHours);
-      const r = await sendAutomated({ leadId: p.leadId, key: "off_hours_reply", ruleKey: "welcome", runKey: job.idempotencyKey, jobId: job.id, trigger: "LEAD_CREATED", urgent: true, vars: { officeOpensAt: describeOpening(opens, cfg.officeHours.timezone) } });
-      await morningTask(p.leadId, "New enquiry received outside office hours");
-      return r;
-    }
+    const ai = await aiReplyState(lead);
+    // Give the AI a moment to answer; if it cannot, the welcome still goes out.
+    if (ai === "working" && Date.now() - lead.createdAt.getTime() < AI_WAIT_MS) throw new DeferJobError(new Date(Date.now() + 20_000), "Waiting for the AI's reply");
+    if (!isOfficeOpen(new Date(), cfg.officeHours) && (await ruleAllows("off_hours")).allowed) await morningTask(p.leadId, "New enquiry received outside office hours");
+    if (ai === "answered") return recordRun({ ...base, status: "SKIPPED", reason: "ALREADY_DONE", summary: "Welcome not sent – the AI already replied" });
     return sendAutomated({ leadId: p.leadId, key: "welcome_lead", ruleKey: "welcome", runKey: job.idempotencyKey, jobId: job.id, trigger: "LEAD_CREATED", urgent: true });
   });
 
-  // A message outside office hours on an existing lead → one off-hours reply per office day.
+  // A message outside office hours on an existing lead → one task for the next office morning. The patient gets no "offline" message.
   onAutomationEvent("MESSAGE_RECEIVED", "off_hours", async (e) => {
     if (!e.leadId) return;
     const cfg = await getAutomationSettings();
-    if (!cfg.offHours.enabled || isOfficeOpen(new Date(), cfg.officeHours)) return;
+    if (!cfg.offHours.createMorningTask || isOfficeOpen(new Date(), cfg.officeHours)) return;
     const lead = await prisma.lead.findUnique({ where: { id: e.leadId }, select: { createdAt: true, isDemo: true, patientId: true } });
     if (!lead || lead.isDemo || Date.now() - lead.createdAt.getTime() < 10 * 60_000) return; // a brand-new lead gets the welcome job instead
     const day = localDateKey(nextOfficeOpening(new Date(), cfg.officeHours), cfg.officeHours.timezone);
@@ -165,12 +174,11 @@ export function registerSalesWorkflows() {
   defineAutomationJob<LeadPayload & { receivedAt: string }>("off_hours", false, async (p, job) => {
     const cfg = await getAutomationSettings();
     const base = { key: job.idempotencyKey, trigger: "MESSAGE_RECEIVED", jobId: job.id, entityType: "Lead", entityId: p.leadId, leadId: p.leadId };
-    if (isOfficeOpen(new Date(), cfg.officeHours)) return recordRun({ ...base, status: "SKIPPED", reason: "ALREADY_DONE", summary: "Off-hours reply not needed – the office is open" });
-    if (await staffRepliedSince(p.leadId, new Date(p.receivedAt))) return recordRun({ ...base, status: "SKIPPED", reason: "ALREADY_DONE", summary: "Off-hours reply not needed – the team replied" });
-    const opens = nextOfficeOpening(new Date(), cfg.officeHours);
-    const r = await sendAutomated({ leadId: p.leadId, key: "off_hours_reply", ruleKey: "off_hours", runKey: job.idempotencyKey, jobId: job.id, trigger: "MESSAGE_RECEIVED", urgent: true, vars: { officeOpensAt: describeOpening(opens, cfg.officeHours.timezone) } });
-    if (r.status !== "SKIPPED" || r.reason !== "RULE_OFF") await morningTask(p.leadId, "Message received outside office hours");
-    return r;
+    if (isOfficeOpen(new Date(), cfg.officeHours)) return recordRun({ ...base, status: "SKIPPED", reason: "ALREADY_DONE", summary: "Off-hours task not needed – the office is open" });
+    if (await staffRepliedSince(p.leadId, new Date(p.receivedAt))) return recordRun({ ...base, status: "SKIPPED", reason: "ALREADY_DONE", summary: "Off-hours task not needed – the team replied" });
+    if (!(await ruleAllows("off_hours", await leadFacts(p.leadId))).allowed) return recordRun({ ...base, status: "SKIPPED", reason: "RULE_OFF", summary: "Off-hours task not created – the rule is off" });
+    await morningTask(p.leadId, "Message received outside office hours");
+    return recordRun({ ...base, status: "SUCCESS", summary: "Task created for the next office morning" });
   });
 
   // Patient replied → stop the plan follow-ups (the job re-checks too).

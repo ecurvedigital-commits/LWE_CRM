@@ -31,6 +31,8 @@ export interface InboundMessage {
   subject?: string;
   attachments?: { name: string; mimeType?: string; url?: string; providerMediaId?: string; providerMessageId?: string }[];
   timestamp: Date;
+  /** Shown in the chat but not something to answer (a reaction, a deleted message, a number change). */
+  noReply?: boolean;
   /** Imported chat history (WhatsApp coexistence): stored without creating leads, unread counts or notifications. */
   historical?: boolean;
 }

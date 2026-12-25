@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { AlertCircle, ArrowLeft, CalendarClock, Check, CheckCheck, Clock, FileText, Lock, MessageSquare, Paperclip, PenSquare, PhoneCall, RotateCw, Search, Send, Sparkles, StickyNote, Trash2, UserRound, X } from "lucide-react";
 import { Avatar, Badge, Button, Card, ConfirmDialog, cx, EmptyState, ErrorState, Field, Input, Modal, Select, Skeleton, Tabs, Textarea } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
+import { MessageText } from "../../components/MessageText";
 import { LeadStatusBadge } from "../../components/StatusBadge";
 import { CHANNELS, DASHBOARD_CHANNELS } from "../../constants/crm";
 import { useAuth } from "../../contexts/AuthContext";
@@ -215,7 +216,7 @@ function MessageBubble({ m, channel, onDelete }) {
           note ? "border border-amber-200 bg-amber-50 text-amber-900" : call ? "border border-violet-200 bg-violet-50 text-violet-900"
             : inbound ? "rounded-tl-md border border-slate-200 bg-white text-slate-800" : m.status === "FAILED" ? "rounded-tr-md border border-rose-200 bg-rose-50 text-rose-900" : "rounded-tr-md bg-indigo-600 text-white")}>
           {(note || call) && <p className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide opacity-70">{note ? <><Lock className="h-3 w-3" />Internal note</> : <><PhoneCall className="h-3 w-3" />Call log</>}</p>}
-          <p className="whitespace-pre-wrap break-words">{m.body}</p>
+          <MessageText body={m.body} />
           {Array.isArray(m.attachments) && m.attachments.map((a, i) => (
             <div key={i}>
               <AttachmentItem a={a} channel={channel} externalId={m.externalId} toast={toast} />

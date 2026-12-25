@@ -19,8 +19,8 @@ export type SystemRule = { key: string; name: string; description: string; trigg
 
 export const SYSTEM_RULES: SystemRule[] = [
   // Lead intake & sales
-  { key: "welcome", name: "Instant first response", description: "Replies to a new enquiry within seconds on the channel the patient used (off-hours reply outside office hours).", trigger: "LEAD_CREATED" },
-  { key: "off_hours", name: "Off-hours auto-reply", description: "Outside office hours or on holidays, tells the patient when the team will reply and creates a morning call task.", trigger: "MESSAGE_RECEIVED" },
+  { key: "welcome", name: "Instant first response", description: "Replies to a new enquiry within seconds on the channel the patient used, unless the AI has already answered.", trigger: "LEAD_CREATED" },
+  { key: "off_hours", name: "Off-hours morning task", description: "A message outside office hours or on a holiday creates a call task for the next office morning. The patient is not told the team is offline.", trigger: "MESSAGE_RECEIVED" },
   { key: "status_tasks", name: "Tasks on status change", description: "Creates the next task for the lead owner when the lead moves stage (e.g. Reports Pending → collect reports).", trigger: "LEAD_STATUS_CHANGED" },
   { key: "tp_followup", name: "Treatment plan follow-ups", description: "Day 1 / 3 / 7 messages after a treatment plan is shared; stop when the patient replies or the plan is decided.", trigger: "PLAN_SHARED" },
   { key: "tp_viewed", name: "Treatment plan viewed alert", description: "Alerts the lead owner when the patient opens the plan link (and optionally sends a prompt).", trigger: "PLAN_VIEWED" },

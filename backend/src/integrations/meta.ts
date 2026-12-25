@@ -60,20 +60,67 @@ export function verifyMetaSignature(rawBody: Buffer | undefined, header: string 
 const digitsOnly = (v: unknown) => String(v ?? "").replace(/\D/g, "");
 
 /** Body, kind and attachments of one WhatsApp message object (live, echo or history). */
-function waContent(m: any): Pick<InboundMessage, "body" | "kind" | "attachments"> {
+function waContent(m: any): Pick<InboundMessage, "body" | "kind" | "attachments" | "noReply"> {
   let body = "";
+  let noReply = false;
   let kind: InboundMessage["kind"] = "TEXT";
   const attachments: NonNullable<InboundMessage["attachments"]> = [];
   if (m.type === "text") body = m.text?.body ?? "";
   else if (m.type === "button") body = m.button?.text ?? "";
-  else if (m.type === "interactive") body = m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? "";
+  else if (m.type === "interactive") body = m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? formReply(m.interactive?.nfm_reply) ?? "";
   else if (["image", "document", "audio", "video", "sticker"].includes(m.type)) {
     kind = "MEDIA";
     const media = m[m.type] ?? {};
-    body = media.caption ?? `[${m.type}]`;
+    body = media.caption || `[${m.type}]`;
     attachments.push({ name: media.filename ?? `${m.type}`, mimeType: media.mime_type, providerMediaId: media.id });
-  } else body = `[${m.type ?? "unsupported"} message]`;
-  return { body, kind, attachments: attachments.length ? attachments : undefined };
+  } else if (m.type === "location") {
+    const l = m.location ?? {};
+    body = ["📍 Location", l.name, l.address, l.latitude != null && l.longitude != null ? `https://maps.google.com/?q=${l.latitude},${l.longitude}` : ""].filter(Boolean).join("\n");
+  } else if (m.type === "contacts") {
+    body = (m.contacts ?? []).map((c: any) => {
+      const details = [...(c.phones ?? []).map((p: any) => p.phone ?? p.wa_id), ...(c.emails ?? []).map((e: any) => e.email)].filter(Boolean).join(", ");
+      return `👤 Contact: ${[c.name?.formatted_name ?? c.name?.first_name, details].filter(Boolean).join(" – ")}`;
+    }).join("\n");
+  } else if (m.type === "order") {
+    const items = (m.order?.product_items ?? []).map((i: any) => `• ${i.quantity ?? 1} × ${i.product_retailer_id ?? "item"}`);
+    body = ["🛒 Order", m.order?.text, ...items].filter(Boolean).join("\n");
+  } else if (m.type === "reaction") {
+    noReply = true;
+    body = m.reaction?.emoji ? `Reacted ${m.reaction.emoji}` : "Removed a reaction";
+  } else if (m.type === "edit" && m.edit?.message) {
+    const edited = waContent(m.edit.message);
+    return { ...edited, body: `✏️ Edited message: ${edited.body}` };
+  } else if (m.type === "revoke") {
+    noReply = true;
+    body = "🚫 Deleted a message";
+  } else if (m.type === "system") {
+    noReply = true;
+    body = m.system?.body ?? "";
+  } else if (m.type === "request_welcome") {
+    noReply = true;
+    body = "Opened the chat";
+  }
+  // Meta sends no content for some types (polls, view-once media, events…): say so instead of hiding the message.
+  if (!body.trim()) body = unsupportedText(m);
+  return { body, kind, attachments: attachments.length ? attachments : undefined, ...(noReply ? { noReply } : {}) };
+}
+
+/** Bracketed like other placeholders, so a later history import can fill in the real text. */
+function unsupportedText(m: any) {
+  const type = String(m.unsupported?.type ?? (m.type && m.type !== "unsupported" ? m.type : "")).replace(/[^\w -]/g, "").replace(/_/g, " ").slice(0, 40);
+  return `[Unsupported message${type && type !== "unknown" ? ` (${type})` : ""}: WhatsApp did not share its content. Open WhatsApp on the phone to see it.]`;
+}
+
+/** The answers of a submitted WhatsApp form (Flow), one per line. */
+function formReply(reply: any): string | undefined {
+  if (!reply) return undefined;
+  try {
+    const lines = Object.entries(JSON.parse(reply.response_json ?? "{}"))
+      .filter(([k, v]) => k !== "flow_token" && v !== null && v !== "")
+      .map(([k, v]) => `${k.replace(/_/g, " ")}: ${typeof v === "object" ? JSON.stringify(v) : v}`);
+    if (lines.length) return lines.join("\n");
+  } catch { /* not JSON: use the summary text */ }
+  return reply.body;
 }
 
 function waMessage(m: any, customer: string, direction: "INBOUND" | "OUTBOUND", name?: string, historical = false): InboundMessage {

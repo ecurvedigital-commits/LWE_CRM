@@ -7,7 +7,7 @@ import { useApi } from "../../hooks/useApi";
 import { api } from "../../services/api";
 import { timeAgo } from "../../utils/format";
 
-const MODES = { DRAFT: "Draft – staff approve every reply", AUTO: "Auto – low-risk replies are sent", OFF: "Off – the AI ignores this lead" };
+const MODES = { DRAFT: "Draft – staff approve every reply", AUTO: "Auto – every message is answered without approval", OFF: "Off – the AI ignores this lead" };
 const CONSENT = { UNKNOWN: ["slate", "No recorded opt-in (replies only)"], OPTED_IN: ["emerald", "Opted in"], OPTED_OUT: ["rose", "Opted out – nothing automated is sent"] };
 
 /** AI controls and the AI timeline for one lead (lead detail page). */

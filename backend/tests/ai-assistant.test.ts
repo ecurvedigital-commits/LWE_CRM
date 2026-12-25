@@ -34,7 +34,7 @@ vi.mock("../src/services/ai-client.service.js", async (importOriginal) => {
 });
 
 const { prisma } = await import("../src/config/prisma.js");
-const { emergencyNotice, registerAiJobs } = await import("../src/services/ai-assistant.service.js");
+const { acknowledgement, emergencyNotice, queueInboundForAi, registerAiJobs } = await import("../src/services/ai-assistant.service.js");
 const { leadContext } = await import("../src/services/ai-context.service.js");
 const { updateAiSettings } = await import("../src/services/ai-settings.service.js");
 const engine = await import("../src/services/followup-engine.service.js");
@@ -268,7 +268,7 @@ describe("AI reading and replies", () => {
     expect(await prisma.followUp.count({ where: { leadId: lead.id, category: "COLLECT_REPORTS", status: "PENDING" } })).toBe(1);
   });
 
-  it("auto-sends only simple low-risk replies on leads in Auto mode", async () => {
+  it("answers every ordinary message by itself on leads in Auto mode, price and unclear ones included", async () => {
     const { lead, phone } = await makeLead({ aiMode: "AUTO" });
     await reply(phone, "Hello");
     await drain(); // analyze → draft → send (dry-run)
@@ -282,7 +282,41 @@ describe("AI reading and replies", () => {
     await reply(other.phone, "How much is a knee replacement?");
     await drain();
     const [held] = await draftsFor(other.lead.id);
-    expect(held).toMatchObject({ autoSent: false, status: "PENDING" });
+    expect(held).toMatchObject({ autoSent: true, status: "SENT" });
+
+    script.analysis = analysis({ intent: "OTHER", confidence: 0.3 });
+    script.reply = { ...script.reply, risk_level: "LOW" };
+    await reply(other.phone, "[Unsupported message: WhatsApp did not share its content.]");
+    await drain();
+    const drafts = await draftsFor(other.lead.id);
+    expect(drafts).toHaveLength(2);
+    expect(drafts[1]).toMatchObject({ kind: "reply", autoSent: true, status: "SENT" });
+  });
+
+  it("holds a high-risk reply for staff and acknowledges the message once", async () => {
+    const { lead, phone } = await makeLead({ aiMode: "AUTO" });
+    script.reply = { ...script.reply, risk_level: "HIGH" };
+    await reply(phone, "Which medicine should I stop?");
+    await drain();
+    await reply(phone, "Please tell me");
+    await drain();
+    const drafts = await draftsFor(lead.id);
+    expect(drafts.filter((d) => d.kind === "reply").map((d) => d.status)).toEqual(["PENDING", "PENDING"]);
+    expect(drafts.filter((d) => d.kind === "acknowledgement")).toEqual([expect.objectContaining({ status: "SENT", body: acknowledgement("en") })]);
+  });
+
+  it("does not auto-answer company emails or reactions", async () => {
+    const { lead, conv, phone } = await makeLead({ aiMode: "AUTO" });
+    await processInboundMessage({ channel: "WHATSAPP", externalEventId: `wamid.${uid()}`, threadId: phone, contactName: "Amina Test", phone: `+${phone}`, body: "Reacted 👍", noReply: true, timestamp: new Date() });
+    expect(await prisma.message.count({ where: { conversationId: conv.id, body: "Reacted 👍" } })).toBe(1);
+    await drain();
+    expect(await draftsFor(lead.id)).toHaveLength(0);
+
+    await prisma.conversation.update({ where: { id: conv.id }, data: { channel: "GMAIL", contactHandle: "desk@some-hospital.com" } });
+    const m = await prisma.message.create({ data: { conversationId: conv.id, direction: "INBOUND", kind: "EMAIL", body: "Estimate attached", status: "RECEIVED" } });
+    await queueInboundForAi(m.id, { id: lead.id, patientId: lead.patientId, aiMode: "AUTO", aiPausedAt: null });
+    await drain();
+    expect(await draftsFor(lead.id)).toEqual([expect.objectContaining({ kind: "reply", status: "PENDING", autoSent: false })]);
   });
 
   it("hands complaints and symptoms to a person and never auto-sends them", async () => {
@@ -292,9 +326,9 @@ describe("AI reading and replies", () => {
     await drain();
     const l = await prisma.lead.findUniqueOrThrow({ where: { id: lead.id } });
     expect(l.handoffReason).toMatch(/SYMPTOMS/);
-    const [draft] = await draftsFor(lead.id);
-    expect(draft.autoSent).toBe(false);
-    expect(draft.status).toBe("PENDING");
+    const drafts = await draftsFor(lead.id);
+    expect(drafts.find((d) => d.kind === "reply")).toMatchObject({ autoSent: false, status: "PENDING" });
+    expect(drafts.find((d) => d.kind === "acknowledgement")).toMatchObject({ autoSent: true, status: "SENT", body: acknowledgement("en") });
     expect(await prisma.notification.count({ where: { userId: exec.user.id, type: "ai.handoff" } })).toBeGreaterThan(0);
   });
 

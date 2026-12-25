@@ -36,7 +36,7 @@ export const automationConfigSchema = z.object({
     channels: z.array(z.enum(["WHATSAPP", "INSTAGRAM", "FACEBOOK", "GMAIL", "WEBSITE"])).default(["WHATSAPP", "INSTAGRAM", "FACEBOOK", "GMAIL", "WEBSITE"]),
     delaySeconds: z.number().int().min(0).max(3600).default(30),
   }).default({}),
-  offHours: z.object({ enabled: z.boolean().default(true), createMorningTask: z.boolean().default(true) }).default({}),
+  offHours: z.object({ createMorningTask: z.boolean().default(true) }).default({}),
   statusTasks: z.object({
     enabled: z.boolean().default(true),
     map: z.record(z.string(), z.array(TASK_CATEGORY)).default({

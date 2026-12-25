@@ -53,7 +53,9 @@ export async function conversationForLead(lead: LeadForConversation, channel: Ch
  * provides ({hospital}, {arrivalDate}, {balance}…). Unknown or empty placeholders are left as they are.
  */
 export function renderMessage(text: string, lead: { code: string; patient: { fullName: string }; treatment?: { name: string } | null }, extra: Record<string, string | null | undefined> = {}) {
-  const name = lead.patient.fullName.trim();
+  // A contact without a profile name is stored under the phone number: greet with "Hello there", not the number.
+  const fullName = lead.patient.fullName.trim();
+  const name = /\p{L}/u.test(fullName) ? fullName : "there";
   const vars: Record<string, string> = {
     name,
     firstname: name.replace(/^(dr|mr|mrs|ms|miss)\.?\s+/i, "").split(/\s+/)[0] ?? name,

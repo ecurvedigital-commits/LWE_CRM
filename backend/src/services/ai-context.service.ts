@@ -36,7 +36,8 @@ export async function leadContext(leadId: string, conversationId?: string) {
   });
   const docTypes = [...new Set(lead.patient.documents.map((d) => d.type))];
   const profile = {
-    patient_first_name: firstName(lead.patient.fullName),
+    // A WhatsApp contact without a profile name is stored under the phone number, which is never sent.
+    patient_first_name: /\p{L}/u.test(lead.patient.fullName) ? firstName(lead.patient.fullName) : "unknown",
     country: lead.patient.country ?? "unknown",
     preferred_language: lead.patient.preferredLanguage ?? "unknown",
     journey_stage: stageOf(lead.status).label,

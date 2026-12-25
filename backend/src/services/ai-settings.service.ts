@@ -62,7 +62,7 @@ export async function automationState() {
 /** The AI reply mode a new lead starts with. */
 export async function defaultLeadAiMode(): Promise<AiMode> {
   const r = await prisma.aiSettings.findUnique({ where: { id: "default" }, select: { defaultLeadAiMode: true } });
-  return r?.defaultLeadAiMode ?? "DRAFT";
+  return r?.defaultLeadAiMode ?? "AUTO";
 }
 
 /**

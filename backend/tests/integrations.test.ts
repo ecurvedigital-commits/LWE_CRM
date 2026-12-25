@@ -30,6 +30,20 @@ describe("Meta webhook integration", () => {
     expect(result.statuses).toEqual([{ externalId: "wamid.outbound", status: "DELIVERED", channel: "WHATSAPP" }]);
   });
 
+  it("shows every WhatsApp message type as readable text", () => {
+    const parse = (m: Record<string, unknown>) => parseWhatsAppWebhook({ entry: [{ changes: [{ value: { messages: [{ id: "wamid.x", from: "15551234567", ...m }] } }] }] }).messages[0];
+    expect(parse({ type: "location", location: { latitude: 28.6, longitude: 77.2, name: "Hotel" } }).body).toBe("📍 Location\nHotel\nhttps://maps.google.com/?q=28.6,77.2");
+    expect(parse({ type: "contacts", contacts: [{ name: { formatted_name: "Ali" }, phones: [{ phone: "+971 50" }] }] }).body).toBe("👤 Contact: Ali – +971 50");
+    expect(parse({ type: "reaction", reaction: { emoji: "👍" } })).toMatchObject({ body: "Reacted 👍", noReply: true });
+    expect(parse({ type: "edit", edit: { original_message_id: "a", message: { type: "text", text: { body: "Knee" } } } }).body).toBe("✏️ Edited message: Knee");
+    expect(parse({ type: "revoke", revoke: { original_message_id: "a" } })).toMatchObject({ noReply: true });
+    expect(parse({ type: "interactive", interactive: { nfm_reply: { response_json: '{"flow_token":"t","travel_date":"May"}' } } }).body).toBe("travel date: May");
+    expect(parse({ type: "order", order: { product_items: [{ product_retailer_id: "p1", quantity: 2 }] } }).body).toBe("🛒 Order\n• 2 × p1");
+    const unknown = parse({ type: "unsupported", unsupported: { type: "poll" }, errors: [{ code: 131051 }] });
+    expect(unknown.body).toMatch(/^\[Unsupported message \(poll\): .*\]$/);
+    expect(unknown.noReply).toBeUndefined();
+  });
+
   it("records messages sent from the WhatsApp Business app (coexistence echoes) as outbound", () => {
     const result = parseWhatsAppWebhook({
       entry: [{

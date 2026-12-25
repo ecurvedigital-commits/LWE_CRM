@@ -39,6 +39,9 @@ export interface EmailForFilter {
 // Personal mailbox providers: a patient's own address there is never judged by its keywords alone.
 const PERSONAL_DOMAINS = /^(gmail|googlemail|yahoo(\.co)?|ymail|rocketmail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton(mail)?|pm|zoho|gmx|mail|yandex|rediffmail|inbox)\.[a-z.]{2,6}$/;
 
+/** gmail.com, yahoo.com…: a person's own mailbox, not a hospital, agency or company address. */
+export const isPersonalMailbox = (email: string) => PERSONAL_DOMAINS.test(email.trim().toLowerCase().split("@")[1] ?? "");
+
 export function isAutomatedAddress(email: string) {
   const e = email.trim().toLowerCase();
   const [local = "", domain = ""] = e.split("@");
