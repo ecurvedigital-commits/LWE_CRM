@@ -1,11 +1,10 @@
 import { useState } from "react";
 import { Copy, KeyRound, Trash2 } from "lucide-react";
-import { Badge, Button, Card, CardHeader, ConfirmDialog } from "../../components/ui";
-import { ChannelIcon } from "../../components/ChannelIcon";
-import { ConnectionBadge } from "../../components/StatusBadge";
+import { Badge, Button, ConfirmDialog } from "../../components/ui";
 import { useToast } from "../../contexts/ToastContext";
 import { api } from "../../services/api";
 import { timeAgo } from "../../utils/format";
+import { CollapsibleCard } from "./CollapsibleCard";
 
 const randomKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -68,8 +67,7 @@ export function WebsiteLeadsCard({ conn, onChanged }) {
     onRemove: () => setConfirm({ key, action: "remove" }),
   });
   return (
-    <Card>
-      <CardHeader title={<span className="flex items-center gap-2"><ChannelIcon channel="WEBSITE" className="h-5 w-5" />Website & Google Ads</span>} subtitle="How website and ad leads reach the CRM" actions={<ConnectionBadge status={conn.status} />} />
+    <CollapsibleCard conn={conn} title="Website & Google Ads" subtitle="How website and ad leads reach the CRM" keepOpen={Object.values(created).some(Boolean)}>
       <div className="space-y-4 p-5">
         {conn.lastError && conn.status === "ERROR" && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{conn.lastError}</p>}
         <LeadPath title="Website form" intake={conn.intake?.website} {...path("webhookSecret")}>
@@ -86,12 +84,12 @@ export function WebsiteLeadsCard({ conn, onChanged }) {
         </LeadPath>
         <section className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-bold text-slate-800">Facebook & Instagram ads</h3><Received intake={conn.intake?.metaAds} /></div>
-          <p className="text-xs text-slate-600">Lead form ads arrive through the Facebook card on this page. Use Import old ad leads there for earlier ones. Ads that open WhatsApp arrive as WhatsApp chats.</p>
+          <p className="text-xs text-slate-600">Lead form ads arrive through the Facebook card on this page. Use Import old data at the top for earlier ones. Ads that open WhatsApp arrive as WhatsApp chats.</p>
         </section>
       </div>
       <ConfirmDialog open={!!confirm} danger title={confirm?.action === "remove" ? "Remove this key?" : "Replace this key?"} confirmLabel={confirm?.action === "remove" ? "Remove key" : "Replace key"} onClose={() => setConfirm(null)}
         message={field(confirm?.key)?.envVar && confirm?.action === "replace" ? "The current key stops working at once. Leads sent with it are rejected until you paste the new key into your website, n8n or Google Ads." : "Leads sent with this key will be rejected."}
         onConfirm={() => { const c = confirm; setConfirm(null); save(c.key, c.action === "remove" ? null : randomKey()); }} />
-    </Card>
+    </CollapsibleCard>
   );
 }

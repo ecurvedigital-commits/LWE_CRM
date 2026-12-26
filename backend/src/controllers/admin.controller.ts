@@ -6,7 +6,7 @@ import { can } from "../middleware/auth.js";
 import { audit } from "../services/audit.service.js";
 import { hashPassword } from "../services/auth.service.js";
 import * as integrations from "../services/integration.service.js";
-import { startLeadImport, startMetaHistoryImport } from "../services/meta-history.service.js";
+import { startOldDataImport } from "../services/meta-history.service.js";
 import { INTEGRATED_CHANNELS } from "../integrations/registry.js";
 import { ApiError } from "../utils/errors.js";
 import { skipTake } from "../utils/pagination.js";
@@ -133,26 +133,11 @@ export async function verifyChannel(req: Request, res: Response) {
   await audit(req, "channel.verify", "ChannelConnection", channel, { ok: result.ok });
   ok(res, { result, connection: (await integrations.listConnections()).find((c) => c.channel === channel) });
 }
-export async function importChannelHistory(req: Request, res: Response) {
-  const channel = channelParam(req);
-  if (channel !== "FACEBOOK" && channel !== "INSTAGRAM" && channel !== "GMAIL") throw ApiError.badRequest("History import is available for Facebook, Instagram and Gmail");
-  const result = await startMetaHistoryImport(channel);
-  await audit(req, "channel.history_import", "ChannelConnection", channel);
+/** Copies earlier chats, emails and ad leads of every connected channel. Runs in the background; poll import-history/:logId. */
+export async function importOldData(req: Request, res: Response) {
+  const result = await startOldDataImport();
+  await audit(req, "channel.old_data_import", "ChannelConnection", result.started.map((s) => s.channel).join(",") || "none");
   ok(res, result, undefined, 202);
-}
-export async function importFacebookLeads(req: Request, res: Response) {
-  const result = await startLeadImport();
-  await audit(req, "channel.leads_import", "ChannelConnection", "FACEBOOK");
-  ok(res, result, undefined, 202);
-}
-/** Turns imported e-mail threads into leads (skips automated senders). Runs in the background; poll import-history/:logId. */
-export async function createGmailLeads(req: Request, res: Response) {
-  const log = await prisma.integrationLog.create({ data: { channel: "GMAIL", direction: "INBOUND", eventType: "history.import", status: "RECEIVED", payload: { kind: "email-leads" } } });
-  integrations.createLeadsForImportedChats("GMAIL", { includeEmail: true })
-    .then((leadsCreated) => prisma.integrationLog.update({ where: { id: log.id }, data: { status: "PROCESSED", payload: { kind: "email-leads", leadsCreated }, processedAt: new Date() } }))
-    .catch((e) => prisma.integrationLog.update({ where: { id: log.id }, data: { status: "FAILED", error: (e as Error).message?.slice(0, 1000), processedAt: new Date() } }).catch(() => undefined));
-  await audit(req, "channel.gmail_leads", "ChannelConnection", "GMAIL");
-  ok(res, { logId: log.id }, undefined, 202);
 }
 export async function channelHistoryImportStatus(req: Request, res: Response) {
   const row = await prisma.integrationLog.findFirst({ where: { id: String(req.params.logId), eventType: "history.import" }, select: { status: true, payload: true, error: true } });

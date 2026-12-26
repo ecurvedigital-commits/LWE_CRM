@@ -48,6 +48,7 @@ export default function LeadsPage() {
   const [pageSize, setPageSize] = useState(10);
   const [sort, setSort] = useState({ sortBy: "createdAt", sortDir: "desc" });
   const [selected, setSelected] = useState(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [modal, setModal] = useState(null); // { type, lead }
   const [refresh, setRefresh] = useState(0);
   const [showFilters, setShowFilters] = useState(true);
@@ -97,10 +98,18 @@ export default function LeadsPage() {
   };
   const bulk = async (fn, label) => {
     const ids = [...selected];
-    const results = await Promise.allSettled(ids.map(fn));
-    const failed = results.filter((r) => r.status === "rejected").length;
-    failed ? toast.error(`${failed} of ${ids.length} leads could not be updated.`) : toast.success(`${label} ${ids.length} leads.`);
-    setSelected(new Set()); setModal(null); setRefresh((r) => r + 1);
+    const failed = [];
+    setBulkBusy(true);
+    // A few at a time, so a large selection does not overload the server.
+    for (let i = 0; i < ids.length; i += 5) {
+      const part = ids.slice(i, i + 5);
+      (await Promise.allSettled(part.map(fn))).forEach((r, k) => { if (r.status === "rejected") failed.push(part[k]); });
+    }
+    setBulkBusy(false);
+    const ok = ids.length - failed.length;
+    if (ok) toast.success(`${label} ${ok} lead${ok === 1 ? "" : "s"}.`);
+    if (failed.length) toast.error(`${failed.length} of ${ids.length} leads failed. They are still selected.`);
+    setSelected(new Set(failed)); setModal(null); setRefresh((r) => r + 1);
   };
 
   const allChecked = rows?.length > 0 && rows.every((r) => selected.has(r.id));
@@ -183,7 +192,8 @@ export default function LeadsPage() {
           <b className="text-indigo-900">{selected.size} selected</b>
           {can("leads.assign") && <Button size="sm" icon={UserPlus} onClick={() => setModal({ type: "bulkAssign" })}>Assign</Button>}
           {can("leads.update") && <Button size="sm" icon={Edit3} onClick={() => setModal({ type: "bulkStatus" })}>Change status</Button>}
-          <button className="ml-auto text-indigo-700" onClick={() => setSelected(new Set())}><X className="h-4 w-4" /></button>
+          {can("leads.delete") && <Button size="sm" variant="danger-ghost" icon={Trash2} onClick={() => setModal({ type: "bulkDelete" })}>Delete</Button>}
+          <button className="ml-auto text-indigo-700" aria-label="Clear selection" onClick={() => setSelected(new Set())}><X className="h-4 w-4" /></button>
         </div>
       )}
 
@@ -269,6 +279,10 @@ export default function LeadsPage() {
       <FollowUpModal open={modal?.type === "followup"} lead={modal?.lead} onClose={() => setModal(null)} onSaved={done} />
       <ConfirmDialog open={modal?.type === "delete"} onClose={() => setModal(null)} onConfirm={remove} danger title="Delete lead?" confirmLabel="Delete lead"
         message={<>This removes <b>{modal?.lead?.patient.fullName}</b> ({modal?.lead?.code}) from all lists and cancels its pending follow-ups. The action is recorded in the audit log.</>} />
+      <ConfirmDialog open={modal?.type === "bulkDelete"} onClose={() => { if (!bulkBusy) setModal(null); }} loading={bulkBusy} danger
+        title={`Delete ${selected.size} lead${selected.size === 1 ? "" : "s"}?`} confirmLabel={`Delete ${selected.size} lead${selected.size === 1 ? "" : "s"}`}
+        onConfirm={() => bulk((id) => api.del(`/leads/${id}`), "Deleted")}
+        message={<>This removes <b>{selected.size} selected lead{selected.size === 1 ? "" : "s"}</b> from all lists, including any selected on other pages, and cancels their pending follow-ups. Each deletion is recorded in the audit log.</>} />
       <SaveFilterModal open={modal?.type === "saveFilter"} onClose={() => setModal(null)} onSave={saveFilter} />
       <ImportLeadsModal open={modal?.type === "importCsv"} onClose={() => setModal(null)} onDone={() => setRefresh((r) => r + 1)} />
       <BulkAssignModal open={modal?.type === "bulkAssign"} users={users} count={selected.size} onClose={() => setModal(null)} onSave={(ownerId) => bulk((id) => api.post(`/leads/${id}/assign`, { ownerId: ownerId || null }), "Assigned")} />

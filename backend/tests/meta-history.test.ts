@@ -34,7 +34,7 @@ vi.mock("../src/services/integration.service.js", () => ({
   importFormLeadEmail: vi.fn(),
 }));
 
-import { startLeadImport, startMetaHistoryImport } from "../src/services/meta-history.service.js";
+import { startLeadImport, startMetaHistoryImport, startOldDataImport } from "../src/services/meta-history.service.js";
 
 describe("Meta conversation history import", () => {
   beforeEach(() => {
@@ -126,5 +126,14 @@ describe("Meta conversation history import", () => {
     expect(p).toMatchObject({ leads: 2, imported: 1, instagram: 1, sourceFixed: 2 });
     expect(mocks.applyLeadPlacement).toHaveBeenCalledWith("b", "INSTAGRAM");
     expect(mocks.applyLeadPlacement).toHaveBeenCalledTimes(1);
+  });
+
+  it("imports old data of every connected channel and reports the ones that cannot start", async () => {
+    mocks.isConnected.mockImplementation(async (c: string) => c !== "GMAIL");
+    mocks.graphGet.mockImplementation(async (path: string) => (path.includes("instagram_business_account") ? { instagram_business_account: { id: "other" } } : { data: [] }));
+    mocks.prisma.lead.findMany.mockResolvedValue([]);
+    const r = await startOldDataImport();
+    expect(r.started.map((s) => `${s.channel}:${s.kind}`)).toEqual(["FACEBOOK:chats", "FACEBOOK:leads"]);
+    expect(r.failed).toEqual([expect.objectContaining({ channel: "INSTAGRAM" })]);
   });
 });

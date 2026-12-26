@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  BarChart3, Bell, BookOpen, Bot, Building2, ClipboardList, FileText, PauseCircle, PlayCircle, Sparkles, CalendarClock, ChevronsLeft, ChevronsRight, Columns3, HelpCircle, Inbox, LayoutDashboard,
+  BarChart3, Bell, Bot, Building2, ClipboardList, FileText, PauseCircle, PlayCircle, Sparkles, CalendarClock, ChevronsLeft, ChevronsRight, Columns3, Inbox, LayoutDashboard,
   LogOut, Menu as MenuIcon, Workflow, PlaneLanding, Plus, Search, Settings, UserRound, Users, X,
   Wallet,
 } from "lucide-react";
@@ -12,7 +12,7 @@ import { LeadStatusBadge } from "../components/StatusBadge";
 import { useAuth } from "../contexts/AuthContext";
 import { useRealtime } from "../contexts/RealtimeContext";
 import { useDebounce } from "../hooks/useApi";
-import { api, API_URL } from "../services/api";
+import { api } from "../services/api";
 import { timeAgo } from "../utils/format";
 import LeadFormModal from "../pages/leads/LeadFormModal";
 import CopilotChat from "../components/CopilotChat";
@@ -293,10 +293,6 @@ export default function AppLayout() {
               {can("leads.create") && <Button variant="primary" size="icon" icon={Plus} onClick={() => setQuickAdd(true)} className="sm:hidden" aria-label="Quick add lead" />}
               {can("ai.manage") && <AiPauseButton />}
               <NotificationBell />
-              <Menu width="w-60" trigger={<button className="hidden h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 sm:flex" aria-label="Help"><HelpCircle className="h-5 w-5" /></button>}>
-                <MenuItem icon={BookOpen} onClick={() => window.open(`${API_URL}/docs`, "_blank", "noopener")}>API documentation</MenuItem>
-                <MenuItem icon={Search} disabled>Press “/” to search</MenuItem>
-              </Menu>
               <Menu trigger={
                 <button className="flex items-center gap-2 rounded-xl py-1 pl-1 pr-2 hover:bg-slate-100">
                   <Avatar name={user?.name} />

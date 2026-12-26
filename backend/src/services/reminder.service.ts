@@ -4,6 +4,7 @@ import { realtime } from "../realtime/socket.js";
 import { planFollowUps } from "./followup-engine.service.js";
 import { sendDueAutoMessages } from "./followup-message.service.js";
 import { pollGmailIfNeeded, renewGmailWatchIfNeeded } from "./integration.service.js";
+import { syncMetaIfNeeded } from "./meta-sync.service.js";
 import { notify } from "./notification.service.js";
 
 /** Sends one reminder per pending follow-up, 15 minutes before it is due (or immediately if overdue and never reminded). */
@@ -37,6 +38,7 @@ export function startReminderScheduler(intervalMs = 60_000) {
     sendDueAutoMessages().catch((err) => logger.error({ err }, "Automatic follow-up job failed"));
     renewGmailWatchIfNeeded().catch((err) => logger.error({ error: err instanceof Error ? err.message : "unknown error" }, "Gmail watch renewal failed"));
     pollGmailIfNeeded().catch((err) => logger.error({ error: err instanceof Error ? err.message.slice(0, 300) : "unknown error" }, "Gmail polling failed"));
+    syncMetaIfNeeded().catch((err) => logger.error({ error: err instanceof Error ? err.message.slice(0, 300) : "unknown error" }, "Meta auto sync failed"));
   };
   tick();
   return setInterval(tick, intervalMs);

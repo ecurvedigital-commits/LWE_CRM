@@ -522,7 +522,8 @@ export default function InboxPage() {
         </div>
         <div className="flex flex-wrap gap-1.5">
           {DASHBOARD_CHANNELS.map((c) => {
-            const st = channels.find((x) => x.channel === c)?.status;
+            // Phone leads are logged by hand, so there is nothing to connect.
+            const st = c === "PHONE" ? "CONNECTED" : channels.find((x) => x.channel === c)?.status;
             return <span key={c} className={cx("flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold", st === "CONNECTED" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-white text-slate-500")}><ChannelIcon channel={c} className="h-3.5 w-3.5" />{st === "CONNECTED" ? "Live" : "Pending setup"}</span>;
           })}
         </div>

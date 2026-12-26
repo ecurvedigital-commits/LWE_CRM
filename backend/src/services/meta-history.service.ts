@@ -12,16 +12,19 @@ import { applyLeadPlacement, createLeadsForImportedChats, getCredentials, import
  * Imported chats are stored like WhatsApp history: no new leads, unread counts or notifications; the thread
  * is filed as resolved and reopens (and gets a lead) when the person writes again.
  */
-type MetaChannel = "FACEBOOK" | "INSTAGRAM";
+export type MetaChannel = "FACEBOOK" | "INSTAGRAM";
 export type HistoryChannel = MetaChannel | "GMAIL";
 
 const MAX_PAGES = 40; // 40 × 25 = up to 1,000 conversations per run
-const MESSAGE_FIELDS = "id,created_time,from,to,message,attachments{mime_type,name,image_data{url},video_data{url},file_url}";
+export const MESSAGE_FIELDS = "id,created_time,from,to,message,attachments{mime_type,name,image_data{url},video_data{url},file_url}";
 const PLACEHOLDER = /^(Facebook|Instagram) user \w{1,4}$/;
 
 const running = new Set<HistoryChannel | "FACEBOOK_LEADS">();
 
-async function contextFor(channel: MetaChannel) {
+/** Whether an import of old data is reading this channel now. */
+export const importRunning = (channel: HistoryChannel) => running.has(channel) || (channel === "FACEBOOK" && running.has("FACEBOOK_LEADS"));
+
+export async function contextFor(channel: MetaChannel) {
   if (!(await isConnected(channel))) throw ApiError.badRequest(`Connect ${channel === "FACEBOOK" ? "Facebook" : "Instagram"} first`);
   if (channel === "FACEBOOK") {
     const { creds } = await getCredentials("FACEBOOK");
@@ -45,9 +48,17 @@ async function contextFor(channel: MetaChannel) {
   };
 }
 
-type MetaHistoryContext = Awaited<ReturnType<typeof contextFor>>;
+export type MetaHistoryContext = Awaited<ReturnType<typeof contextFor>>;
 
-function toMessage(channel: MetaChannel, m: any, customer: { id: string; name: string }, businessId: string): InboundMessage | null {
+/** The person on the other side of a Conversations API chat. */
+export function participantOf(channel: MetaChannel, conv: any, businessId: string) {
+  const p = (conv.participants?.data ?? []).find((x: any) => String(x.id) !== businessId);
+  if (!p?.id) return null;
+  const label = channel === "FACEBOOK" ? "Facebook" : "Instagram";
+  return { id: String(p.id), name: String(p.name || (p.username ? `@${p.username}` : `${label} user ${String(p.id).slice(-4)}`)) };
+}
+
+export function toMessage(channel: MetaChannel, m: any, customer: { id: string; name: string }, businessId: string): InboundMessage | null {
   if (!m?.id) return null;
   const fromId = String(m.from?.id ?? "");
   const attachments = (m.attachments?.data ?? []).map((a: any) => ({
@@ -138,9 +149,8 @@ async function runImport(channel: MetaChannel, logId: string, context?: MetaHist
       for (const conv of res?.data ?? []) {
         if (conv.id && seenConversations.has(String(conv.id))) continue;
         if (conv.id) seenConversations.add(String(conv.id));
-        const participant = (conv.participants?.data ?? []).find((p: any) => String(p.id) !== businessId);
-        if (!participant?.id) continue;
-        const customer = { id: String(participant.id), name: participant.name || (participant.username ? `@${participant.username}` : `${label} user ${String(participant.id).slice(-4)}`) };
+        const customer = participantOf(channel, conv, businessId);
+        if (!customer) continue;
         conversations++;
         // Every page of the chat's messages (newest first from Meta), then stored oldest first.
         const list: any[] = [...(conv.messages?.data ?? [])];
@@ -214,7 +224,9 @@ async function runGmailImport(logId: string) {
     if (await importFormLeadEmail(l, { silent: true })) websiteLeads++;
   });
   await prisma.channelConnection.updateMany({ where: { channel: "GMAIL" }, data: { lastSyncAt: new Date() } });
-  return { conversations: threads.size, messages: stored, seen: found, withoutContent: 0, skipped: seen - found, alreadyInCrm: found - stored, websiteLeads };
+  // Genuine senders become leads too; newsletters and no-reply senders do not.
+  const leadsCreated = await createLeadsForImportedChats("GMAIL", { includeEmail: true });
+  return { conversations: threads.size, messages: stored, seen: found, withoutContent: 0, skipped: seen - found, alreadyInCrm: found - stored, websiteLeads, leadsCreated };
 }
 
 const MAX_LEADS = 5000;
@@ -314,4 +326,26 @@ export async function startMetaHistoryImport(channel: HistoryChannel) {
     })
     .finally(() => running.delete(channel));
   return { logId: log.id };
+}
+
+/** "Import old data": starts every import the connected channels allow. One that cannot start does not stop the others. */
+export async function startOldDataImport() {
+  const jobs: { channel: HistoryChannel; kind: "chats" | "leads"; start: () => Promise<{ logId: string }> }[] = [
+    { channel: "FACEBOOK", kind: "chats", start: () => startMetaHistoryImport("FACEBOOK") },
+    { channel: "FACEBOOK", kind: "leads", start: startLeadImport },
+    { channel: "INSTAGRAM", kind: "chats", start: () => startMetaHistoryImport("INSTAGRAM") },
+    { channel: "GMAIL", kind: "chats", start: () => startMetaHistoryImport("GMAIL") },
+  ];
+  const started: { channel: HistoryChannel; kind: string; logId: string }[] = [];
+  const failed: { channel: HistoryChannel; kind: string; error: string }[] = [];
+  for (const j of jobs) {
+    if (!(await isConnected(j.channel))) continue;
+    try {
+      started.push({ channel: j.channel, kind: j.kind, ...(await j.start()) });
+    } catch (e) {
+      failed.push({ channel: j.channel, kind: j.kind, error: (e as Error).message.slice(0, 300) });
+    }
+  }
+  if (!started.length && !failed.length) throw ApiError.badRequest("Connect Facebook, Instagram or Gmail first");
+  return { started, failed };
 }

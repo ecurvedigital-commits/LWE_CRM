@@ -3,7 +3,6 @@ import { useSearchParams } from "react-router-dom";
 import { Bot, Building2, Copy, Edit3, History, KeyRound, Link2, Plug, Plus, QrCode, RotateCw, ScrollText, Shield, Tags, Trash2, UserCog, Users } from "lucide-react";
 import { Avatar, Badge, Button, Card, CardHeader, Checkbox, ConfirmDialog, EmptyState, ErrorState, Field, Input, Modal, PageHeader, Pagination, Select, Skeleton, Tabs } from "../../components/ui";
 import { ChannelIcon } from "../../components/ChannelIcon";
-import { ConnectionBadge } from "../../components/StatusBadge";
 import { CHANNELS } from "../../constants/crm";
 import { useAuth } from "../../contexts/AuthContext";
 import { useRealtime } from "../../contexts/RealtimeContext";
@@ -14,6 +13,7 @@ import { api } from "../../services/api";
 import { fmtDateTime, fmtInr, timeAgo } from "../../utils/format";
 import { HospitalModal } from "../hospitals/HospitalModal";
 import AiSettingsTab from "../ai/AiSettingsTab";
+import { CollapsibleCard } from "./CollapsibleCard";
 import { WebsiteLeadsCard } from "./WebsiteLeadsCard";
 import { launchWhatsAppSignup, prepareWhatsAppSignup, SignupCancelled } from "../../utils/whatsappSignup";
 
@@ -263,10 +263,68 @@ function LastImports({ channel, imports }) {
   );
 }
 
+const IMPORT_CHANNELS = ["FACEBOOK", "INSTAGRAM", "GMAIL"];
+const SYNC_NOTE = { WHATSAPP: "messages arrive instantly", FACEBOOK: "syncs every minute", INSTAGRAM: "syncs every minute", GMAIL: "syncs every minute" };
+
+function ChannelImports({ channel, refresh }) {
+  const { data } = useApi(`/channels/${channel}/import-history`, { _r: refresh });
+  if (!Object.keys(data ?? {}).length) return null;
+  return (
+    <div className="space-y-2">
+      <p className="flex items-center gap-2 text-xs font-bold text-slate-700"><ChannelIcon channel={channel} className="h-4 w-4" />{CHANNELS[channel]?.label}</p>
+      <LastImports channel={channel} imports={data} />
+    </div>
+  );
+}
+
+/** One button for everything earlier: chats, emails and ad leads of all connected channels. Runs on the server. */
+function OldDataCard({ conns, onChanged }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const connected = IMPORT_CHANNELS.filter((c) => conns.some((x) => x.channel === c && x.status === "CONNECTED"));
+  const run = async () => {
+    setBusy(true);
+    try {
+      const { started, failed } = await api.post("/channels/import-old-data");
+      failed.forEach((f) => toast.error(f.error, `${CHANNELS[f.channel]?.label ?? f.channel} not imported`));
+      if (!started.length) return;
+      toast.success("Importing old chats, emails and ad leads. This can take a few minutes; you can keep working.");
+      setRefresh((r) => r + 1);
+      let open = started;
+      let errors = 0;
+      for (let i = 0; i < 450 && open.length; i++) {
+        await new Promise((r) => setTimeout(r, 4000));
+        const states = await Promise.all(open.map((s) => api.get(`/channels/${s.channel}/import-history/${s.logId}`)));
+        errors += states.filter((s) => s.status === "FAILED").length;
+        const left = open.filter((_, n) => !["PROCESSED", "FAILED"].includes(states[n].status));
+        if (left.length !== open.length) setRefresh((r) => r + 1);
+        open = left;
+      }
+      if (errors) toast.error("Some data could not be imported. Open Last import results for the reason.");
+      else if (open.length) toast.success("The import is still running on the server. Check Last import results later.");
+      else toast.success("Old data imported. See Leads and the Inbox under All.");
+      onChanged();
+    } catch (e) { toast.error(e); } finally { setBusy(false); }
+  };
+  return (
+    <Card>
+      <CardHeader title="Old data" subtitle="Brings in earlier Facebook and Instagram chats, ad leads and the last 90 days of email. New messages sync by themselves. WhatsApp does not give out old chats here."
+        actions={<Button variant="solid" icon={History} loading={busy} disabled={!connected.length} onClick={run}>Import old data</Button>} />
+      <div className="p-5 pt-3">
+        {connected.length ? (
+          <details>
+            <summary className="cursor-pointer text-xs font-semibold text-indigo-600">Last import results</summary>
+            <div className="mt-3 grid grid-cols-1 items-start gap-4 lg:grid-cols-3">{connected.map((c) => <ChannelImports key={c} channel={c} refresh={refresh} />)}</div>
+          </details>
+        ) : <p className="text-xs text-slate-500">Connect Facebook, Instagram or Gmail below first.</p>}
+      </div>
+    </Card>
+  );
+}
+
 function ChannelCard({ conn, onChanged }) {
   const toast = useToast();
-  const hasImports = ["FACEBOOK", "INSTAGRAM", "GMAIL"].includes(conn.channel) && conn.status === "CONNECTED";
-  const { data: lastImports, reload: reloadImports } = useApi(`/channels/${conn.channel}/import-history`, undefined, { enabled: hasImports });
   const [values, setValues] = useState({});
   const [busy, setBusy] = useState("");
   const [confirm, setConfirm] = useState(false);
@@ -290,72 +348,16 @@ function ChannelCard({ conn, onChanged }) {
       window.location.assign(url);
     } catch (e) { toast.error(e); setBusy(""); }
   };
-  // Facebook / Instagram / Gmail (app password): copy earlier chats. Runs on the server; poll until it finishes.
-  const importHistory = async () => {
-    setBusy("import");
-    try {
-      const { logId } = await api.post(`/channels/${conn.channel}/import-history`);
-      toast.success(conn.channel === "GMAIL" ? "Importing emails from the last 90 days. This can take a few minutes; you can keep working." : "Importing earlier chats from Meta. This can take a few minutes; you can keep working.");
-      for (let i = 0; i < 300; i++) {
-        await new Promise((r) => setTimeout(r, 4000));
-        const s = await api.get(`/channels/${conn.channel}/import-history/${logId}`);
-        if (s.status === "PROCESSED") {
-          toast.success(`${importSummary(conn.channel, "chats", s.payload ?? {})} Imported chats are in the inbox under All.${s.payload?.warnings?.length ? " See the warnings on this card." : ""}`);
-          break;
-        }
-        if (s.status === "FAILED") { toast.error(s.error ?? "Import failed", "Import failed"); break; }
-      }
-      reloadImports();
-      onChanged();
-    } catch (e) { toast.error(e); } finally { setBusy(""); }
-  };
-  // Facebook Lead Ads: copy earlier form submissions (Meta keeps about 90 days). Runs on the server.
-  const importLeads = async () => {
-    setBusy("leads");
-    try {
-      const { logId } = await api.post("/channels/facebook/import-leads");
-      toast.success("Importing earlier Lead Ads leads. This can take a few minutes; you can keep working.");
-      for (let i = 0; i < 300; i++) {
-        await new Promise((r) => setTimeout(r, 4000));
-        const s = await api.get(`/channels/FACEBOOK/import-history/${logId}`);
-        if (s.status === "PROCESSED") {
-          toast.success(`${importSummary("FACEBOOK", "leads", s.payload ?? {})} See Leads or the Meta / Facebook page.`);
-          break;
-        }
-        if (s.status === "FAILED") { toast.error(s.error ?? "Import failed", "Lead import failed"); break; }
-      }
-      reloadImports();
-      onChanged();
-    } catch (e) { toast.error(e); } finally { setBusy(""); }
-  };
-  // Gmail: imported e-mails create no leads by themselves (newsletters); this turns real senders into leads.
-  const gmailLeads = async () => {
-    setBusy("gmailLeads");
-    try {
-      const { logId } = await api.post("/channels/gmail/create-leads");
-      toast.success("Creating leads from imported emails. Newsletters and no-reply senders are skipped.");
-      for (let i = 0; i < 300; i++) {
-        await new Promise((r) => setTimeout(r, 4000));
-        const s = await api.get(`/channels/GMAIL/import-history/${logId}`);
-        if (s.status === "PROCESSED") { toast.success(`Created ${s.payload?.leadsCreated ?? 0} leads from imported emails. See Leads or the Gmail page.`); break; }
-        if (s.status === "FAILED") { toast.error(s.error ?? "Failed", "Could not create leads"); break; }
-      }
-      reloadImports();
-      onChanged();
-    } catch (e) { toast.error(e); } finally { setBusy(""); }
-  };
   const gmailAppPassword = conn.channel === "GMAIL" && conn.fields?.some((f) => f.key === "appPassword" && f.hasValue);
   const mainField = (f) => !f.optional || f.key === "address" || (conn.channel === "GMAIL" && f.key === "appPassword");
   const canConnectGmail = conn.fields?.filter((f) => ["clientId", "clientSecret"].includes(f.key)).every((f) => f.hasValue);
   return (
-    <Card>
-      <CardHeader title={<span className="flex items-center gap-2"><ChannelIcon channel={conn.channel} className="h-5 w-5" />{CHANNELS[conn.channel]?.longLabel ?? CHANNELS[conn.channel]?.label}</span>} subtitle={conn.label} actions={<ConnectionBadge status={conn.status} />} />
+    <CollapsibleCard conn={conn} title={CHANNELS[conn.channel]?.longLabel ?? CHANNELS[conn.channel]?.label} subtitle={conn.status === "CONNECTED" ? [conn.displayName, SYNC_NOTE[conn.channel]].filter(Boolean).join(" · ") : conn.label}>
       <div className="space-y-3 p-5">
         {conn.displayName && <p className="text-sm text-slate-600">Account: <b>{conn.displayName}</b></p>}
         {conn.lastVerifiedAt && <p className="text-xs text-slate-500">Last successful verification: {timeAgo(conn.lastVerifiedAt)}</p>}
         {conn.lastError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{conn.lastError}</p>}
         {(conn.warnings ?? []).map((w) => <p key={w} className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{w}</p>)}
-        {hasImports && <LastImports channel={conn.channel} imports={lastImports} />}
         {conn.channel === "WHATSAPP" && <WhatsAppConnectBox conn={conn} onChanged={onChanged} />}
         {(conn.fields ?? []).filter((f) => mainField(f) && !(conn.channel === "GMAIL" && f.key === "refreshToken")).map((f) => (
           <CredentialInput key={f.key} conn={conn} f={f} value={values[f.key]} onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))} onRemove={() => run("remove", () => api.put(`/channels/${conn.channel}`, { credentials: { [f.key]: null } }))} />
@@ -377,16 +379,13 @@ function ChannelCard({ conn, onChanged }) {
         <div className="flex flex-wrap gap-2 pt-1">
           <Button variant="solid" icon={Plug} loading={busy === "save"} disabled={!dirty} onClick={() => run("save", () => api.put(`/channels/${conn.channel}`, { credentials: changed }))}>Save & verify</Button>
           {conn.channel === "GMAIL" && !gmailAppPassword && <Button icon={Plug} loading={busy === "oauth"} disabled={!canConnectGmail || busy !== ""} onClick={connectGmail}>Connect Gmail</Button>}
-          {(["FACEBOOK", "INSTAGRAM"].includes(conn.channel) || gmailAppPassword) && conn.status === "CONNECTED" && <Button icon={History} loading={busy === "import"} disabled={busy !== ""} onClick={importHistory}>{conn.channel === "GMAIL" ? "Import old emails" : "Import old chats"}</Button>}
-          {conn.channel === "GMAIL" && conn.status === "CONNECTED" && <Button icon={Users} loading={busy === "gmailLeads"} disabled={busy !== ""} onClick={gmailLeads}>Create leads from old emails</Button>}
-          {conn.channel === "FACEBOOK" && conn.status === "CONNECTED" && <Button icon={History} loading={busy === "leads"} disabled={busy !== ""} onClick={importLeads}>Import old ad leads</Button>}
           <Button icon={RotateCw} loading={busy === "verify"} disabled={!conn.configured} onClick={() => run("verify", () => api.post(`/channels/${conn.channel}/verify`))}>Re-verify</Button>
           {conn.configured && <Button variant="danger-ghost" icon={Trash2} onClick={() => setConfirm(true)}>Disconnect</Button>}
         </div>
         <p className="text-xs text-slate-400">Credentials are encrypted (AES-256-GCM) on the server and never sent back to the browser. A channel only shows Connected after the provider API accepts them.</p>
       </div>
       <ConfirmDialog open={confirm} danger title="Disconnect channel?" confirmLabel="Disconnect" onClose={() => setConfirm(false)} message="Stored credentials will be deleted. Messages will no longer be sent through this channel." onConfirm={() => { setConfirm(false); run("del", () => api.del(`/channels/${conn.channel}`)); }} />
-    </Card>
+    </CollapsibleCard>
   );
 }
 
@@ -401,7 +400,7 @@ function ChannelsTab() {
   const changed = () => { setRefresh((r) => r + 1); reloadChannels(); };
   return (
     <div className="space-y-5">
-      {loading && !conns ? <Skeleton className="h-64" /> : error ? <ErrorState error={error} onRetry={reload} /> : <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">{(conns ?? []).filter((c) => !HIDDEN_CHANNELS.includes(c.channel)).map((c) => c.channel === "WEBSITE" ? <WebsiteLeadsCard key={c.channel} conn={c} onChanged={changed} /> : <ChannelCard key={c.channel} conn={c} onChanged={changed} />)}</div>}
+      {loading && !conns ? <Skeleton className="h-64" /> : error ? <ErrorState error={error} onRetry={reload} /> : <><OldDataCard conns={conns ?? []} onChanged={changed} /><div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">{(conns ?? []).filter((c) => !HIDDEN_CHANNELS.includes(c.channel)).map((c) => c.channel === "WEBSITE" ? <WebsiteLeadsCard key={c.channel} conn={c} onChanged={changed} /> : <ChannelCard key={c.channel} conn={c} onChanged={changed} />)}</div></>}
       <Card>
         <CardHeader title="Integration log" subtitle="Webhook events and provider API calls. Duplicate deliveries are ignored automatically; failed events can be retried."
           actions={logs.data?.length ? <div className="flex gap-2"><Button size="sm" icon={Trash2} onClick={() => setClearLog("FAILED")}>Clear failed</Button><Button size="sm" variant="danger-ghost" icon={Trash2} onClick={() => setClearLog("ALL")}>Clear all</Button></div> : null} />
