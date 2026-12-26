@@ -76,6 +76,8 @@ export interface OutboundTarget {
   subject?: string | null;
   /** Send the subject exactly as given (no "Re:"): the user typed it, or this email starts a new thread. */
   exactSubject?: boolean;
+  /** Ready-made HTML for an email (reports). Without it the HTML part is made from the text. */
+  html?: string;
 }
 
 export interface OutboundAttachment {

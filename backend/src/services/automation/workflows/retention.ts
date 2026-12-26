@@ -7,6 +7,7 @@ import { getAdapter } from "../../../integrations/registry.js";
 import type { AuthUser } from "../../../models/types.js";
 import { sha256 } from "../../../utils/crypto.js";
 import { ApiError } from "../../../utils/errors.js";
+import { canReceiveMail } from "../../../utils/mail-domain.js";
 import { automationState } from "../../ai-settings.service.js";
 import { getCredentials, isConnected } from "../../integration.service.js";
 import { leadInclude, logActivity } from "../../lead.service.js";
@@ -22,6 +23,9 @@ import { sendAutomated } from "../send.js";
 import { getAutomationSettings } from "../settings.js";
 import { createAutomationTask } from "../tasks.js";
 import { TOUCHPOINTS } from "../touchpoints.js";
+import { digestHtml, digestWhatsApp } from "./digest-email.js";
+import { sendOwnerWhatsApp } from "./owner-whatsapp.js";
+import { PermanentJobError } from "../../job-queue.service.js";
 
 /**
  * Retention: feedback after the visit (4–5★ → review links, 1–3★ → sensitive case + escalation), referral codes after
@@ -243,11 +247,29 @@ const WISH_RULE: Record<string, string> = { wish_birthday: "wish_birthday", trea
 // ───────────────────────── Digest ─────────────────────────
 
 type CountRow = { label: string; value: number };
-export type LeadReport = { day: string; total: number; bySource: CountRow[]; byStatus: CountRow[]; leads: { code: string; name: string; source: string; status: string; owner: string | null }[]; more: number };
-export type Digest = { kind: "morning" | "evening"; title: string; lines: { label: string; value: number; link: string }[]; leadReport: LeadReport; text: string };
+export type LeadReport = { day: string; total: number; bySource: CountRow[]; byStatus: CountRow[]; leads: { id: string; code: string; name: string; phone: string | null; source: string; status: string; owner: string | null }[]; more: number };
+export type Digest = {
+  kind: "morning" | "evening"; title: string;
+  /** What the report covers, e.g. "Sat, 26 Dec 2026, until 8:00 pm". */
+  period: string;
+  /** Messages, replies and follow-ups in that period. */
+  activity: CountRow[];
+  /** Overdue follow-ups and those due in the next 24 hours, oldest first. */
+  followUps: { leadId: string; name: string; code: string; what: string; due: string; overdue: boolean; owner: string | null }[];
+  moreFollowUps: number;
+  /** Leads whose status moved in the period, and money received (one line per currency). */
+  deals: { leadId: string; name: string; code: string; from: string; to: string }[];
+  moreDeals: number;
+  received: string[];
+  lines: { label: string; value: number; link: string }[]; leadReport: LeadReport; text: string;
+};
 
 const REPORT_LIST_LIMIT = 60;
-const statusLabel = (s: string) => s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, " ");
+/** "TP_SHARED" → "Treatment plan shared", "VIL_PENDING" → "Visa letter pending". */
+const statusLabel = (code: string) => {
+  const s = code.replace(/^TP_/, "TREATMENT_PLAN_").replace(/^VIL_/, "VISA_LETTER_");
+  return s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, " ");
+};
 export const CHANNEL_LABEL: Record<string, string> = { WHATSAPP: "WhatsApp", INSTAGRAM: "Instagram", FACEBOOK: "Facebook", GMAIL: "Gmail", WEBSITE: "Website", PHONE: "Phone", MANUAL: "Added by staff" };
 
 /** Local midnight (office time zone) of the day `now` falls in, `daysBack` days earlier. */
@@ -264,7 +286,7 @@ export async function buildLeadReport(from: Date, to: Date, tz: string): Promise
     prisma.lead.count({ where }),
     prisma.lead.findMany({
       where, orderBy: { createdAt: "desc" }, take: 500,
-      select: { code: true, channel: true, status: true, source: { select: { name: true } }, patient: { select: { fullName: true } }, owner: { select: { name: true } } },
+      select: { id: true, code: true, channel: true, status: true, source: { select: { name: true } }, patient: { select: { fullName: true, phone: true, whatsappNumber: true } }, owner: { select: { name: true } } },
     }),
   ]);
   const tally = (key: (r: (typeof rows)[number]) => string) => {
@@ -278,7 +300,7 @@ export async function buildLeadReport(from: Date, to: Date, tz: string): Promise
     total,
     bySource: tally(sourceOf),
     byStatus: tally((r) => statusLabel(r.status)),
-    leads: rows.slice(0, REPORT_LIST_LIMIT).map((r) => ({ code: r.code, name: r.patient.fullName, source: sourceOf(r), status: statusLabel(r.status), owner: r.owner?.name ?? null })),
+    leads: rows.slice(0, REPORT_LIST_LIMIT).map((r) => ({ id: r.id, code: r.code, name: r.patient.fullName, phone: r.patient.phone ?? r.patient.whatsappNumber, source: sourceOf(r), status: statusLabel(r.status), owner: r.owner?.name ?? null })),
     more: Math.max(0, total - REPORT_LIST_LIMIT),
   };
 }
@@ -301,6 +323,76 @@ function leadReportText(r: LeadReport, heading: string) {
   ].join("\n");
 }
 
+const FOLLOW_UP_LIMIT = 25;
+
+/** Messages in and out, and follow-ups done, between two moments. */
+async function buildActivity(from: Date, to: Date): Promise<CountRow[]> {
+  const createdAt = { gte: from, lt: to };
+  const [rows, ai, followUpsDone] = await Promise.all([
+    prisma.message.findMany({
+      where: { createdAt, kind: { notIn: ["INTERNAL_NOTE", "SYSTEM", "CALL_LOG"] }, status: { notIn: ["FAILED", "QUEUED"] }, conversation: { isDemo: false } },
+      select: { direction: true, conversation: { select: { channel: true } } },
+    }),
+    prisma.message.count({ where: { createdAt, direction: "OUTBOUND", automationSource: { startsWith: "ai" }, status: { notIn: ["FAILED", "QUEUED"] } } }),
+    prisma.followUp.count({ where: { status: "COMPLETED", completedAt: createdAt } }),
+  ]);
+  const count = (direction: string, ...channels: string[]) => rows.filter((r) => r.direction === direction && channels.includes(r.conversation.channel)).length;
+  return [
+    { label: "Emails received", value: count("INBOUND", "GMAIL") },
+    { label: "WhatsApp messages received", value: count("INBOUND", "WHATSAPP") },
+    { label: "Instagram and Facebook messages received", value: count("INBOUND", "INSTAGRAM", "FACEBOOK") },
+    { label: "Emails sent", value: count("OUTBOUND", "GMAIL") },
+    { label: "WhatsApp messages sent", value: count("OUTBOUND", "WHATSAPP") },
+    { label: "Replies written by AI", value: ai },
+    { label: "Follow-ups completed", value: followUpsDone },
+  ];
+}
+
+const DEAL_LIMIT = 40;
+
+/** Status changes (the latest per lead) and payments received between two moments. Leads that only went quiet are left out. */
+async function buildDeals(from: Date, to: Date) {
+  const window = { gte: from, lt: to };
+  const [changes, payments] = await Promise.all([
+    prisma.leadActivity.findMany({
+      where: { type: "STATUS_CHANGED", createdAt: window, toStatus: { notIn: ["DORMANT", "DEAD", "INVALID", "OPTED_OUT"] }, lead: { deletedAt: null, isDemo: false } },
+      orderBy: { createdAt: "asc" }, take: 1000,
+      select: { leadId: true, fromStatus: true, toStatus: true, lead: { select: { code: true, patient: { select: { fullName: true } } } } },
+    }),
+    prisma.payment.groupBy({ by: ["currency"], where: { direction: "RECEIVED", status: "PROCESSED", receivedAt: window, lead: { deletedAt: null, isDemo: false } }, _sum: { amount: true }, _count: { _all: true } }),
+  ]);
+  const byLead = new Map<string, Digest["deals"][number]>();
+  for (const c of changes) {
+    if (!c.toStatus) continue;
+    const first = byLead.get(c.leadId);
+    byLead.delete(c.leadId); // the newest change goes last
+    byLead.set(c.leadId, { leadId: c.leadId, name: c.lead.patient.fullName, code: c.lead.code, from: first?.from ?? (c.fromStatus ? statusLabel(c.fromStatus) : "—"), to: statusLabel(c.toStatus) });
+  }
+  const all = [...byLead.values()].reverse();
+  return {
+    deals: all.slice(0, DEAL_LIMIT), moreDeals: Math.max(0, all.length - DEAL_LIMIT),
+    received: payments.map((p) => `${p.currency} ${Number(p._sum.amount ?? 0).toLocaleString("en-IN")} (${p._count._all} payment${p._count._all === 1 ? "" : "s"})`),
+  };
+}
+
+async function dueFollowUps(now: Date, tz: string) {
+  const where = { status: "PENDING" as const, dueAt: { lt: new Date(now.getTime() + DAY) }, lead: { deletedAt: null, isDemo: false } };
+  const [total, rows] = await Promise.all([
+    prisma.followUp.count({ where }),
+    prisma.followUp.findMany({
+      where, orderBy: { dueAt: "asc" }, take: FOLLOW_UP_LIMIT,
+      select: { type: true, title: true, dueAt: true, assignedTo: { select: { name: true } }, lead: { select: { id: true, code: true, patient: { select: { fullName: true } } } } },
+    }),
+  ]);
+  return {
+    followUps: rows.map((f) => ({
+      leadId: f.lead.id, name: f.lead.patient.fullName, code: f.lead.code, what: f.title || statusLabel(f.type), overdue: f.dueAt < now, owner: f.assignedTo?.name ?? null,
+      due: f.dueAt.toLocaleString("en-IN", { timeZone: tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }),
+    })),
+    moreFollowUps: Math.max(0, total - rows.length),
+  };
+}
+
 export async function buildDigest(kind: "morning" | "evening", now = new Date()): Promise<Digest> {
   const since = new Date(now.getTime() - DAY);
   const tz = (await getAutomationSettings()).officeHours.timezone;
@@ -320,7 +412,7 @@ export async function buildDigest(kind: "morning" | "evening", now = new Date())
     prisma.payment.count({ where: { direction: "RECEIVED", status: "PROCESSED", receivedAt: { gte: since } } }),
     prisma.paymentDue.count({ where: { status: { in: ["OPEN", "PARTIALLY_PAID"] }, dueDate: { lt: now } } }),
   ]);
-  const leadReport = await buildLeadReport(reportFrom, reportTo, tz);
+  const [leadReport, activity, due, deals] = await Promise.all([buildLeadReport(reportFrom, reportTo, tz), buildActivity(reportFrom, reportTo), dueFollowUps(now, tz), buildDeals(reportFrom, reportTo)]);
   const lines = kind === "morning"
     ? [
         { label: "New leads in the last 24 hours", value: newLeads, link: "/leads" },
@@ -341,10 +433,12 @@ export async function buildDigest(kind: "morning" | "evening", now = new Date())
         { label: "Approvals waiting", value: approvals, link: "/automations?tab=approvals" },
         { label: "Visits tomorrow", value: arrivals, link: "/arrivals" },
       ];
-  const title = kind === "morning" ? "Good morning – today at LWE" : "End of day – LWE summary";
+  const day = reportFrom.toLocaleDateString("en-IN", { timeZone: tz, weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  const period = kind === "morning" ? `${day}, full day` : `${day}, until ${now.toLocaleTimeString("en-IN", { timeZone: tz, hour: "numeric", minute: "2-digit" })}`;
+  const title = `LWE CRM report – ${day}`;
   const heading = `${kind === "morning" ? "Yesterday's new leads" : "Today's new leads"} (${leadReport.day})`;
-  const text = `${title}\n\n${lines.map((l) => `• ${l.label}: ${l.value}`).join("\n")}\n\n${leadReportText(leadReport, heading)}\n\nOpen the CRM for details.`;
-  return { kind, title, lines, leadReport, text };
+  const text = `${title}\n${period}\n\n${activity.map((a) => `• ${a.label}: ${a.value}`).join("\n")}\n\n${lines.map((l) => `• ${l.label}: ${l.value}`).join("\n")}\n\n${leadReportText(leadReport, heading)}\n\nDeals and status changes:\n${[...deals.received.map((r) => `  • Received ${r}`), ...deals.deals.map((d) => `  • ${d.name} (${d.code}): ${d.from} → ${d.to}`)].join("\n") || "  None."}\n\nFollow-ups:\n${due.followUps.map((f) => `  • ${f.name} (${f.code}) · ${f.what} · ${f.due}${f.overdue ? " · overdue" : ""}`).join("\n") || "  None due."}\n\nOpen the CRM for details.`;
+  return { kind, title, period, activity, ...due, ...deals, lines, leadReport, text };
 }
 
 /** Recipients: those chosen in settings, else everyone who assigns leads (managers). */
@@ -357,11 +451,12 @@ async function digestRecipients() {
 }
 
 /** Staff email through the connected Gmail account (never stored as a patient conversation). */
-export async function sendStaffEmail(to: string, subject: string, body: string) {
+export async function sendStaffEmail(to: string, subject: string, body: string, html?: string) {
+  if (!(await canReceiveMail(to))) throw new PermanentJobError(`${to} is not a real mailbox (its domain takes no email)`);
   const adapter = getAdapter("GMAIL");
   if (!adapter?.send) throw new Error("Email sending is not available");
   const { creds } = await getCredentials("GMAIL");
-  await adapter.send(creds, { threadId: `new:digest:${Date.now()}`, contactHandle: to, subject, exactSubject: true }, body);
+  await adapter.send(creds, { threadId: `new:digest:${Date.now()}`, contactHandle: to, subject, exactSubject: true, html }, body);
 }
 
 export async function sendDigest(kind: "morning" | "evening", runKey: string, jobId?: string) {
@@ -370,25 +465,36 @@ export async function sendDigest(kind: "morning" | "evening", runKey: string, jo
   const recipients = await digestRecipients();
   const channels = cfg.digest.channels;
   const staffEmails = new Set(recipients.map((u) => u.email?.toLowerCase()).filter(Boolean));
-  const extraEmails = cfg.digest.extraEmails.filter((e) => !staffEmails.has(e));
+  const extraEmails = [...new Set([...cfg.leadAlert.emails, ...cfg.digest.extraEmails])].filter((e) => !staffEmails.has(e));
   const emailOk = channels.includes("EMAIL") && (await isConnected("GMAIL"));
   let inApp = 0;
   let emails = 0;
   const failures: string[] = [];
+  const html = digestHtml(digest, publicAppUrl());
+  const notMailboxes: string[] = [];
   for (const u of recipients) {
     if (channels.includes("IN_APP")) { await notify(u.id, { type: "automation.digest", title: digest.title, body: digest.lines.filter((l) => l.value).map((l) => `${l.label}: ${l.value}`).join(" · ") || "Nothing needs attention.", link: "/dashboard" }); inApp++; }
-    if (emailOk && u.email) {
-      try { await sendStaffEmail(u.email, digest.title, digest.text); emails++; } catch (e) { failures.push((e as Error).message.slice(0, 120)); }
+    // Some CRM logins are only a user name in the form of an email address: mail there would bounce.
+    if (emailOk && u.email && !(await canReceiveMail(u.email))) notMailboxes.push(u.email);
+    else if (emailOk && u.email) {
+      try { await sendStaffEmail(u.email, digest.title, digest.text, html); emails++; } catch (e) { failures.push((e as Error).message.slice(0, 120)); }
     }
   }
   // Extra addresses get the email whatever "Send by" says: they have no CRM login to see it in-app.
   const gmailOk = extraEmails.length > 0 && (emailOk || (await isConnected("GMAIL")));
   for (const to of gmailOk ? extraEmails : []) {
-    try { await sendStaffEmail(to, digest.title, digest.text); emails++; } catch (e) { failures.push((e as Error).message.slice(0, 120)); }
+    try { await sendStaffEmail(to, digest.title, digest.text, html); emails++; } catch (e) { failures.push((e as Error).message.slice(0, 120)); }
   }
-  const notes = [(channels.includes("EMAIL") || extraEmails.length) && !emailOk && !gmailOk ? "email skipped: Gmail is not connected" : null, channels.includes("WHATSAPP") ? "WhatsApp digest is not available (it needs an approved Meta template); sent in-app/email instead" : null].filter(Boolean);
-  await recordRun({ key: runKey, jobId, trigger: "SCHEDULED_DAILY", entityType: "System", entityId: `digest:${kind}`, status: failures.length && !inApp && !emails ? "FAILED" : "SUCCESS", summary: `${kind === "morning" ? "Morning" : "Evening"} digest: ${inApp} in-app, ${emails} email`, details: { notes, failures: failures.slice(0, 5), lines: digest.lines, leads: { total: digest.leadReport.total, bySource: digest.leadReport.bySource, byStatus: digest.leadReport.byStatus } } });
-  return { ...digest, recipients: recipients.length, inApp, emails, notes };
+  // The owner's WhatsApp: the full report inside WhatsApp's 24-hour window, otherwise the approved template.
+  const wa = digestWhatsApp(digest, publicAppUrl());
+  let whatsapp = 0;
+  for (const to of cfg.digest.ownerWhatsapp ? new Set(cfg.leadAlert.whatsappNumbers) : []) {
+    try { await sendOwnerWhatsApp(to, wa.text, { name: cfg.digest.whatsappTemplate, language: cfg.digest.whatsappTemplateLanguage, params: wa.params }, true); whatsapp++; }
+    catch (e) { failures.push(`${to}: ${(e as Error).message.slice(0, 200)}`); }
+  }
+  const notes = [notMailboxes.length ? `not emailed, no real mailbox: ${notMailboxes.join(", ")}` : null, ...failures.slice(0, 3), (channels.includes("EMAIL") || extraEmails.length) && !emailOk && !gmailOk ? "email skipped: Gmail is not connected" : null].filter(Boolean);
+  await recordRun({ key: runKey, jobId, trigger: "SCHEDULED_DAILY", entityType: "System", entityId: `digest:${kind}`, status: failures.length && !inApp && !emails && !whatsapp ? "FAILED" : "SUCCESS", summary: `${kind === "morning" ? "Morning" : "Evening"} digest: ${inApp} in-app, ${emails} email, ${whatsapp} WhatsApp`, details: { notes, failures: failures.slice(0, 5), lines: digest.lines, leads: { total: digest.leadReport.total, bySource: digest.leadReport.bySource, byStatus: digest.leadReport.byStatus } } });
+  return { ...digest, recipients: recipients.length, inApp, emails, whatsapp, notes };
 }
 
 export async function scanDigest(now = new Date()) {

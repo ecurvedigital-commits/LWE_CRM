@@ -3,7 +3,7 @@ import { simpleParser, type AddressObject } from "mailparser";
 import nodemailer from "nodemailer";
 import type { Credentials, InboundMessage, OutboundAttachment, OutboundTarget } from "./types.js";
 import { textToEmailHtml } from "./email-content.js";
-import { automatedReason, formVisitor } from "./email-filter.js";
+import { automatedReason, formVisitor, isStaffMailSubject } from "./email-filter.js";
 import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
 
 /**
@@ -83,7 +83,7 @@ function toInbound(c: Credentials, parsed: Parsed, msg: FetchMessageObject, hist
   const me = c.address!.toLowerCase();
   const from = firstAddress(parsed.from);
   const fromEmail = from?.address?.toLowerCase();
-  if (!fromEmail) return null;
+  if (!fromEmail || (fromEmail === me && isStaffMailSubject(parsed.subject))) return null;
   const reply = firstAddress(parsed.replyTo);
   const toMe = [parsed.to].flat().some((a) => a?.value?.some((v) => v.address?.toLowerCase() === me));
   const visitor = fromEmail !== me || toMe
@@ -216,7 +216,7 @@ export async function sendSmtp(c: Credentials, to: OutboundTarget, body: string,
   const totalBytes = files.reduce((t, f) => t + f.size, 0);
   if (totalBytes > 18 * 1024 * 1024) throw new Error("Email attachments must total 18 MB or less");
   const info = await smtpTransport(c).sendMail({
-    from: c.address!, to: to.contactHandle, subject, text: body, html: textToEmailHtml(body),
+    from: c.address!, to: to.contactHandle, subject, text: body, html: to.html ?? textToEmailHtml(body),
     ...(replyTo ? { inReplyTo: replyTo, references: [replyTo] } : {}),
     attachments: files.map((f) => ({ filename: f.name, path: f.path, contentType: f.mimeType })),
   });

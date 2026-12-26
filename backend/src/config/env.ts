@@ -44,6 +44,8 @@ const schema = z.object({
   TWILIO_IVR_GREETING: z.string().optional(),
   TWILIO_RECORD_CALLS: z.enum(["true", "false"]).optional(),
   PHONE_WEBHOOK_SECRET: z.string().optional(),
+  /** The AI answers a chat once the patient has written nothing for this many seconds, so several messages get one reply. */
+  AI_REPLY_WAIT_SECONDS: z.coerce.number().int().min(0).max(600).default(45),
   WEBSITE_WEBHOOK_SECRET: z.string().optional(),
   /** The "Key" entered in Google Ads › lead form › Webhook integration. */
   GOOGLE_ADS_WEBHOOK_KEY: z.string().optional(),

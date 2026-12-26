@@ -48,15 +48,16 @@ export function CardHeader({ title, subtitle, actions, className }) {
 
 export function PageHeader({ title, subtitle, badges, actions }) {
   return (
-    <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-      <div className="min-w-0">
+    <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+      <div className="min-w-0 flex-1 basis-full sm:basis-80">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-[26px]">{title}</h1>
           {badges}
         </div>
         {subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {/* Buttons stay on one row: when they do not fit beside the title, the whole row moves below it. */}
+      {actions && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }
@@ -103,7 +104,7 @@ export function Input({ className, invalid, icon: Icon, ...rest }) {
 }
 export function Select({ className, invalid, children, ...rest }) {
   return (
-    <select className={cx(inputBase, width(className), "h-10 cursor-pointer appearance-none bg-[url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2212%22 height=%2212%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%2364748b%22 stroke-width=%222.5%22><path d=%22M6 9l6 6 6-6%22/></svg>')] bg-[length:12px] bg-[right_12px_center] bg-no-repeat pr-9", invalid ? "border-rose-300" : "border-slate-200 focus:border-indigo-400", className)} {...rest}>
+    <select className={cx(inputBase, width(className), "h-10 cursor-pointer appearance-none select-chevron pr-9", invalid ? "border-rose-300" : "border-slate-200 focus:border-indigo-400", className)} {...rest}>
       {children}
     </select>
   );

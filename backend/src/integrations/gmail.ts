@@ -222,7 +222,7 @@ export const gmailAdapter: ChannelAdapter = {
     }
     // Plain text and an HTML copy, so it reads like an email written in Gmail.
     const { message } = await nodemailer.createTransport({ streamTransport: true, buffer: true, newline: "windows" }).sendMail({
-      ...(c.address ? { from: c.address } : {}), to: recipient, subject: safeSubject, text: body, html: textToEmailHtml(body),
+      ...(c.address ? { from: c.address } : {}), to: recipient, subject: safeSubject, text: body, html: to.html ?? textToEmailHtml(body),
       ...(inReplyTo ? { inReplyTo, references: [inReplyTo] } : {}),
       attachments: (files ?? []).map((f) => ({ filename: safeFilename(f.name), path: f.path, contentType: f.mimeType })),
     });

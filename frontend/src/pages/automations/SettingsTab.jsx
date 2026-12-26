@@ -18,11 +18,11 @@ const SECTIONS = [
   { key: "general", title: "General", subtitle: "Pause and dry run live in Settings › AI Assistant and stop all automated sending.", fields: [
     { path: "enabled", type: "toggle", label: "Automations are on" },
   ] },
-  { key: "leadAlert", title: "New-lead alerts", subtitle: "Every new lead is sent to the owner as soon as it arrives. Save before sending a test.", fields: [
-    { path: "leadAlert.enabled", type: "toggle", label: "Send an alert for every new lead" },
-    { path: "leadAlert.emails", type: "dates", label: "Email to", hint: "Comma separated. Leave empty to use the owner addresses in Team digest. Needs Gmail connected." },
-    { path: "leadAlert.whatsappNumbers", type: "dates", label: "WhatsApp to", hint: "Comma separated numbers. Sent from your connected business number." },
-    { path: "leadAlert.whatsappTemplate", type: "text", label: "Approved WhatsApp template name", hint: "Five values: name, phone, source, message, lead number. Without it, WhatsApp only delivers within 24 hours of the owner's last message to the business number." },
+  { key: "leadAlert", title: "Owner updates", subtitle: "The owner gets every new lead at once, and the daily report below, on these emails and WhatsApp numbers. Save before sending a test.", fields: [
+    { path: "leadAlert.enabled", type: "toggle", label: "Send every new lead at once" },
+    { path: "leadAlert.emails", type: "dates", label: "Owner email", hint: "Separate several with commas. Sent from your connected Gmail." },
+    { path: "leadAlert.whatsappNumbers", type: "dates", label: "Owner WhatsApp number", hint: "Separate several with commas. Sent from your connected business number, so it must be a different number." },
+    { path: "leadAlert.whatsappTemplate", type: "text", label: "Approved template for new leads", hint: "Five values: name, phone, source, message, lead number. Without it, WhatsApp only delivers within 24 hours of the owner's last message to the business number." },
     { path: "leadAlert.whatsappTemplateLanguage", type: "text", label: "Template language code", hint: "As shown in Meta, for example en or en_US" },
   ] },
   { key: "officeHours", title: "Office hours", subtitle: "Used for off-hours tasks, escalation timing and when tasks are due.", fields: [
@@ -107,14 +107,17 @@ const SECTIONS = [
     { path: "wishes.festivals", type: "toggle", label: "Festival greetings" },
     { path: "wishes.festivalCalendar", type: "json", label: "Festival calendar (advanced)", hint: '[{"date":"2027-01-14","name":"Makar Sankranti","countries":["India"]}]' },
   ] },
-  { key: "digest", title: "Team digest", fields: [
-    { path: "digest.morningEnabled", type: "toggle", label: "Morning summary" },
+  { key: "digest", title: "Daily report", subtitle: "New leads, messages, deals and follow-ups. The morning report covers yesterday, the evening one today. Goes to the owner email and WhatsApp number in Owner updates.", fields: [
+    { path: "digest.morningEnabled", type: "toggle", label: "Morning report" },
     { path: "digest.morningTime", type: "time", label: "Morning time" },
-    { path: "digest.eveningEnabled", type: "toggle", label: "Evening summary" },
+    { path: "digest.eveningEnabled", type: "toggle", label: "Evening report" },
     { path: "digest.eveningTime", type: "time", label: "Evening time" },
     { path: "digest.channels", type: "multi", label: "Send by", options: ["EMAIL", "IN_APP"] },
-    { path: "digest.recipientUserIds", type: "users", label: "Who receives it", hint: "Leave empty for all managers" },
-    { path: "digest.extraEmails", type: "dates", label: "Also email to (owner)", hint: "Comma separated email addresses, e.g. owner@gmail.com. They get the report by email even without a CRM login. Needs Gmail connected." },
+    { path: "digest.recipientUserIds", type: "users", label: "Staff who receive it", hint: "Leave empty for all managers. Logins that are not real mailboxes only see it in the CRM." },
+    { path: "digest.extraEmails", type: "dates", label: "Also email the report to", hint: "Other addresses, separated by commas. No CRM login needed." },
+    { path: "digest.ownerWhatsapp", type: "toggle", label: "Send the report to the owner's WhatsApp too" },
+    { path: "digest.whatsappTemplate", type: "text", label: "Approved template for the report", hint: "Five values: day, new leads, messages, deals, follow-ups. Without it, WhatsApp only delivers within 24 hours of the owner's last message to the business number." },
+    { path: "digest.whatsappTemplateLanguage", type: "text", label: "Report template language code", hint: "As shown in Meta, for example en or en_US" },
   ] },
 ];
 
@@ -128,6 +131,12 @@ function set(obj, path, value) {
   return copy;
 }
 const label = (s) => s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, " ");
+
+/** Comma-separated values. Keeps what is typed, so a comma can be entered before the next value. */
+function ListInput({ value, onChange, disabled }) {
+  const [text, setText] = useState((value ?? []).join(", "));
+  return <Input value={text} disabled={disabled} onChange={(e) => { setText(e.target.value); onChange(e.target.value.split(",").map((s) => s.trim()).filter(Boolean)); }} />;
+}
 
 function FieldInput({ field, value, onChange, disabled, users, jsonDraft, setJsonDraft }) {
   const common = { disabled };
@@ -154,7 +163,7 @@ function FieldInput({ field, value, onChange, disabled, users, jsonDraft, setJso
     case "numbers":
       return <Input value={(value ?? []).join(", ")} onChange={(e) => onChange(e.target.value.split(",").map((s) => s.trim()).filter(Boolean).map(Number).filter((n) => Number.isFinite(n)))} {...common} />;
     case "dates":
-      return <Input value={(value ?? []).join(", ")} onChange={(e) => onChange(e.target.value.split(",").map((s) => s.trim()).filter(Boolean))} {...common} />;
+      return <ListInput value={value} onChange={onChange} {...common} />;
     case "multi":
       return <div className="flex flex-wrap gap-3">{field.options.map((o) => <Checkbox key={o} label={o === "IN_APP" ? "In the CRM" : label(o)} checked={(value ?? []).includes(o)} onChange={(e) => onChange(e.target.checked ? [...(value ?? []), o] : (value ?? []).filter((x) => x !== o))} {...common} />)}</div>;
     case "users":
@@ -191,8 +200,8 @@ function Section({ section, config, onSaved, canEdit, users }) {
   const digestNow = async () => {
     setSendingDigest(true);
     try {
-      const r = await api.post("/automations/digest/send-now", { kind: new Date().getHours() < 15 ? "morning" : "evening" });
-      toast.success(`Digest sent to ${r.recipients} people (${r.inApp} in-app, ${r.emails} email).${r.notes?.length ? ` ${r.notes.join("; ")}.` : ""}`);
+      const r = await api.post("/automations/digest/send-now", { kind: "evening" });
+      toast.success(`Report sent: ${r.emails} by email, ${r.whatsapp} on WhatsApp, ${r.inApp} in the CRM.${r.notes?.length ? ` ${r.notes.join("; ")}.` : ""}`);
     } catch (e) { toast.error(e); } finally { setSendingDigest(false); }
   };
 
@@ -210,7 +219,7 @@ function Section({ section, config, onSaved, canEdit, users }) {
     <Card>
       <CardHeader title={section.title} subtitle={section.subtitle} actions={canEdit && <div className="flex gap-2">
         {section.key === "leadAlert" && <Button size="sm" icon={Send} loading={testing} disabled={dirty} onClick={testAlert}>Send test</Button>}
-        {section.key === "digest" && <Button size="sm" icon={Send} loading={sendingDigest} onClick={digestNow}>Send now</Button>}
+        {section.key === "digest" && <Button size="sm" icon={Send} loading={sendingDigest} disabled={dirty} onClick={digestNow}>Send today's report</Button>}
         <Button size="sm" variant="primary" icon={Save} loading={saving} disabled={!dirty} onClick={save}>Save</Button>
       </div>} />
       <div className="grid gap-4 px-5 pb-5 sm:grid-cols-2">

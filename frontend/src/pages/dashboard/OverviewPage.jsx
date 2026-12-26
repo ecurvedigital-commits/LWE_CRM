@@ -246,10 +246,10 @@ export default function OverviewPage() {
           <Badge tone="indigo">Viewing: {monthLabel(month)}</Badge>
         </>}
         actions={<>
-          <Select value={month} onChange={(e) => setMonth(e.target.value)} className="w-40 font-semibold" aria-label="Month">
+          <Select value={month} onChange={(e) => setMonth(e.target.value)} className="w-36 font-semibold sm:w-40" aria-label="Month">
             {(months.includes(month) ? months : [month, ...months]).map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}
           </Select>
-          <form onSubmit={(e) => { e.preventDefault(); if (search.trim()) navigate(`/leads?search=${encodeURIComponent(search.trim())}`); }} className="w-56">
+          <form onSubmit={(e) => { e.preventDefault(); if (search.trim()) navigate(`/leads?search=${encodeURIComponent(search.trim())}`); }} className="order-last w-full sm:order-none sm:w-56">
             <Input icon={Search} placeholder="Search leads or chats…" value={search} onChange={(e) => setSearch(e.target.value)} />
           </form>
           <Button variant="primary" icon={RefreshCw} loading={syncing} onClick={sync}>Sync Channels</Button>

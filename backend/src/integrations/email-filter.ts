@@ -93,3 +93,6 @@ export function formVisitor(m: { fromEmail: string; replyTo?: { name?: string | 
   if (!email || m.bulk || email === own || email === from || !isPersonalMailbox(email)) return null;
   return from === own || isAutomatedAddress(from) || /^(wordpress|website|web|forms?|contact|enquir(y|ies)|inquir(y|ies)|leads?)@/.test(from) ? { email, name: m.replyTo?.name?.trim() || email } : null;
 }
+
+/** The CRM's own mail to the owner or staff (lead alerts, daily report): never shown as a conversation. */
+export const isStaffMailSubject = (subject?: string | null) => /^LWE CRM (alert|report)\b/i.test(subject?.trim() ?? "");

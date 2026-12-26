@@ -4,6 +4,8 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import * as z4 from "zod/v4";
 import { logger } from "../config/logger.js";
+import { env } from "../config/env.js";
+import { textSimilarity } from "../utils/similarity.js";
 import { prisma } from "../config/prisma.js";
 import { PIPELINE_STAGES, stageOf } from "../config/pipeline.js";
 import { isAutomatedAddress, isPersonalMailbox } from "../integrations/email-filter.js";
@@ -169,8 +171,40 @@ export async function afterAnalysis(analysisId: string) {
     return { emergency: true };
   }
   if (lead.aiMode === "OFF" || lead.aiPausedAt || lead.deletedAt) return { drafted: false };
-  await enqueueJob("ai.draft", { analysisId, patientId: lead.patientId }, { idempotencyKey: `ai.draft:${analysisId}` });
+  const { channel } = await prisma.conversation.findUniqueOrThrow({ where: { id: analysis.conversationId }, select: { channel: true } });
+  const waitMs = channel === "GMAIL" ? 0 : env.AI_REPLY_WAIT_SECONDS * 1000;
+  await enqueueJob("ai.draft", { analysisId, patientId: lead.patientId }, { idempotencyKey: `ai.draft:${analysisId}`, runAt: new Date(Date.now() + waitMs) });
   return { drafted: true };
+}
+
+/**
+ * Patients often send several messages or photos in a row: only the last one read is answered, and that reply sees
+ * them all. True when a later message was already read; waits while one is still being read.
+ */
+async function answeredByLaterMessage(analysis: { id: string; conversationId: string; createdAt: Date }, patientId: string) {
+  const later = await prisma.aiAnalysis.findFirst({
+    where: { conversationId: analysis.conversationId, OR: [{ createdAt: { gt: analysis.createdAt } }, { createdAt: analysis.createdAt, id: { gt: analysis.id } }] },
+    select: { id: true },
+  });
+  if (later) return true;
+  // A reading that keeps failing must not hold the reply back for long.
+  const reading = await prisma.job.count({
+    where: { type: "ai.analyze", status: { in: ["QUEUED", "RUNNING"] }, createdAt: { gte: new Date(Date.now() - 3 * 60_000) }, payload: { path: ["patientId"], equals: patientId } },
+  });
+  if (reading) throw new DeferJobError(new Date(Date.now() + 5000), "The patient is still writing");
+  return false;
+}
+
+const REPEAT_WINDOW_MS = 10 * 60_000;
+export const REPEAT_SIMILARITY = 0.6;
+
+/** The patient got (almost) the same reply minutes ago, e.g. "we have received your reports" after more photos. */
+async function repeatsRecentReply(draft: { id: string; conversationId: string; body: string }) {
+  const recent = await prisma.aiDraft.findMany({
+    where: { conversationId: draft.conversationId, id: { not: draft.id }, status: "SENT", updatedAt: { gte: new Date(Date.now() - REPEAT_WINDOW_MS) } },
+    orderBy: { updatedAt: "desc" }, take: 5, select: { body: true },
+  });
+  return recent.some((r) => textSimilarity(r.body, draft.body) >= REPEAT_SIMILARITY);
 }
 
 // ───────────────────────── 2. Drafting a reply (tool use) ─────────────────────────
@@ -236,7 +270,7 @@ const DRAFT_TOOLS: Anthropic.Beta.BetaTool[] = [
 
 const DRAFT_SYSTEM = `You write WhatsApp/email replies for the patient care team of a medical tourism company in India that helps international patients. Your reply is sent to the patient at once; nobody checks it first.
 Language: always reply in the language of the patient's latest message, whatever it is (Bengali, Marathi, Hindi, Gujarati, Tamil, Telugu, Urdu, Arabic, Swahili, French and every other language), and in the script they use: Bengali script for Bengali, but Hindi or Bengali typed in Latin letters is answered in Latin letters. If they switch language, switch with them. If the latest message has no words (a photo, an emoji, a placeholder), use the language of their earlier messages, then preferred_language, then English. Never ask them to write in English and never mix in a second language, except names and medical terms they would know. Translate facts from <approved_knowledge>; keep names, prices, numbers and links exactly as written there. The language field is the ISO 639-1 code (hi, bn, mr…).
-Write warmly and briefly (under 120 words), like a helpful coordinator. Ask at most one question per reply. When details are missing, ask for them one at a time in this order: their name (only if patient_first_name is unknown), treatment needed, country, medical reports, preferred travel date.
+Write warmly and briefly (under 120 words), like a helpful coordinator. Patients often send several messages or files in a row: answer all of them together in one reply. Read our earlier messages and never repeat them: if we already thanked the patient for reports, do not thank them again in the same words, and do not ask again a question they have not answered yet; a short new sentence is enough. Ask at most one question per reply. When details are missing, ask for them one at a time in this order: their name (only if patient_first_name is unknown), treatment needed, country, medical reports, preferred travel date.
 ${SAFETY_RULES}
 Process: call create_task for concrete next steps (no duplicates), propose_stage_change if the stage clearly changed, schedule_message if the patient asks to be messaged at a later time (then confirm that day briefly in the reply and do not press them with more questions), request_handoff if a person must take over, and finally call submit_reply exactly once.
 risk_level: LOW = greeting, question or simple factual reply; MEDIUM = other ordinary replies, e.g. thanking for reports or saying a team member will confirm a price or date; HIGH = sensitive (medical judgement, payment disputes, complaints).
@@ -256,7 +290,7 @@ export async function draftReply(input: { leadId: string; conversationId: string
   const [{ lead, profile, transcript }, { kb, catalogue, ids }, models] = await Promise.all([leadContext(input.leadId, input.conversationId), knowledgeBase(), aiModels()]);
   const analysis = input.analysisId ? await prisma.aiAnalysis.findUnique({ where: { id: input.analysisId } }) : null;
   const task = input.instruction
-    ?? `Draft the next reply to the patient.${analysis ? ` Reading of their latest message: intent ${analysis.intent}, urgency ${analysis.urgency}, language ${analysis.language}.` : ""}`;
+    ?? `Draft one reply that answers everything the patient sent since our last message.${analysis ? ` Reading of their latest message: intent ${analysis.intent}, urgency ${analysis.urgency}, language ${analysis.language}.` : ""}`;
   const timing = await patientTiming(lead.id);
   const messages: Anthropic.Beta.BetaMessageParam[] = [contextMessage({ profile, transcript, kb, catalogue, task: `${task}\n${timing.note}` })];
   const autoReply = await mayAutoReply(lead, input.conversationId);
@@ -433,6 +467,11 @@ export async function sendDraft(draftId: string) {
   if (conv.channel === "WHATSAPP" && (!conv.lastInboundAt || Date.now() - conv.lastInboundAt.getTime() > WHATSAPP_WINDOW_MS)) {
     return skip("WhatsApp's 24-hour window has closed: only an approved template can be sent now", "FAILED");
   }
+  if (draft.autoSent && draft.kind === "reply" && draft.analysisId) {
+    const analysis = await prisma.aiAnalysis.findUnique({ where: { id: draft.analysisId }, select: { id: true, conversationId: true, createdAt: true } });
+    if (analysis && (await answeredByLaterMessage(analysis, draft.lead.patientId))) return skip("The patient wrote again: one reply answers all their messages");
+    if (await repeatsRecentReply(draft)) return skip("Not sent: the patient got almost the same reply a few minutes ago");
+  }
   if (draft.autoSent && draft.kind !== "emergency") {
     const sentLastHour = await prisma.message.count({ where: { conversationId: conv.id, direction: "OUTBOUND", automationSource: "ai", createdAt: { gte: new Date(Date.now() - 3_600_000) } } });
     const max = conv.channel === "GMAIL" && !isPersonalMailbox(conv.contactHandle ?? "") ? MAX_COMPANY_EMAIL_REPLIES_PER_HOUR : MAX_AUTO_REPLIES_PER_HOUR;
@@ -475,7 +514,8 @@ export function registerAiJobs() {
     crashSafe: true,
     run: async (p) => {
       const { analysisId } = payloadOf<{ analysisId: string }>(p);
-      const analysis = await prisma.aiAnalysis.findUniqueOrThrow({ where: { id: analysisId } });
+      const analysis = await prisma.aiAnalysis.findUniqueOrThrow({ where: { id: analysisId }, include: { lead: { select: { patientId: true } } } });
+      if (await answeredByLaterMessage(analysis, analysis.lead.patientId)) return { skipped: "a later message is answered instead" };
       const draft = await draftReply({ leadId: analysis.leadId, conversationId: analysis.conversationId, analysisId });
       return { draftId: draft.id, status: draft.status };
     },

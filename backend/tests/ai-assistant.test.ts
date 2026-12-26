@@ -268,6 +268,24 @@ describe("AI reading and replies", () => {
     expect(await prisma.followUp.count({ where: { leadId: lead.id, category: "COLLECT_REPORTS", status: "PENDING" } })).toBe(1);
   });
 
+  it("answers several messages in a row once, and does not repeat a reply minutes later", async () => {
+    const { lead, phone } = await makeLead({ aiMode: "AUTO" });
+    script.reply = { ...script.reply, body: "Thank you, Suraj, we have received your reports. Our team will go through them and update you on the next steps. When are you planning to travel to India?" };
+    for (const m of ["[image]", "[image]", "These are my father's reports"]) await reply(phone, m);
+    await drain();
+    expect((await draftsFor(lead.id)).map((d) => d.status)).toEqual(["SENT"]);
+    expect(await prisma.aiAnalysis.count({ where: { leadId: lead.id } })).toBe(3); // each one is still read (emergencies)
+
+    script.reply = { ...script.reply, body: "Thank you, Suraj, we have received your reports. Our team will go through them and update you here on the next steps. Meanwhile, do you have a preferred date or month for travelling to India?" };
+    await reply(phone, "[image]");
+    await drain();
+    expect((await draftsFor(lead.id)).map((d) => d.status)).toEqual(["SENT", "SKIPPED"]);
+    script.reply = { ...script.reply, body: "A visa usually needs an invitation letter from the hospital. We will help you with it." };
+    await reply(phone, "How do I get a visa?");
+    await drain();
+    expect((await draftsFor(lead.id)).map((d) => d.status)).toEqual(["SENT", "SKIPPED", "SENT"]);
+  });
+
   it("answers every ordinary message by itself on leads in Auto mode, price and unclear ones included", async () => {
     const { lead, phone } = await makeLead({ aiMode: "AUTO" });
     await reply(phone, "Hello");
@@ -285,7 +303,7 @@ describe("AI reading and replies", () => {
     expect(held).toMatchObject({ autoSent: true, status: "SENT" });
 
     script.analysis = analysis({ intent: "OTHER", confidence: 0.3 });
-    script.reply = { ...script.reply, risk_level: "LOW" };
+    script.reply = { ...script.reply, risk_level: "LOW", body: "Could you type that or send a photo, please?" };
     await reply(other.phone, "[Unsupported message: WhatsApp did not share its content.]");
     await drain();
     const drafts = await draftsFor(other.lead.id);

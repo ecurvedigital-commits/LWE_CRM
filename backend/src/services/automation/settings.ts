@@ -40,6 +40,7 @@ export const automationConfigSchema = z.object({
     maxGlobalWhatsAppPerHour: z.number().int().min(1).max(5000).default(120),
   }).default({}),
   /** Every new lead is sent to these people as it arrives. No emails here = the daily report's extra addresses. */
+  /** Owner updates: these addresses and numbers get every new lead at once, and the daily report. */
   leadAlert: z.object({
     enabled: z.boolean().default(true),
     emails: z.array(z.string().trim().toLowerCase().email()).max(20).default([]),
@@ -144,6 +145,11 @@ export const automationConfigSchema = z.object({
     /** Extra addresses (e.g. the owner's personal email) that get the email digest even without a CRM login. */
     extraEmails: z.array(z.string().trim().toLowerCase().email()).max(20).default([]),
     channels: z.array(z.enum(["EMAIL", "WHATSAPP", "IN_APP"])).default(["EMAIL", "IN_APP"]),
+    /** Also send the report to the owner's WhatsApp numbers (leadAlert.whatsappNumbers). */
+    ownerWhatsapp: z.boolean().default(true),
+    /** Meta-approved template with five values: day, new leads, messages, deals, follow-ups. */
+    whatsappTemplate: z.string().trim().max(512).regex(/^[a-z0-9_]*$/, "Small letters, digits and _ only").default(""),
+    whatsappTemplateLanguage: z.string().trim().min(2).max(10).default("en"),
   }).default({}),
 });
 

@@ -1,10 +1,8 @@
 import type { Lead, Patient } from "@prisma/client";
 import { prisma } from "../../../config/prisma.js";
-import { getAdapter } from "../../../integrations/registry.js";
-import { sendWhatsAppTemplate } from "../../../integrations/whatsapp.js";
 import { isRealName } from "../../../utils/phone.js";
 import { automationState } from "../../ai-settings.service.js";
-import { getCredentials, isConnected } from "../../integration.service.js";
+import { isConnected } from "../../integration.service.js";
 import { DeferJobError, PermanentJobError } from "../../job-queue.service.js";
 import { onAutomationEvent } from "../events.js";
 import { defineAutomationJob } from "../jobs.js";
@@ -12,6 +10,7 @@ import { scheduleAutomation } from "../queue.js";
 import { ruleAllows } from "../rules.js";
 import { recordRun } from "../run-log.js";
 import { getAutomationSettings, type AutomationConfig } from "../settings.js";
+import { digits, oneLine, sendOwnerWhatsApp } from "./owner-whatsapp.js";
 import { CHANNEL_LABEL, publicAppUrl, sendStaffEmail } from "./retention.js";
 
 /**
@@ -23,14 +22,6 @@ import { CHANNEL_LABEL, publicAppUrl, sendStaffEmail } from "./retention.js";
 type AlertLead = Lead & { patient: Patient; source: { name: string } | null; treatment: { name: string } | null };
 type Via = "EMAIL" | "WHATSAPP";
 type AlertPayload = { alertLeadId: string; via: Via; to: string };
-
-const WINDOW_MS = 24 * 3_600_000;
-const digits = (v?: string | null) => (v ?? "").replace(/\D/g, "");
-/** One line without the characters Meta refuses in template values (line breaks, tabs, long runs of spaces). */
-const oneLine = (v: string, max: number) => {
-  const s = v.replace(/\s+/g, " ").trim();
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
-};
 
 export function alertRecipients(cfg: AutomationConfig) {
   // Without addresses of their own, alerts go where the daily report already goes.
@@ -68,28 +59,13 @@ export function leadAlertText(lead: AlertLead, tz: string) {
   };
 }
 
-/** WhatsApp accepts free text only within 24 hours of the recipient's last message to the business number. */
-async function windowOpen(to: string) {
-  const last = await prisma.message.findFirst({
-    where: { direction: "INBOUND", createdAt: { gt: new Date(Date.now() - WINDOW_MS) }, conversation: { channel: "WHATSAPP", externalThreadId: { in: [digits(to), `+${digits(to)}`] } } },
-    select: { id: true },
-  });
-  return !!last;
-}
-
 async function deliver(via: Via, to: string, alert: ReturnType<typeof leadAlertText>, cfg: AutomationConfig) {
   if (via === "EMAIL") {
     if (!(await isConnected("GMAIL"))) throw new PermanentJobError("Gmail is not connected in Settings › Channels");
     return sendStaffEmail(to, alert.subject, alert.text);
   }
-  if (!(await isConnected("WHATSAPP"))) throw new PermanentJobError("WhatsApp is not connected in Settings › Channels");
-  const { creds } = await getCredentials("WHATSAPP");
   const { whatsappTemplate: name, whatsappTemplateLanguage: language } = cfg.leadAlert;
-  if (name) return void (await sendWhatsAppTemplate(creds, to, { name, language, params: alert.params }));
-  if (!(await windowOpen(to))) {
-    throw new PermanentJobError("WhatsApp needs an approved template: this number has not messaged the business number in the last 24 hours");
-  }
-  await getAdapter("WHATSAPP")!.send!(creds, { threadId: digits(to), contactHandle: to }, alert.text);
+  await sendOwnerWhatsApp(to, alert.text, { name, language, params: alert.params });
 }
 
 /** Sends a sample alert to every recipient now and reports each result ("Send test" in Automations › Settings). */
