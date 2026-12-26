@@ -36,7 +36,7 @@ let exec: Awaited<ReturnType<typeof userWithToken>>;
 let other: Awaited<ReturnType<typeof userWithToken>>;
 
 /** WhatsApp and Gmail are marked connected and their adapters' send is replaced: nothing leaves the test. */
-const outbox = { sent: [] as { to: string | null | undefined; body: string }[] };
+const outbox = { sent: [] as { to: string | null | undefined; body: string; html?: string; images?: { cid: string }[] }[] };
 const SENDING = ["WHATSAPP", "GMAIL"] as const;
 let savedConnections: { channel: string; status: string }[] = [];
 
@@ -47,8 +47,8 @@ beforeAll(async () => {
   savedConnections = await prisma.channelConnection.findMany({ where: { channel: { in: [...SENDING] } }, select: { channel: true, status: true } });
   for (const channel of SENDING) {
     await prisma.channelConnection.upsert({ where: { channel }, update: { status: "CONNECTED" }, create: { channel, status: "CONNECTED" } });
-    vi.spyOn(adapters[channel]! as { send: (...a: any[]) => Promise<unknown> }, "send").mockImplementation(async (_creds: unknown, target: { contactHandle: string }, body: string) => {
-      outbox.sent.push({ to: target.contactHandle, body });
+    vi.spyOn(adapters[channel]! as { send: (...a: any[]) => Promise<unknown> }, "send").mockImplementation(async (_creds: unknown, target: { contactHandle: string; html?: string; inlineImages?: { cid: string }[] }, body: string) => {
+      outbox.sent.push({ to: target.contactHandle, body, html: target.html, images: target.inlineImages });
       return { externalId: `test-${Math.random().toString(36).slice(2)}` };
     });
   }
@@ -249,14 +249,107 @@ describe("CRM Assistant chat", () => {
 
   it("updates lead details after confirmation", async () => {
     const lead = await makeLead(exec.user.id);
-    const email = `upd.${uid()}@example.com`;
-    script.steps = [{ tools: [{ name: "update_lead", input: { lead: lead.code, priority: "HIGH", email } }] }, { text: "Updated." }];
-    const res = await chat(exec, "priority high karo aur email add karo");
+    script.steps = [{ tools: [{ name: "update_lead", input: { lead: lead.code, priority: "HIGH" } }] }, { text: "Updated." }];
+    const res = await chat(exec, "priority high karo");
     expect(res.body.data.pending.summary).toContain("Priority: MEDIUM → HIGH");
     await confirm(exec, res.body.data.id, true);
     const l = await prisma.lead.findUniqueOrThrow({ where: { id: lead.id }, include: { patient: true } });
     expect(l.priority).toBe("HIGH");
-    expect(l.patient.email).toBe(email);
+  });
+
+  describe("patients: updates, shared names and emails", () => {
+    // Own users: the assistant allows each user a limited number of messages.
+    let exec: Awaited<ReturnType<typeof userWithToken>>;
+    beforeAll(async () => { exec = await userWithToken("SALES_EXECUTIVE"); });
+    const propose = async (who: typeof exec, input: Record<string, unknown>) => {
+      script.steps = [{ tools: [{ name: "update_patient", input }] }, { text: "ok" }];
+      return (await chat(who, "patient ka record badlo")).body.data as { id: string; pending: { summary: string } | null };
+    };
+    /** What Claude was told when the proposal was refused. */
+    const refusal = () => JSON.stringify(script.seen.at(-1)!.messages.at(-1)!.content);
+    const patientOf = (id: string) => prisma.patient.findUniqueOrThrow({ where: { id } });
+
+    it("changes nothing until confirmed, then saves clean values once", async () => {
+      const lead = await makeLead(exec.user.id);
+      const mail = `New.${uid()}@Example.com`;
+      const phone = `+97150${Math.floor(1e6 + Math.random() * 8e6)}`;
+      const spaced = `${phone.slice(0, 4)} ${phone.slice(4, 6)}-${phone.slice(6)}`;
+      const chatRow = await propose(exec, { patient: lead.code, email: mail, phone: spaced });
+      const card = chatRow.pending!.summary;
+      for (const t of [lead.patient.fullName, lead.patient.phone!, lead.code, `Email: none → ${mail.toLowerCase()}`, phone]) expect(card).toContain(t);
+      expect(await patientOf(lead.patientId)).toMatchObject({ email: null, phone: lead.patient.phone });
+      const both = await Promise.all([confirm(exec, chatRow.id, true), confirm(exec, chatRow.id, true)]);
+      expect(both.map((r) => r.status).filter((s) => s === 200)).toHaveLength(1);
+      expect(await patientOf(lead.patientId)).toMatchObject({ email: mail.toLowerCase(), phone });
+      expect((await confirm(exec, chatRow.id, true)).status).toBeGreaterThanOrEqual(400);
+    });
+
+    it("leaves the record alone when rejected", async () => {
+      const lead = await makeLead(exec.user.id);
+      const c = await propose(exec, { patient: lead.patientId, city: "Dubai" });
+      expect(c.pending).not.toBeNull();
+      await confirm(exec, c.id, false);
+      expect((await patientOf(lead.patientId)).city).toBeNull();
+    });
+
+    it("refuses empty, invalid, unknown and out-of-reach changes before any card", async () => {
+      const lead = await makeLead(exec.user.id);
+      const theirs = await makeLead(other.user.id);
+      for (const [input, why] of [
+        [{ patient: lead.code }, /at least one detail/], [{ patient: lead.code, email: "not-an-email" }, /email/], [{ patient: lead.code, phone: "123" }, /invalid/],
+        [{ patient: lead.code, whatsappNumber: "abc" }, /invalid/], [{ patient: "LD-NOPE", city: "Dubai" }, /No patient/], [{ patient: theirs.code, city: "Dubai" }, /No patient/],
+        [{ patient: lead.code, passportNumber: "X1" }, /Invalid input/],
+      ] as const) {
+        expect((await propose(exec, input)).pending, JSON.stringify(input)).toBeNull();
+        expect(refusal()).toMatch(why);
+      }
+    });
+
+    it("names the patient who already has the number, in the chat and in the API", async () => {
+      const [a, b, hidden] = [await makeLead(exec.user.id), await makeLead(exec.user.id), await makeLead(other.user.id)];
+      expect((await propose(exec, { patient: a.code, phone: b.patient.phone })).pending).toBeNull();
+      expect(refusal()).toContain(b.patient.fullName);
+      const put = (phone: string) => request(app).put(`/api/patients/${a.patientId}`).set(exec.auth).send({ phone });
+      const clash = await put(b.patient.phone!);
+      expect(clash.status).toBe(409);
+      expect(clash.body.error.message).toContain(`${b.patient.fullName}, ${b.patient.code}`);
+      // Another team member's patient is not named.
+      const restricted = await put(hidden.patient.phone!);
+      expect(restricted.status).toBe(409);
+      expect(restricted.body.error.message).not.toContain(hidden.patient.fullName);
+      expect((await put(a.patient.phone!)).status).toBe(200);
+    });
+
+    it("gives Claude what tells patients of one name apart, and the rule to ask", async () => {
+    const name = `Rahul ${uid()}`;
+    const [a, b] = [await makeLead(exec.user.id, name), await makeLead(exec.user.id, name)];
+    script.steps = [{ tools: [{ name: "search_leads", input: { query: name } }] }, { text: "Which one?" }];
+    await chat(exec, `${name} ka email badlo`);
+    const first = JSON.stringify(script.seen[0]);
+    expect(JSON.stringify(script.seen[0].messages)).toContain("ask which person is meant");
+    expect((JSON.parse(first).tools as { name: string; description: string }[]).filter((t) => ["update_patient", "update_lead", "send_message"].includes(t.name)).every((t) => t.description.includes("ask which person"))).toBe(true);
+    const found = JSON.stringify(script.seen.at(-1)!.messages.at(-1)!.content);
+    for (const t of ["2 different patients match", a.patient.phone!, b.patient.phone!, "patientLeads", "latestLead"]) expect(found).toContain(t);
+  });
+
+    it("sends new emails in the full company layout and replies in the light one", async () => {
+    const lead = await makeLead(exec.user.id);
+    await prisma.patient.update({ where: { id: lead.patientId }, data: { email: `mail.${uid()}@example.com` } });
+    const send = async () => {
+      script.steps = [{ tools: [{ name: "send_message", input: { leads: [lead.code], channel: "GMAIL", message: "Dear {firstName},\n- passport", sendAt: ["now"] } }] }, { text: "ok" }];
+      const c = (await chat(exec, "mail bhejo")).body.data;
+      expect(c.pending.summary).toContain(lead.patient.phone);
+      await confirm(exec, c.id, true);
+      return outbox.sent.at(-1)!;
+    };
+    const fresh = await send();
+    expect(fresh.body).toContain("- passport");
+    expect(fresh.html).toContain("&bull;");
+    expect(fresh.html).toContain(`cid:${fresh.images![0].cid}`);
+    expect(fresh.html).toContain('height="44"');
+    await prisma.conversation.updateMany({ where: { leadId: lead.id, channel: "GMAIL" }, data: { externalThreadId: `thread-${uid()}` } });
+    expect((await send()).html).toContain('height="34"');
+  });
   });
 
   it("keeps chats private to their owner", async () => {

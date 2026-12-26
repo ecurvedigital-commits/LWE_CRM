@@ -14,7 +14,7 @@ import { created, ok, paginationMeta } from "../utils/response.js";
 import { passwordRule } from "../validators/auth.validators.js";
 import { channelEnum, nullableString, optionalString } from "../validators/common.js";
 import { leadScope } from "../services/lead.service.js";
-import { patientScope } from "./patient.controller.js";
+import { patientScope } from "../services/patient.service.js";
 import { conversationScope } from "./conversation.controller.js";
 
 // ───────────────────────────── Users ─────────────────────────────

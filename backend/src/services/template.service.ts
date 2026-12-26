@@ -2,6 +2,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { Channel, Prisma, TemplatePurpose } from "@prisma/client";
 import * as z4 from "zod/v4";
 import { prisma } from "../config/prisma.js";
+import { emailBlocksFor } from "../integrations/branded-email.js";
 import { sendWhatsAppTemplate } from "../integrations/whatsapp.js";
 import { IntegrationError } from "../integrations/types.js";
 import { ApiError } from "../utils/errors.js";
@@ -164,7 +165,7 @@ export async function sendTemplateToLead(
   const conv = await conversationForLead(lead, channel, lead.ownerId);
   const text = renderMessage(picked.body, lead, opts.vars, channel === "WHATSAPP" ? undefined : picked.template.language);
   if (channel !== "WHATSAPP") {
-    const sent = await sendViaChannel(actorUserId ? { id: actorUserId } : null, conv.id, text);
+    const sent = await sendViaChannel(actorUserId ? { id: actorUserId } : null, conv.id, text, undefined, undefined, { blocks: emailBlocksFor(picked.template.purpose) });
     if (opts.automationSource && sent.status !== "FAILED") await prisma.message.update({ where: { id: sent.id }, data: { automationSource: opts.automationSource } });
     return Object.assign(sent, { uncertain: (sent as typeof sent & { uncertain?: boolean }).uncertain ?? false });
   }

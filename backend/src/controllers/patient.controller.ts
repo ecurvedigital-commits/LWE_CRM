@@ -10,6 +10,7 @@ import type { AuthUser } from "../models/types.js";
 import { audit } from "../services/audit.service.js";
 import { storeUploadedFiles } from "../services/document.service.js";
 import { findDuplicatePatient, leadScope, patientData } from "../services/lead.service.js";
+import { patientScope, updatePatient } from "../services/patient.service.js";
 import { ApiError } from "../utils/errors.js";
 import { skipTake } from "../utils/pagination.js";
 import { nextCode } from "../utils/sequence.js";
@@ -27,11 +28,6 @@ export const uploadDocSchema = z.object({
   type: z.enum(["MEDICAL_REPORT", "PASSPORT", "VISA", "TREATMENT_PLAN", "INVITATION_LETTER", "TRAVEL", "INVOICE", "OTHER"]).default("MEDICAL_REPORT"),
   leadId: optionalString,
 });
-
-export function patientScope(user: AuthUser): Prisma.PatientWhereInput {
-  if (can(user, "leads.read.all")) return {};
-  return { OR: [{ leads: { some: { ownerId: user.id, deletedAt: null } } }, { createdById: user.id }] };
-}
 
 const maskPassport = <T extends { passportNumber: string | null }>(p: T) => ({ ...p, passportNumber: p.passportNumber ? `•••• ${p.passportNumber.slice(-3)}` : null });
 
@@ -84,14 +80,8 @@ export async function getOne(req: Request, res: Response) {
 }
 
 export async function update(req: Request, res: Response) {
-  const p = await getPatient(req.user!, req.params.id as string);
-  const data = patientData(res.locals.body);
-  const dupe = await findDuplicatePatient(prisma, { phone: data.phone as string, email: data.email as string }, p.id);
-  if (dupe) throw ApiError.conflict(`Another patient (${dupe.code}) already uses this phone or email`);
-  const updated = await prisma.patient.update({ where: { id: p.id }, data });
-  // The inbox shows the same name as the patient record.
-  if (updated.fullName !== p.fullName) await prisma.conversation.updateMany({ where: { patientId: p.id }, data: { contactName: updated.fullName } });
-  await audit(req, "patient.update", "Patient", p.id, Object.keys(res.locals.body));
+  const updated = await updatePatient(req.user!, req.params.id as string, res.locals.body);
+  await audit(req, "patient.update", "Patient", updated.id, Object.keys(res.locals.body));
   ok(res, updated);
 }
 

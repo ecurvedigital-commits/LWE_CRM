@@ -1,4 +1,5 @@
 import { simpleParser, type AddressObject } from "mailparser";
+import { BRAND_LOGO_NAME } from "./types.js";
 
 export type EmailAddress = { name: string; address: string };
 export interface EmailContent {
@@ -17,7 +18,7 @@ const addresses = (a?: AddressObject | AddressObject[]): EmailAddress[] =>
 async function parse(source: Buffer) {
   const mail = await simpleParser(source, { skipTextToHtml: true, skipHtmlToText: true });
   // Pictures used inside the text (logos, signatures) are already part of the HTML.
-  const files = mail.attachments.filter((a) => !(a.related || (a.cid && typeof mail.html === "string" && a.contentDisposition === "inline")));
+  const files = mail.attachments.filter((a) => a.filename !== BRAND_LOGO_NAME && !(a.related || (a.cid && typeof mail.html === "string" && a.contentDisposition === "inline")));
   return { mail, files };
 }
 

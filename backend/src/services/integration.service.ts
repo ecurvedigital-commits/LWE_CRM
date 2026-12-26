@@ -2,6 +2,8 @@ import { Prisma, type Channel } from "@prisma/client";
 import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
+import type { EmailBlocks } from "../integrations/branded-email.js";
+import { brandedEmail } from "./email-brand.service.js";
 import { getAdapter, INTEGRATED_CHANNELS } from "../integrations/registry.js";
 import { fetchLeadgen, graphGet, WITHHELD_MESSAGE } from "../integrations/meta.js";
 import { fetchGmailHistory, gmailCurrentHistoryId, startGmailWatch, stopGmailWatch } from "../integrations/gmail.js";
@@ -947,8 +949,8 @@ export async function sendViaChannel(
   body: string,
   files?: OutboundAttachment[],
   attachmentRefs?: Prisma.InputJsonValue,
-  /** Email only: recipient and subject typed by the user instead of the conversation's. */
-  email?: { to?: string; subject?: string },
+  /** Email only: recipient and subject typed by the user instead of the conversation's, and extras around the text. */
+  email?: { to?: string; subject?: string; blocks?: EmailBlocks },
 ) {
   const conv = await prisma.conversation.findUniqueOrThrow({ where: { id: conversationId } });
   const emailTo = conv.channel === "GMAIL" ? email?.to?.trim() || conv.contactHandle : conv.contactHandle;
@@ -975,7 +977,12 @@ export async function sendViaChannel(
   });
   const log = await prisma.integrationLog.create({ data: { channel: conv.channel, direction: "OUTBOUND", eventType: "message.send", payload: { messageId: msg.id, conversationId } } });
   try {
-    const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: emailTo, subject: emailSubject, exactSubject: !!email?.subject?.trim() }, body, outFiles);
+    const exactSubject = !!email?.subject?.trim();
+    // Every email to a patient or partner passes here, so this is the one place that adds the company layout.
+    const branded = conv.channel === "GMAIL"
+      ? await brandedEmail({ text: body, subject: emailSubject, fresh: exactSubject || conv.externalThreadId.startsWith("new:"), files, blocks: email?.blocks, mailbox: creds.address })
+      : {};
+    const r = await adapter.send(creds, { threadId: conv.externalThreadId, contactHandle: emailTo, subject: emailSubject, exactSubject, ...branded }, body, outFiles);
     await markLog(log.id, "PROCESSED");
     try {
       return await prisma.message.update({ where: { id: msg.id }, data: { status: "SENT", externalId: r.externalId ?? null } });

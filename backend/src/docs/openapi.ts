@@ -69,7 +69,7 @@ const endpoints: E[] = [
   ["get", "/patients/check-duplicate", "Patients", "Find an existing patient by phone / email", { perm: "patients.read", params: [{ name: "phone", in: "query" }, { name: "email", in: "query" }] }],
   ["post", "/patients", "Patients", "Create patient (409 on duplicate phone/email)", { perm: "patients.write", body: patient }],
   ["get", "/patients/{id}", "Patients", "Patient detail with leads, documents, arrivals", { perm: "patients.read", params: id }],
-  ["put", "/patients/{id}", "Patients", "Update patient", { perm: "patients.write", params: id }],
+  ["put", "/patients/{id}", "Patients", "Update patient (409 names the patient who already has the phone or email)", { perm: "patients.write", params: id }],
   ["get", "/patients/{id}/documents", "Patients", "List documents", { perm: "documents.read", params: id }],
   ["post", "/patients/{id}/documents", "Patients", "Upload documents (multipart files[], type, leadId)", { perm: "documents.write", params: id, multipart: true }],
   ["get", "/documents/{id}/download", "Patients", "Download a document (authorised, audited)", { perm: "documents.read", params: id }],
@@ -185,7 +185,7 @@ const endpoints: E[] = [
   // CRM Assistant chat
   ["get", "/copilot/chats", "Copilot", "My chats, newest first (cursor pagination: meta.nextCursor)", { perm: "ai.chat", params: [{ name: "cursor", in: "query" }, { name: "limit", in: "query", schema: { type: "integer", default: 20 } }] }],
   ["delete", "/copilot/chats", "Copilot", "Clear my chat history (other users' chats are never touched)", { perm: "ai.chat" }],
-  ["post", "/copilot/chat", "Copilot", "Ask the CRM Assistant (changes to the CRM wait for confirmation)", { perm: "ai.chat", body: obj({ chatId: "string", message: "string" }, ["message"]) }],
+  ["post", "/copilot/chat", "Copilot", "Ask the CRM Assistant. Changes, including patient contact details (update_patient), wait for confirmation", { perm: "ai.chat", body: obj({ chatId: "string", message: "string" }, ["message"]) }],
   ["get", "/copilot/chats/{id}", "Copilot", "Open one of my chats", { perm: "ai.chat", params: id }],
   ["post", "/copilot/chats/{id}/confirm", "Copilot", "Confirm or cancel the pending CRM change", { perm: "ai.chat", params: id }],
   ["delete", "/copilot/chats/{id}", "Copilot", "Delete one of my chats", { perm: "ai.chat", params: id }],

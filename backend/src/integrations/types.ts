@@ -78,7 +78,13 @@ export interface OutboundTarget {
   exactSubject?: boolean;
   /** Ready-made HTML for an email (reports). Without it the HTML part is made from the text. */
   html?: string;
+  /** Pictures shown inside the HTML (cid:…), never listed as attachments. */
+  inlineImages?: InlineImage[];
 }
+
+export interface InlineImage { cid: string; filename: string; contentType: string; content: Buffer }
+/** File name of our logo inside emails. Patients' replies quote it, so incoming files with this name are ignored. */
+export const BRAND_LOGO_NAME = "lwe-brand-logo.png";
 
 export interface OutboundAttachment {
   path: string;

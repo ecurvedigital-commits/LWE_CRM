@@ -5,7 +5,10 @@ import { z } from "zod";
 import { prisma } from "../config/prisma.js";
 import { can } from "../middleware/auth.js";
 import type { AuthUser } from "../models/types.js";
+import { logger } from "../config/logger.js";
 import { ApiError } from "../utils/errors.js";
+import { patientInput } from "../validators/lead.validators.js";
+import { checkPatientChanges, patientScope, updatePatient, type PatientChanges } from "./patient.service.js";
 import { channelEnum, leadStatusEnum } from "../validators/common.js";
 import { aiModels, callClaude, describeAiError, AiRefusalError } from "./ai-client.service.js";
 import { assistantFilePath, createDesign, deleteChatFiles, DESIGN_PALETTES, DESIGN_SIZES, DESIGN_TEMPLATES, designSpecSchema, fileView, isReadable, ownFiles } from "./assistant-files.service.js";
@@ -32,6 +35,8 @@ type Block = Anthropic.Beta.BetaContentBlockParam;
 type ToolResult = Anthropic.Beta.BetaToolResultBlockParam;
 
 const MAX_STEPS = 8;
+/** Longest wait for one answer from Claude, so a stuck request cannot keep the chat waiting. */
+const STEP_DEADLINE_MS = 120_000;
 /** Past this many stored messages the user is asked to start a new chat, which keeps each request small. */
 const MAX_MESSAGES = 120;
 const TZ = "Asia/Kolkata";
@@ -43,10 +48,10 @@ You talk with one staff member at a time. Reply in the language and script they 
 How to work:
 - Answer only from CRM data you get through the tools. Never invent leads, patients, numbers, prices or dates. If a tool returns nothing, say so.
 - Use the read tools freely to answer questions. Search before you say something does not exist.
-- To change something (create or update a lead, change status, assign, add a note, schedule a follow-up or task, complete / cancel / reschedule a follow-up, message patients), call the write tool. The user sees a confirmation card and decides; do not ask "shall I?" in text first. Propose one change at a time.
+- To change something (create or update a lead, correct a patient's contact details, change status, assign, add a note, schedule a follow-up or task, complete / cancel / reschedule a follow-up, message patients), call the write tool. The user sees a confirmation card and decides; do not ask "shall I?" in text first. Propose one change at a time.
 - Messaging patients: send_message sends WhatsApp, email (channel GMAIL), Instagram or Facebook messages to one or many leads, now and/or at later times (scheduled messages are sent automatically). Put every lead and every time in ONE send_message call, e.g. "mail now and again in 30 minutes" is sendAt ["now", <now + 30 min>]. Write the complete message yourself, in the patient's language when known, signed "Team LWE"; for email write a proper email with a greeting. Use {firstName} when one message goes to several leads. Never invent prices, dates or medical facts in a message.
 - A reminder for staff (nothing sent to the patient) is schedule_followup; it also takes several leads at once. When the user asks to "follow up" with a patient by message or mail, that is send_message.
-- When several leads match a name, list them and ask which ones, or use all of them if the user said so. To act on a group (e.g. all new leads from Instagram this week), find them with search_leads first.
+- Many patients share a name. Search first; if several patients match and the user gave no phone, email or code, list them (name, phone, email, city, latest lead code, number of leads; at most 10 plus the total) and ask which person before proposing any change or message. To act on a group (e.g. all new leads from Instagram this week), find them with search_leads first.
 - If required details are missing (for example the patient's name for a new lead, or which lead is meant when several match), ask a short question instead of guessing.
 - Times: the user is in India (IST, UTC+05:30). Give dueAt / sendAt values as ISO 8601 with the +05:30 offset. "Tomorrow", "in half an hour" etc. are relative to the current time given in the context.
 - WhatsApp only delivers free-text messages to patients who wrote in the last 24 hours (Meta's rule). If a WhatsApp send fails, suggest email instead.
@@ -63,6 +68,9 @@ Style: short and clear. Use "- " bullet lists for several items. Write a lead as
 
 // ───────────────────────── Tools ─────────────────────────
 
+/** Repeated on every tool that changes or messages one patient, and in each turn's context. */
+const SAME_NAME_RULE = "Patients often share a name: search first. If more than one patient matches and the user gave no phone, email, code or id (and did not ask for all of them), do NOT call this tool. List the matches (name, phone, email, city, latest lead code, number of leads; at most 10 plus the total) and ask which person is meant.";
+
 const leadRef = { type: "string", description: "Lead code (e.g. LD-000123) or lead id" };
 const STATUS_VALUES = leadStatusEnum.options;
 const FU_TYPES = ["CALL", "WHATSAPP", "EMAIL", "MEETING", "VIDEO_CALL", "OTHER"] as const;
@@ -77,7 +85,7 @@ const CHANNEL_LABEL: Record<SendChannel, string> = { WHATSAPP: "WhatsApp", GMAIL
 const TOOLS: Anthropic.Beta.BetaTool[] = [
   {
     name: "search_leads",
-    description: "Find leads by patient name, phone, email or lead code, and/or filter them. Returns up to `limit` leads and the total count.",
+    description: "Find leads by patient name, phone, email or lead code, and/or filter them. Returns up to `limit` leads with the details that tell patients of the same name apart, the total, and how many different patients match.",
     input_schema: {
       type: "object",
       properties: {
@@ -143,7 +151,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   },
   {
     name: "change_lead_status",
-    description: "Propose moving a lead to another pipeline status. DROPPED needs a reason.",
+    description: `Propose moving a lead to another pipeline status. DROPPED needs a reason. ${SAME_NAME_RULE}`,
     input_schema: {
       type: "object",
       properties: { lead: leadRef, status: { type: "string", enum: STATUS_VALUES }, note: { type: "string" }, lostReason: { type: "string" } },
@@ -153,17 +161,17 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   },
   {
     name: "assign_lead",
-    description: "Propose assigning a lead to a team member (name or id from lookup(team)), or \"unassigned\".",
+    description: `Propose assigning a lead to a team member (name or id from lookup(team)), or "unassigned". ${SAME_NAME_RULE}`,
     input_schema: { type: "object", properties: { lead: leadRef, owner: { type: "string" } }, required: ["lead", "owner"], additionalProperties: false },
   },
   {
     name: "add_note",
-    description: "Propose adding an internal note to a lead's timeline.",
+    description: `Propose adding an internal note to a lead's timeline. ${SAME_NAME_RULE}`,
     input_schema: { type: "object", properties: { lead: leadRef, note: { type: "string" } }, required: ["lead", "note"], additionalProperties: false },
   },
   {
     name: "send_message",
-    description: "Propose sending a message to the patients of one or more leads, now and/or at later times (later ones are sent automatically at that time). One call covers every lead and every time. The user confirms before anything is sent. {firstName}, {name}, {leadCode} and {treatment} are filled in per lead.",
+    description: `Propose sending a message to the patients of one or more leads, now and/or at later times (later ones are sent automatically at that time). One call covers every lead and every time. The user confirms before anything is sent. {firstName}, {name}, {leadCode} and {treatment} are filled in per lead. ${SAME_NAME_RULE}`,
     input_schema: {
       type: "object",
       properties: {
@@ -233,7 +241,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   },
   {
     name: "update_lead",
-    description: "Propose changing a lead's details: priority, treatment, enquiry, estimated value, or the patient's phone, WhatsApp number, email, country or city. Only the fields given are changed.",
+    description: `Propose changing a lead's details: priority, treatment, enquiry or estimated value. Only the fields given are changed. For the patient's own details use update_patient. ${SAME_NAME_RULE}`,
     input_schema: {
       type: "object",
       properties: {
@@ -242,13 +250,30 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
         treatment: { type: "string", description: "Treatment name or id from lookup(treatments)" },
         enquiry: { type: "string" },
         estimatedValueInr: { type: "number", minimum: 0 },
-        phone: { type: "string" },
-        whatsappNumber: { type: "string" },
-        email: { type: "string" },
-        country: { type: "string" },
-        city: { type: "string" },
       },
       required: ["lead"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_patient",
+    description: `Propose changing an existing patient's profile or contact details (add or correct an email, phone, WhatsApp number, name, city…). Only the fields given are changed, for all of that patient's leads. The user confirms first. ${SAME_NAME_RULE}`,
+    input_schema: {
+      type: "object",
+      properties: {
+        patient: { type: "string", description: "Patient id, or the code of one of their leads (LD-000123), from search_leads or get_lead. Never a name." },
+        fullName: { type: "string" },
+        phone: { type: "string", description: "With country code, e.g. +971501234567" },
+        whatsappNumber: { type: "string", description: "With country code" },
+        email: { type: "string" },
+        instagramHandle: { type: "string" },
+        country: { type: "string" },
+        city: { type: "string" },
+        gender: { type: "string", enum: ["MALE", "FEMALE", "OTHER", "UNDISCLOSED"] },
+        preferredLanguage: { type: "string" },
+        notes: { type: "string", description: "Replaces the notes on the patient's record. For a dated remark use add_note." },
+      },
+      required: ["patient"],
       additionalProperties: false,
     },
   },
@@ -327,8 +352,12 @@ const INPUTS = {
   create_design: designSpecSchema,
   update_lead: z.object({
     lead: str(60), priority, treatment: optStr(120), enquiry: optStr(2000), estimatedValueInr: z.number().min(0).max(1e10).optional(),
-    phone: optStr(30), whatsappNumber: optStr(30), email: z.string().trim().email().max(160).optional(), country: optStr(80), city: optStr(80),
   }).strict(),
+  update_patient: z.object({
+    patient: str(60), fullName: z.string().trim().min(2).max(120).optional(), phone: optStr(30), whatsappNumber: optStr(30),
+    email: z.string().trim().toLowerCase().email().max(160).optional(), instagramHandle: optStr(80), country: optStr(80), city: optStr(80),
+    gender: patientInput.shape.gender, preferredLanguage: optStr(40), notes: optStr(2000),
+  }).strict().refine(({ patient: _, ...fields }) => Object.values(fields).some((v) => v != null), "Give at least one detail to change"),
   update_followup: z.object({
     followUp: str(60), action: z.enum(["complete", "cancel", "reschedule"]),
     dueAt: z.string().trim().refine((v) => !Number.isNaN(Date.parse(v)), "dueAt must be an ISO 8601 date-time").optional(),
@@ -337,7 +366,7 @@ const INPUTS = {
 } as const;
 
 type ToolName = keyof typeof INPUTS;
-const WRITE_TOOLS = new Set<ToolName>(["create_lead", "change_lead_status", "assign_lead", "add_note", "schedule_followup", "send_message", "update_lead", "update_followup", "create_template", "update_template"]);
+const WRITE_TOOLS = new Set<ToolName>(["create_lead", "change_lead_status", "assign_lead", "add_note", "schedule_followup", "send_message", "update_lead", "update_patient", "update_followup", "create_template", "update_template"]);
 
 const PERMISSION: Partial<Record<ToolName, (u: AuthUser) => boolean>> = {
   create_lead: (u) => can(u, "leads.create"),
@@ -347,6 +376,7 @@ const PERMISSION: Partial<Record<ToolName, (u: AuthUser) => boolean>> = {
   schedule_followup: (u) => can(u, "followups.manage"),
   send_message: (u) => can(u, "inbox.reply"),
   update_lead: (u) => can(u, "leads.update"),
+  update_patient: (u) => can(u, "patients.write"),
   update_followup: (u) => can(u, "followups.manage"),
   create_template: (u) => can(u, "templates.manage"),
   update_template: (u) => can(u, "templates.manage"),
@@ -401,8 +431,29 @@ async function findLeads(user: AuthUser, refs: string[]) {
   return rows;
 }
 
-const leadNames = (leads: { code: string; patient: { fullName: string } }[]) =>
-  leads.slice(0, 10).map((l) => `${l.code} ${l.patient.fullName}`).join(", ") + (leads.length > 10 ? ` and ${leads.length - 10} more` : "");
+type Person = { fullName: string; phone?: string | null; whatsappNumber?: string | null; email?: string | null };
+/** Who a change is about, on every confirmation card: a name alone does not tell two patients apart. */
+const contactOf = (p: Person) => [p.phone ?? p.whatsappNumber ?? "no phone", p.email].filter(Boolean).join(", ");
+const leadWho = (l: { code: string; patient: Person }) => `${l.code} ${l.patient.fullName} (${contactOf(l.patient)})`;
+
+/** The patient a change is for, by id, patient code or the code of one of their leads. */
+async function findPatient(user: AuthUser, ref: string) {
+  const byCode = { equals: ref, mode: "insensitive" as const };
+  const p = await prisma.patient.findFirst({
+    where: { AND: [patientScope(user), { OR: [{ id: ref }, { code: byCode }, { leads: { some: { ...leadScope(user), OR: [{ id: ref }, { code: byCode }] } } }] }] },
+  });
+  if (!p) throw new ToolInputError(`No patient "${ref}" that you can access. Use search_leads to find the patient.`);
+  const lead = await prisma.lead.findFirst({ where: { patientId: p.id, ...leadScope(user) }, orderBy: { createdAt: "desc" }, select: { code: true } });
+  return { patient: p, leadCode: lead?.code ?? null };
+}
+
+const PATIENT_LABEL = {
+  fullName: "Name", phone: "Phone", whatsappNumber: "WhatsApp", email: "Email", instagramHandle: "Instagram", country: "Country", city: "City",
+  gender: "Gender", preferredLanguage: "Language", notes: "Notes",
+} as const;
+
+const leadNames = (leads: { code: string; patient: Person }[]) =>
+  leads.slice(0, 10).map(leadWho).join(", ") + (leads.length > 10 ? ` and ${leads.length - 10} more` : "");
 
 /** Why a lead's patient cannot get a message on this channel, or null when they can. */
 async function unreachable(lead: { id: string; patientId: string; patient: { messagingConsent: MessagingConsent; email: string | null; phone: string | null; whatsappNumber: string | null } }, channel: SendChannel) {
@@ -437,7 +488,7 @@ function parseSendTimes(values: string[]): (Date | null)[] {
 async function findFollowUp(user: AuthUser, id: string) {
   const fu = await prisma.followUp.findFirst({
     where: { id: id.trim(), lead: leadScope(user) },
-    include: { lead: { select: { id: true, code: true, ownerId: true, patient: { select: { fullName: true } } } } },
+    include: { lead: { select: { id: true, code: true, ownerId: true, patient: { select: { fullName: true, phone: true, whatsappNumber: true, email: true } } } } },
   });
   if (!fu) throw new ToolInputError(`No follow-up "${id}" that you can access. Use get_lead or list_followups to find its id.`);
   if (fu.status !== "PENDING") throw new ToolInputError("This follow-up is already closed");
@@ -519,16 +570,22 @@ async function runRead(user: AuthUser, name: ToolName, input: Record<string, unk
       if (q.unassigned) and.push({ ownerId: null });
       if (q.createdWithinDays) and.push({ createdAt: { gte: new Date(Date.now() - q.createdWithinDays * 86_400_000) } });
       const where = { AND: and };
-      const [total, rows] = await Promise.all([
+      const mine = leadScope(user);
+      const [total, patients, rows] = await Promise.all([
         prisma.lead.count({ where }),
+        prisma.patient.count({ where: { leads: { some: where } } }),
         prisma.lead.findMany({
           where, take: q.limit ?? 10, orderBy: { lastActivityAt: "desc" },
-          include: { patient: { select: { fullName: true, country: true } }, owner: { select: { name: true } }, treatment: { select: { name: true } } },
+          include: { patient: { select: { id: true, fullName: true, country: true, city: true, phone: true, whatsappNumber: true, email: true, _count: { select: { leads: { where: mine } } }, leads: { where: mine, orderBy: { createdAt: "desc" }, take: 1, select: { code: true } } } }, owner: { select: { name: true } }, treatment: { select: { name: true } } },
         }),
       ]);
       return {
         total,
-        leads: rows.map((l) => ({ ...leadLine(l), channel: l.channel, owner: l.owner?.name ?? "Unassigned", treatment: l.treatment?.name ?? null, priority: l.priority, nextFollowUp: fmt(l.nextFollowUpAt), created: fmt(l.createdAt) })),
+        differentPatients: patients,
+        ...(q.query && patients > 1 ? { note: `${patients} different patients match. Unless the user gave a phone, email or code, list them and ask which person is meant before changing or sending anything.` } : {}),
+        leads: rows.map((l) => ({ ...leadLine(l), patientId: l.patient.id, city: l.patient.city,
+          ...(can(user, "patients.read") ? { phone: l.patient.phone ?? l.patient.whatsappNumber, email: l.patient.email } : {}),
+          latestLead: l.patient.leads[0]?.code ?? l.code, patientLeads: l.patient._count.leads, channel: l.channel, owner: l.owner?.name ?? "Unassigned", treatment: l.treatment?.name ?? null, priority: l.priority, nextFollowUp: fmt(l.nextFollowUpAt), created: fmt(l.createdAt) })),
       };
     }
     case "get_lead": {
@@ -545,7 +602,7 @@ async function runRead(user: AuthUser, name: ToolName, input: Record<string, unk
         ? { phone: l.patient.phone, whatsapp: l.patient.whatsappNumber, email: l.patient.email, instagram: l.patient.instagramHandle }
         : undefined;
       return {
-        ...leadLine(l), channel: l.channel, priority: l.priority, owner: l.owner?.name ?? "Unassigned", treatment: l.treatment?.name ?? null,
+        ...leadLine(l), patientId: l.patientId, channel: l.channel, priority: l.priority, owner: l.owner?.name ?? "Unassigned", treatment: l.treatment?.name ?? null,
         city: l.patient.city, language: l.patient.preferredLanguage, contact, enquiry: l.enquiry, notes: l.notes,
         estimatedValueInr: l.estimatedValueInr ? Number(l.estimatedValueInr) : null,
         created: fmt(l.createdAt), lastActivity: fmt(l.lastActivityAt),
@@ -625,18 +682,18 @@ async function describeWrite(user: AuthUser, name: ToolName, raw: Record<string,
       const l = await findLead(user, q.lead);
       if (l.status === q.status) throw new ToolInputError(`${l.code} is already ${STATUS_LABEL[q.status]}`);
       if (q.status === "DROPPED" && !q.lostReason && !q.note) throw new ToolInputError("Dropping a lead needs a reason. Ask the user why.");
-      return { input: { ...q, lead: l.id }, summary: `${l.code} ${l.patient.fullName}: status ${STATUS_LABEL[l.status]} → ${STATUS_LABEL[q.status]}${q.lostReason ? `\nReason: ${q.lostReason}` : ""}${q.note ? `\nNote: ${q.note}` : ""}` };
+      return { input: { ...q, lead: l.id }, summary: `${leadWho(l)}: status ${STATUS_LABEL[l.status]} → ${STATUS_LABEL[q.status]}${q.lostReason ? `\nReason: ${q.lostReason}` : ""}${q.note ? `\nNote: ${q.note}` : ""}` };
     }
     case "assign_lead": {
       const q = INPUTS.assign_lead.parse(raw);
       const l = await findLead(user, q.lead);
       const owner = q.owner.toLowerCase() === "unassigned" ? null : await findUser(q.owner);
-      return { input: { lead: l.id, owner: owner?.id ?? null }, summary: `${l.code} ${l.patient.fullName}: assign to ${owner?.name ?? "nobody (unassigned)"} (now ${l.owner?.name ?? "unassigned"})` };
+      return { input: { lead: l.id, owner: owner?.id ?? null }, summary: `${leadWho(l)}: assign to ${owner?.name ?? "nobody (unassigned)"} (now ${l.owner?.name ?? "unassigned"})` };
     }
     case "add_note": {
       const q = INPUTS.add_note.parse(raw);
       const l = await findLead(user, q.lead);
-      return { input: { lead: l.id, note: q.note }, summary: `Add note to ${l.code} ${l.patient.fullName}:\n${q.note}` };
+      return { input: { lead: l.id, note: q.note }, summary: `Add note to ${leadWho(l)}:\n${q.note}` };
     }
     case "schedule_followup": {
       const q = INPUTS.schedule_followup.parse(raw);
@@ -644,7 +701,7 @@ async function describeWrite(user: AuthUser, name: ToolName, raw: Record<string,
       const due = new Date(q.dueAt);
       if (due.getTime() < Date.now() - 5 * 60_000) throw new ToolInputError("That time is in the past. Ask the user for a future time.");
       if (due.getTime() > Date.now() + 366 * 86_400_000) throw new ToolInputError("That date is more than a year away.");
-      const who = leads.length === 1 ? `${leads[0].code} ${leads[0].patient.fullName}` : `${leads.length} leads: ${leadNames(leads)}`;
+      const who = leads.length === 1 ? leadWho(leads[0]) : `${leads.length} leads: ${leadNames(leads)}`;
       return {
         input: { ...q, lead: undefined, leads: leads.map((l) => l.id), dueAt: due.toISOString() },
         summary: `${q.title ?? `${q.type.replace("_", " ").toLowerCase()} follow-up`} for ${who}\nDue: ${fmt(due)} IST${q.priority ? ` · ${q.priority}` : ""}${q.notes ? `\nNotes: ${q.notes}` : ""}`,
@@ -667,7 +724,7 @@ async function describeWrite(user: AuthUser, name: ToolName, raw: Record<string,
       if (!ok.length) throw new ToolInputError(`None of these leads can get a ${label} message: ${skipped.join("; ")}`);
       if (times[0] === null && ok.length > MAX_SEND_NOW) throw new ToolInputError(`At most ${MAX_SEND_NOW} leads can be messaged "now" in one go; this is ${ok.length}. Split them into smaller groups.`);
       if (ok.length * times.length > 100) throw new ToolInputError("That is more than 100 messages in one go. Use fewer leads or times.");
-      const who = ok.length === 1 ? `${ok[0].code} ${ok[0].patient.fullName}` : `${ok.length} leads: ${leadNames(ok)}`;
+      const who = ok.length === 1 ? leadWho(ok[0]) : `${ok.length} leads: ${leadNames(ok)}`;
       const when = times.map((t) => (t ? `${fmt(t)} IST` : "now")).join(", ");
       const tpl = q.template ? await findTemplate(q.template, q.channel) : null;
       const files = q.attachments?.length ? await ownFiles(user, q.attachments) : [];
@@ -692,19 +749,27 @@ async function describeWrite(user: AuthUser, name: ToolName, raw: Record<string,
         t && `Treatment: ${l.treatment?.name ?? "none"} → ${t.name}`,
         q.enquiry && `Enquiry: ${q.enquiry}`,
         q.estimatedValueInr !== undefined && `Estimated value: ₹${q.estimatedValueInr.toLocaleString("en-IN")}`,
-        q.phone && `Phone: ${l.patient.phone ?? "none"} → ${q.phone}`,
-        q.whatsappNumber && `WhatsApp: ${l.patient.whatsappNumber ?? "none"} → ${q.whatsappNumber}`,
-        q.email && `Email: ${l.patient.email ?? "none"} → ${q.email}`,
-        q.country && `Country: ${l.patient.country ?? "none"} → ${q.country}`,
-        q.city && `City: ${l.patient.city ?? "none"} → ${q.city}`,
       ].filter(Boolean);
       if (!changes.length) throw new ToolInputError("Nothing to change. Say which field to update.");
-      return { input: { ...q, lead: l.id, treatment: t?.id }, summary: `Update ${l.code} ${l.patient.fullName}:\n- ${changes.join("\n- ")}` };
+      return { input: { ...q, lead: l.id, treatment: t?.id }, summary: `Update ${leadWho(l)}:\n- ${changes.join("\n- ")}` };
+    }
+    case "update_patient": {
+      const { patient: ref, ...q } = INPUTS.update_patient.parse(raw);
+      const { patient: p, leadCode } = await findPatient(user, ref);
+      const wanted = Object.fromEntries(Object.entries(q).filter(([, v]) => v != null)) as PatientChanges;
+      // Checked now, so a wrong number or one that belongs to someone else never reaches the card.
+      const clean = await checkPatientChanges(user, p, wanted) as Record<string, string | null>;
+      const fields = (Object.keys(PATIENT_LABEL) as (keyof typeof PATIENT_LABEL)[]).filter((k) => clean[k] !== undefined && clean[k] !== p[k]);
+      if (!fields.length) throw new ToolInputError(`Nothing to change: ${p.fullName}'s record already has these details.`);
+      return {
+        input: { patient: p.id, ...Object.fromEntries(fields.map((k) => [k, clean[k]])) },
+        summary: `Update patient ${p.fullName} (${[contactOf(p), leadCode ?? p.code].join(", ")}):\n- ${fields.map((k) => `${PATIENT_LABEL[k]}: ${p[k] ?? "none"} → ${clean[k]}`).join("\n- ")}`,
+      };
     }
     case "update_followup": {
       const q = INPUTS.update_followup.parse(raw);
       const fu = await findFollowUp(user, q.followUp);
-      const what = `${fu.title ?? `${fu.type.replace("_", " ").toLowerCase()} follow-up`} for ${fu.lead.code} ${fu.lead.patient.fullName} (due ${fmt(fu.dueAt)} IST)`;
+      const what = `${fu.title ?? `${fu.type.replace("_", " ").toLowerCase()} follow-up`} for ${leadWho(fu.lead)} (due ${fmt(fu.dueAt)} IST)`;
       if (q.action === "reschedule") {
         if (!q.dueAt) throw new ToolInputError("Rescheduling needs the new time (dueAt)");
         const due = new Date(q.dueAt);
@@ -858,7 +923,8 @@ async function runWrite(user: AuthUser, name: ToolName, input: Record<string, un
       return { id: t.id, name: describeTemplate(t).title, version: t.currentVersion, active: t.active, link: "/ai-templates" };
     }
     case "update_lead": {
-      const q = input as z.infer<typeof INPUTS.update_lead>;
+      // Proposals saved before update_patient existed can still carry contact details.
+      const q = input as z.infer<typeof INPUTS.update_lead> & { phone?: string; whatsappNumber?: string; email?: string; country?: string; city?: string };
       const patient = Object.fromEntries(Object.entries({ phone: q.phone, whatsappNumber: q.whatsappNumber, email: q.email, country: q.country, city: q.city }).filter(([, v]) => v !== undefined));
       const l = await updateLead(user, q.lead, {
         ...(Object.keys(patient).length ? { patient } : {}),
@@ -868,6 +934,13 @@ async function runWrite(user: AuthUser, name: ToolName, input: Record<string, un
         ...(q.estimatedValueInr !== undefined ? { estimatedValueInr: q.estimatedValueInr } : {}),
       });
       return { id: l.id, code: l.code, link: `/leads/${l.id}` };
+    }
+    case "update_patient": {
+      const { patient, ...changes } = input as PatientChanges & { patient: string };
+      const p = await updatePatient(user, patient, changes);
+      const lead = await prisma.lead.findFirst({ where: { patientId: p.id, ...leadScope(user) }, orderBy: { createdAt: "desc" }, select: { id: true, ownerId: true, code: true } });
+      if (lead) realtime.leadEvent("lead:updated", { id: lead.id, ownerId: lead.ownerId });
+      return { patientId: p.id, code: p.code, name: p.fullName, changed: Object.keys(changes), ...(lead ? { link: `/leads/${lead.id}` } : {}) };
     }
     case "update_followup": {
       const q = input as { followUp: string; action: "complete" | "cancel" | "reschedule"; dueAt?: string; outcome?: string };
@@ -900,12 +973,20 @@ const errorText = (e: unknown) =>
     : e instanceof ToolInputError || e instanceof ApiError ? e.message
       : "The action failed because of a server error";
 
+/** The reason stays out of the log when it may name a patient; unexpected errors are logged in full. */
+function logToolFailure(name: string, e: unknown) {
+  if (e instanceof z.ZodError) logger.warn(`assistant: ${name} rejected (invalid input)`);
+  else if (e instanceof ToolInputError) logger.warn(`assistant: ${name} rejected (not found or not allowed)`);
+  else if (e instanceof ApiError) logger.warn(`assistant: ${name} failed (HTTP ${e.status} ${e.code})`);
+  else logger.warn({ err: e }, `assistant: ${name} failed (server error)`);
+}
+
 const actionResult = (toolUseId: string, payload: Record<string, unknown>, isError = false): ToolResult =>
   ({ type: "tool_result", tool_use_id: toolUseId, content: JSON.stringify(payload), ...(isError ? { is_error: true } : {}) });
 
 function contextBlock(user: AuthUser): Block {
   const now = new Intl.DateTimeFormat("en-IN", { timeZone: TZ, dateStyle: "full", timeStyle: "short" }).format(new Date());
-  return { type: "text", text: `${CONTEXT_TAG}Current time: ${now} IST. User: ${user.name} (${user.roleName}).${can(user, "leads.read.all") ? "" : " This user can only see leads they own."}</crm-context>` };
+  return { type: "text", text: `${CONTEXT_TAG}Current time: ${now} IST. User: ${user.name} (${user.roleName}).${can(user, "leads.read.all") ? "" : " This user can only see leads they own."} ${SAME_NAME_RULE.replace("do NOT call this tool", "do NOT propose a change or message")}</crm-context>` };
 }
 
 type ChatRow = { id: string; userId: string; messages: Prisma.JsonValue; pending: Prisma.JsonValue; inputTokens: number; outputTokens: number; costUsd: Prisma.Decimal; title: string | null };
@@ -961,9 +1042,11 @@ async function advance(user: AuthUser, chat: ChatRow, messages: Param[]) {
 
   for (let step = 0; step < MAX_STEPS; step++) {
     let result;
+    const started = Date.now();
     try {
-      result = await callClaude({ feature: "crm_assistant", growing: true, model: models.reply, system: `${SYSTEM}\n\nCurrent user: ${user.name}, role ${user.roleName}.`, messages: await withFiles(user.id, messages, fileCache), tools: TOOLS, effort: "low", maxTokens: 3000 });
+      result = await callClaude({ deadlineMs: STEP_DEADLINE_MS, feature: "crm_assistant", growing: true, model: models.reply, system: `${SYSTEM}\n\nCurrent user: ${user.name}, role ${user.roleName}.`, messages: await withFiles(user.id, messages, fileCache), tools: TOOLS, effort: "low", maxTokens: 3000 });
     } catch (e) {
+      logger.warn(`assistant: step ${step + 1} failed after ${Date.now() - started}ms (${(e as Error).name})`);
       if (e instanceof ApiError) throw e;
       if (e instanceof AiRefusalError) throw ApiError.badRequest("The assistant could not help with this request. Try rephrasing it.");
       throw new ApiError(502, describeAiError(e), "AI_ERROR");
@@ -972,6 +1055,7 @@ async function advance(user: AuthUser, chat: ChatRow, messages: Param[]) {
     totals.output += result.usage.outputTokens;
     totals.cost += result.usage.costUsd;
     const { response } = result;
+    logger.info(`assistant: step ${step + 1} done (${Date.now() - started}ms, stop=${response.stop_reason}, in=${result.usage.inputTokens}, out=${result.usage.outputTokens})`);
     // The assistant turn is stored unchanged (thinking blocks included), as the API requires on the next request.
     messages.push({ role: "assistant", content: response.content as unknown as Block[] });
 
@@ -990,6 +1074,7 @@ async function advance(user: AuthUser, chat: ChatRow, messages: Param[]) {
           const d = await describeWrite(user, name, input);
           pending = { toolUseId: use.id, name, input: d.input, summary: d.summary, otherResults: [] };
         } catch (e) {
+          logToolFailure(name, e);
           results.push(actionResult(use.id, { error: errorText(e) }, true));
         }
         continue;
@@ -997,6 +1082,7 @@ async function advance(user: AuthUser, chat: ChatRow, messages: Param[]) {
       try {
         results.push(actionResult(use.id, { data: await runRead(user, name, input, { chatId: chat.id }) }));
       } catch (e) {
+        logToolFailure(name, e);
         results.push(actionResult(use.id, { error: errorText(e) }, true));
       }
     }

@@ -6,6 +6,8 @@ Everything is managed in **Automations** in the sidebar. You need the `automatio
 
 ## Safety rules (apply to every automation)
 
+- **Company layout on every email.** Emails to patients and hospitals carry the logo, a footer with the details from **Automations › Settings › Email design**, and, where it applies, a summary box, button and list of attached files. Replies in a running conversation use a light version with a small signature. The logo files are `backend/assets/email-logo.png` and `email-icon.png`; restart the server after replacing them. Staff reports keep their own layout.
+- **CRM Assistant and patient details.** The assistant can add or correct a patient's phone, email, name, city and similar details (`update_patient`, permission `patients.write`). Every change waits for Confirm on a card that shows the name and phone. When several patients share a name, it is told to list them and ask which one.
 - **One switch for everything.** **Settings › AI Assistant** holds *Pause all*, *Dry run* and the patient send window. Pausing there stops every automated message, including automations. *Automations › Settings › General* has a second switch that only turns automations off.
 - **Dry run.** While dry run is on, every automated message is written to the activity log and the lead timeline as "recorded in dry-run (not sent)". Nothing reaches a patient. Use it to check wording before going live.
 - **Consent.**

@@ -19,6 +19,8 @@ COPY --from=build --chown=node:node /app/prisma ./prisma
 # Source is needed only by the seed script (npm run db:seed).
 COPY --from=build --chown=node:node /app/src ./src
 COPY --from=build --chown=node:node /app/scripts ./scripts
+# Logo shown inside emails.
+COPY --chown=node:node assets ./assets
 COPY --chown=node:node package.json ./
 USER node
 EXPOSE 4000

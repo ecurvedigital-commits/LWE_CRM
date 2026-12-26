@@ -391,7 +391,8 @@ export async function deliverHospitalRequest(id: string, actor: Pick<AuthUser, "
   const conv = await prisma.conversation.create({
     data: { channel: "GMAIL", externalThreadId: `new:${r.toEmail}:hr:${r.id}:${crypto.randomBytes(3).toString("hex")}`, contactName: r.hospital.name, contactHandle: r.toEmail, subject: r.subject, assignedToId: r.requestedById ?? actor.id, status: "RESOLVED" },
   });
-  const msg = await sendViaChannel(actor, conv.id, r.body, files.length ? files : undefined, files.length ? docs.map((d) => ({ name: d.fileName, mimeType: d.mimeType, documentId: d.id })) as Prisma.InputJsonValue : undefined, { to: r.toEmail, subject: r.subject });
+  const sender = await prisma.user.findUnique({ where: { id: r.requestedById ?? actor.id }, select: { name: true } });
+  const msg = await sendViaChannel(actor, conv.id, r.body, files.length ? files : undefined, files.length ? docs.map((d) => ({ name: d.fileName, mimeType: d.mimeType, documentId: d.id })) as Prisma.InputJsonValue : undefined, { to: r.toEmail, subject: r.subject, ...(sender ? { blocks: { footerNote: `Prepared by ${sender.name}` } } : {}) });
   if (msg.status === "FAILED") {
     await prisma.hospitalRequest.update({ where: { id }, data: { status: "FAILED", error: (msg.errorMessage ?? "Send failed").slice(0, 500), conversationId: conv.id } });
     throw new ApiError(502, `The email to ${r.hospital.name} failed: ${msg.errorMessage ?? "unknown error"}`, "SEND_FAILED");

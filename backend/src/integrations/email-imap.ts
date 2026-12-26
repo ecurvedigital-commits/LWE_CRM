@@ -1,7 +1,7 @@
 import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser, type AddressObject } from "mailparser";
 import nodemailer from "nodemailer";
-import type { Credentials, InboundMessage, OutboundAttachment, OutboundTarget } from "./types.js";
+import { BRAND_LOGO_NAME, type Credentials, type InboundMessage, type OutboundAttachment, type OutboundTarget } from "./types.js";
 import { textToEmailHtml } from "./email-content.js";
 import { automatedReason, formVisitor, isStaffMailSubject } from "./email-filter.js";
 import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
@@ -103,7 +103,7 @@ function toInbound(c: Credentials, parsed: Parsed, msg: FetchMessageObject, hist
   const messageId = parsed.messageId || (msg.emailId ? `gm-${hex(msg.emailId)}` : `uid-${msg.uid}`);
   const references = ([] as string[]).concat(parsed.references ?? []);
   const threadId = hex(msg.threadId) ?? references[0] ?? parsed.inReplyTo ?? messageId;
-  const attachments = (parsed.attachments ?? []).filter((a) => a.contentDisposition !== "inline").map((a) => ({ name: a.filename ?? "attachment", mimeType: a.contentType }));
+  const attachments = (parsed.attachments ?? []).filter((a) => a.contentDisposition !== "inline" && a.filename !== BRAND_LOGO_NAME).map((a) => ({ name: a.filename ?? "attachment", mimeType: a.contentType }));
   const body = textOf(parsed).slice(0, 20000);
   return {
     channel: "GMAIL",
@@ -218,7 +218,10 @@ export async function sendSmtp(c: Credentials, to: OutboundTarget, body: string,
   const info = await smtpTransport(c).sendMail({
     from: c.address!, to: to.contactHandle, subject, text: body, html: to.html ?? textToEmailHtml(body),
     ...(replyTo ? { inReplyTo: replyTo, references: [replyTo] } : {}),
-    attachments: files.map((f) => ({ filename: f.name, path: f.path, contentType: f.mimeType })),
+    attachments: [
+      ...files.map((f) => ({ filename: f.name, path: f.path, contentType: f.mimeType })),
+      ...(to.inlineImages ?? []).map((i) => ({ filename: i.filename, content: i.content, cid: i.cid, contentType: i.contentType, contentDisposition: "inline" as const })),
+    ],
   });
   return { externalId: info.messageId };
 }

@@ -1,6 +1,8 @@
 import type { Channel, Message } from "@prisma/client";
 import { prisma } from "../../config/prisma.js";
+import { emailBlocksFor } from "../../integrations/branded-email.js";
 import type { OutboundAttachment } from "../../integrations/types.js";
+import { languageCode } from "../../utils/language.js";
 import { nextSendTime, patientTimeZone } from "../../utils/timezone.js";
 import { automationState } from "../ai-settings.service.js";
 import type { SendPurpose } from "../consent.service.js";
@@ -162,7 +164,9 @@ export async function sendAutomated(req: SendRequest): Promise<SendResult> {
   } else {
     const conv = await conversationForLead(lead, chosen.channel, lead.ownerId);
     // Files go only where the channel supports them (WhatsApp, email); elsewhere the text is sent without them.
-    msg = await sendViaChannel(null, conv.id, chosen.text, ["WHATSAPP", "GMAIL"].includes(chosen.channel) ? req.attachments : undefined);
+    msg = await sendViaChannel(null, conv.id, chosen.text, ["WHATSAPP", "GMAIL"].includes(chosen.channel) ? req.attachments : undefined, undefined, {
+      blocks: emailBlocksFor(req.key, req.vars, { leadCode: lead.code, treatment: lead.treatment?.name, english: !chosen.picked || languageCode(chosen.picked.template.language) === "en" }),
+    });
     if (msg.status !== "FAILED") {
       await prisma.message.update({ where: { id: msg.id }, data: { automationSource: source } });
       await prisma.conversation.update({ where: { id: conv.id }, data: { lastMessageAt: new Date(), lastMessagePreview: chosen.text.slice(0, 160) } });

@@ -62,6 +62,7 @@ export function describeAiError(e: unknown): string {
   if (e instanceof Anthropic.PermissionDeniedError) return "This Claude API key is not allowed to use the selected model (403).";
   if (e instanceof Anthropic.NotFoundError) return `Model not found (404): check the model names in Settings › AI Assistant. ${e.message}`;
   if (e instanceof Anthropic.RateLimitError) return "Claude API rate limit reached (429). Try again shortly.";
+  if (e instanceof Anthropic.APIUserAbortError) return "Claude took too long to answer. Please try again.";
   if (e instanceof Anthropic.APIConnectionError) return "Cannot reach the Claude API (network error or timeout).";
   if (e instanceof Anthropic.APIError) return `Claude API error ${e.status ?? ""}: ${e.message}`.trim();
   return e instanceof Error ? e.message : "Unknown error";
@@ -129,6 +130,8 @@ export type ClaudeCall = {
   systemTtl?: "1h";
   /** A conversation that is sent again and again with new turns at the end: caches the turns already sent. */
   growing?: boolean;
+  /** Longest wait for this call in total, retries included. */
+  deadlineMs?: number;
   /**
    * The same request always deserves the same answer: keep it in Redis (encrypted) and reuse it. Receives the answer
    * and says whether it is usable, so a bad one is never kept.
@@ -166,7 +169,7 @@ export async function callClaude(call: ClaudeCall): Promise<{ response: Anthropi
     ...(call.tools ? { tools: call.tools } : {}),
     ...(Object.keys(outputConfig).length ? { output_config: outputConfig } : {}),
     ...(FALLBACK_MODELS.has(call.model) ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
-  });
+  }, call.deadlineMs ? { signal: AbortSignal.timeout(call.deadlineMs) } : undefined);
   const u = response.usage;
   const model = response.model ?? call.model;
   const cachedTokens = u.cache_read_input_tokens ?? 0;

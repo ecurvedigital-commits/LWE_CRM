@@ -104,6 +104,19 @@ export const automationConfigSchema = z.object({
     postDischargeDays: positiveDays.default([1, 7, 30]),
   }).default({}),
   hospitalRequests: z.object({ enabled: z.boolean().default(true), requireApproval: z.boolean().default(true) }).default({}),
+  /** Shown in the header and footer of emails to patients. Empty lines are left out. */
+  brand: z.object({
+    name: z.string().trim().max(120).default(""),
+    phone: z.string().trim().max(40).default(""),
+    /** Number with country code, or a link. */
+    whatsapp: z.string().trim().max(200).default(""),
+    email: z.string().trim().toLowerCase().email().or(z.literal("")).default(""),
+    website: z.string().trim().max(200).default(""),
+    address: z.string().trim().max(400).default(""),
+    supportHours: z.string().trim().max(120).default(""),
+    /** Only used when backend/assets/email-logo.png is missing. */
+    logoUrl: z.string().trim().max(500).regex(/^(https:\/\/\S+)?$/i, "Use a link that starts with https://").default(""),
+  }).default({}),
   accounts: z.object({
     reminderDaysBefore: positiveDays.default([7, 3, 1]),
     autoReceipt: z.boolean().default(true),

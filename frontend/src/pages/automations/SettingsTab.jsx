@@ -77,6 +77,15 @@ const SECTIONS = [
     { path: "hospitalRequests.enabled", type: "toggle", label: "Prepare requests to hospitals" },
     { path: "hospitalRequests.requireApproval", type: "toggle", label: "A person approves each hospital request before it is sent" },
   ] },
+  { key: "brand", title: "Email design", subtitle: "Shown with the logo in every email to patients and hospitals. Empty lines are left out.", fields: [
+    { path: "brand.name", type: "text", label: "Company name in emails", hint: "Empty: the company legal name under Payments" },
+    { path: "brand.phone", type: "text", label: "Phone" },
+    { path: "brand.whatsapp", type: "text", label: "WhatsApp number", hint: "With country code, for example +91 98765 43210" },
+    { path: "brand.email", type: "text", label: "Support email", hint: "Empty: the connected Gmail address" },
+    { path: "brand.website", type: "text", label: "Website" },
+    { path: "brand.supportHours", type: "text", label: "Support hours", hint: "For example Mon–Sat, 9:30 am – 7 pm (IST)" },
+    { path: "brand.address", type: "textarea", label: "Address", hint: "Empty: the company address under Payments" },
+  ] },
   { key: "accounts", title: "Payments", subtitle: "Tax details come from your accounts team. Nothing is assumed.", fields: [
     { path: "accounts.reminderDaysBefore", type: "numbers", label: "Payment reminders (days before due)" },
     { path: "accounts.autoReceipt", type: "toggle", label: "Send a receipt when a payment is recorded" },

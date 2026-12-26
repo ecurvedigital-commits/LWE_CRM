@@ -1,6 +1,6 @@
 import nodemailer from "nodemailer";
 import { providerFetch } from "./http.js";
-import type { ChannelAdapter, Credentials, InboundMessage, OutboundAttachment } from "./types.js";
+import { BRAND_LOGO_NAME, type ChannelAdapter, type Credentials, type InboundMessage, type OutboundAttachment } from "./types.js";
 import { automatedReason, formVisitor } from "./email-filter.js";
 import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
 import { textToEmailHtml } from "./email-content.js";
@@ -33,7 +33,7 @@ function textBody(part: any): string {
 
 function attachments(part: any, messageId: string): NonNullable<InboundMessage["attachments"]> {
   const found: NonNullable<InboundMessage["attachments"]> = [];
-  if (part?.body?.attachmentId && part.filename) {
+  if (part?.body?.attachmentId && part.filename && part.filename !== BRAND_LOGO_NAME) {
     found.push({
       name: part.filename,
       mimeType: part.mimeType,
@@ -224,7 +224,10 @@ export const gmailAdapter: ChannelAdapter = {
     const { message } = await nodemailer.createTransport({ streamTransport: true, buffer: true, newline: "windows" }).sendMail({
       ...(c.address ? { from: c.address } : {}), to: recipient, subject: safeSubject, text: body, html: to.html ?? textToEmailHtml(body),
       ...(inReplyTo ? { inReplyTo, references: [inReplyTo] } : {}),
-      attachments: (files ?? []).map((f) => ({ filename: safeFilename(f.name), path: f.path, contentType: f.mimeType })),
+      attachments: [
+        ...(files ?? []).map((f) => ({ filename: safeFilename(f.name), path: f.path, contentType: f.mimeType })),
+        ...(to.inlineImages ?? []).map((i) => ({ filename: i.filename, content: i.content, cid: i.cid, contentType: i.contentType, contentDisposition: "inline" as const })),
+      ],
     });
     const r = await gapi("messages/send", token, { method: "POST", body: JSON.stringify({ raw: (message as Buffer).toString("base64url"), ...(to.threadId.startsWith("new:") ? {} : { threadId: to.threadId }) }) }, { retries: 0 });
     return { externalId: r.id };
