@@ -268,14 +268,34 @@ export async function emailFile(req: Request, res: Response) {
   sendAttachment(res, file.bytes, file.name, file.mimeType);
 }
 
-/** Fills in a message whose content WhatsApp withheld. Messages that arrived with their content cannot be changed. */
+/** Fills in a message whose content WhatsApp withheld, with its text, its file or both. Messages that arrived with their content cannot be changed. */
 export async function fillMessageContent(req: Request, res: Response) {
+  const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+  try {
+    await fillContent(req, res, files);
+  } catch (e) {
+    files.forEach((f) => removeFile(f.filename));
+    throw e;
+  }
+}
+
+async function fillContent(req: Request, res: Response, files: Express.Multer.File[]) {
   const conv = await getConversation(req.user!, req.params.id as string);
-  const { body } = res.locals.body as { body: string };
+  const text = (res.locals.body as { body: string }).body;
+  if (!text && !files.length) throw new ApiError(422, "Type the message or add its file", "VALIDATION_ERROR");
   const m = await prisma.message.findFirst({ where: { id: req.params.messageId as string, conversationId: conv.id } });
   if (!m) throw ApiError.notFound("Message");
   if (!WITHHELD_MESSAGE.test(m.body)) throw ApiError.badRequest("Only a message WhatsApp did not share can be filled in");
-  const updated = await prisma.message.update({ where: { id: m.id }, data: { body }, include: { senderUser: { select: { id: true, name: true } } } });
+  let attachments: Prisma.InputJsonValue | undefined;
+  if (files.length) {
+    if (!conv.patientId) throw ApiError.badRequest("Link this conversation to a patient before attaching files");
+    if (!can(req.user, "documents.write")) throw ApiError.forbidden("You cannot upload documents");
+    const docs = await storeUploadedFiles(files, { patientId: conv.patientId, leadId: conv.leadId, type: "OTHER", userId: req.user!.id });
+    attachments = docs.map((d) => ({ name: d.fileName, mimeType: d.mimeType, size: d.sizeBytes, documentId: d.id }));
+  }
+  const mime = files[0]?.mimetype ?? "";
+  const body = text || `[${/^(image|video|audio)\//.exec(mime)?.[1] ?? "document"}]`;
+  const updated = await prisma.message.update({ where: { id: m.id }, data: { body, ...(attachments ? { attachments, kind: "MEDIA" } : {}) }, include: { senderUser: { select: { id: true, name: true } } } });
   if (conv.lastMessagePreview === m.body.slice(0, 160)) await prisma.conversation.update({ where: { id: conv.id }, data: { lastMessagePreview: body.slice(0, 160) } });
   await audit(req, "conversation.message.fill", "Message", m.id, { conversationId: conv.id });
   realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { messageStatus: true });

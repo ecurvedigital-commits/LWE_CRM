@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ArrowLeft, Bot, Check, CheckCircle2, History, MessageSquarePlus, Paperclip, Send, Trash2, X, XCircle } from "lucide-react";
 import { ACCEPT, DesignCard, PendingFiles, SentFile } from "./copilot/ChatFiles";
 import { ConfirmDialog, cx, Spinner } from "./ui";
@@ -81,6 +81,8 @@ const errorMessage = (e) =>
     : e?.message || "Something went wrong. Try again.";
 
 export default function CopilotChat() {
+  // Over an open conversation the button shrinks to its icon, so it does not cover the reply box.
+  const small = new URLSearchParams(useLocation().search).has("c");
   const { user, can } = useAuth();
   const storeKey = `lwe.copilot.${user?.id}`;
   const [open, setOpen] = useState(false);
@@ -230,8 +232,8 @@ export default function CopilotChat() {
     <>
       {!open && (
         <button onClick={() => setOpen(true)} aria-label="Open CRM Assistant"
-          className="fixed bottom-5 right-5 z-40 flex h-14 items-center gap-2 rounded-full bg-indigo-600 px-5 font-bold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-700">
-          <Bot className="h-5 w-5" /> <span className="hidden sm:inline">Ask CRM</span>
+          className={cx("fixed z-40 flex items-center gap-2 rounded-full bg-indigo-600 font-bold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-700", small ? "bottom-4 right-4 h-11 w-11 justify-center" : "bottom-5 right-5 h-14 px-5")}>
+          <Bot className="h-5 w-5" />{!small && <span className="hidden sm:inline">Ask CRM</span>}
         </button>
       )}
       {open && (

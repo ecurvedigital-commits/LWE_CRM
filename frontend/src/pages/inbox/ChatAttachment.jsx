@@ -13,6 +13,21 @@ const isText = (a) => a.mimeType?.split(";")[0] === "text/plain";
 const LABEL = { image: "Photo", video: "Video", audio: "Voice message", document: "Document", sticker: "Sticker" };
 const label = (a) => LABEL[a.name] ?? a.name ?? "File";
 
+/** What a file is, from its name or else its type: shown on the file card. */
+const KINDS = [
+  ["PDF", "bg-rose-600", /\.pdf$|application\/pdf/i],
+  ["DOC", "bg-blue-600", /\.(docx?|rtf|odt)$|msword|wordprocessingml|\/rtf|opendocument\.text/i],
+  ["XLS", "bg-emerald-600", /\.(xlsx?|csv|ods)$|ms-excel|spreadsheetml|\/csv|opendocument\.spreadsheet/i],
+  ["PPT", "bg-orange-600", /\.pptx?$|powerpoint|presentationml/i],
+  ["ZIP", "bg-amber-600", /\.(zip|rar|7z|tar|gz)$|zip|rar|7z|x-tar/i],
+  ["DICOM", "bg-violet-600", /\.dcm$|dicom/i],
+  ["TXT", "bg-slate-600", /\.(txt|log)$|text\/plain/i],
+  ["IMAGE", "bg-sky-600", /^image\/|\.(heic|heif|tiff?|bmp|svg)$/i],
+  ["VIDEO", "bg-slate-700", /^video\//i],
+  ["AUDIO", "bg-indigo-600", /^audio\//i],
+];
+const kindOf = (a) => KINDS.find(([, , re]) => re.test(a.name ?? "")) ?? KINDS.find(([, , re]) => re.test(a.mimeType ?? "")) ?? ["FILE", "bg-slate-500"];
+
 /** Where the CRM serves this file from (login required), or null when it only has a public link. */
 function protectedPath(a, channel, externalId) {
   if (a.documentId) return `/documents/${a.documentId}/download`;
@@ -103,9 +118,14 @@ export function ChatAttachment({ a, channel, externalId, toast }) {
   if (audio && !broken && (path || a.url)) {
     return <div ref={boxRef} className="mt-1.5">{src ? <audio controls src={src} onError={() => setBroken(true)} className="w-64 max-w-full" /> : <Skeleton className="h-12 w-64 max-w-full rounded-full" />}</div>;
   }
+  if (!path && !a.url) {
+    return <p className="mt-1.5 flex items-center gap-2 rounded-lg bg-black/5 px-2.5 py-2 text-xs"><FileText className="h-5 w-5 shrink-0" /><span className="min-w-0"><b className="block truncate">{label(a)}</b>This file was not shared with the CRM. Open the chat on the phone to see it.</span></p>;
+  }
+  const [kind, tone] = kindOf(a);
   return (
-    <button type="button" onClick={openFile} className="mt-1.5 flex w-full items-center gap-2 rounded-lg bg-black/5 px-2.5 py-2 text-left text-xs font-semibold hover:bg-black/10">
-      <FileText className="h-5 w-5 shrink-0" /><span className="min-w-0 flex-1 truncate">{label(a)}</span>{a.size ? <span className="opacity-70">{fileSize(a.size)}</span> : null}
+    <button type="button" onClick={openFile} className="mt-1.5 flex w-72 max-w-full items-center gap-2.5 rounded-lg bg-black/5 px-2.5 py-2 text-left text-xs font-semibold hover:bg-black/10">
+      <span className={`flex h-9 w-11 shrink-0 items-center justify-center rounded-md text-[10px] font-bold text-white ${tone}`}>{kind}</span>
+      <span className="min-w-0 flex-1"><span className="block truncate">{label(a)}</span>{a.size ? <span className="font-normal opacity-70">{fileSize(a.size)}</span> : null}</span>
       <span className="shrink-0 underline">{path && (isPdf(a) || isText(a)) ? "Open" : "Download"}</span>
     </button>
   );

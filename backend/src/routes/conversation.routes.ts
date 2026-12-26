@@ -19,7 +19,7 @@ conversationRoutes.delete("/:id/messages/failed", requirePermission("inbox.reply
 conversationRoutes.delete("/:id/messages/:messageId", requirePermission("inbox.reply"), c.deleteFailedMessages);
 conversationRoutes.get("/:id/messages/:messageId/email", c.emailOriginal);
 conversationRoutes.get("/:id/messages/:messageId/email/attachments/:index", c.emailFile);
-conversationRoutes.patch("/:id/messages/:messageId/content", requirePermission("inbox.reply"), validate({ body: messageContentSchema }), c.fillMessageContent);
+conversationRoutes.patch("/:id/messages/:messageId/content", requirePermission("inbox.reply"), upload.array("files", 1), validate({ body: messageContentSchema }), c.fillMessageContent);
 conversationRoutes.post("/:id/messages/:messageId/retry", requirePermission("inbox.reply"), c.retryMessage);
 conversationRoutes.post("/:id/calls", requirePermission("inbox.reply"), validate({ params: idParam }), c.call);
 conversationRoutes.post("/:id/calls/:messageId/retry", requirePermission("inbox.reply"), c.retryCall);

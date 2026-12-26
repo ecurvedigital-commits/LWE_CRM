@@ -194,15 +194,21 @@ function ReadWithAi({ m, index, a, toast }) {
   );
 }
 
-/** WhatsApp withheld this message: say why, open the chat in WhatsApp, and let staff type in what it says. */
+/** WhatsApp withheld this message: say why, open the chat in WhatsApp, and let staff add its text or file. */
 function WithheldMessage({ m, phone, canFill, onFilled }) {
   const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
+  const [file, setFile] = useState(null);
   const [saving, setSaving] = useState(false);
+  const fileRef = useRef(null);
+  const { can } = useAuth();
   const save = async () => {
     setSaving(true);
-    try { onFilled(await api.patch(`/conversations/${m.conversationId}/messages/${m.id}/content`, { body: text.trim() })); toast.success("Message saved."); }
+    const fd = new FormData();
+    fd.append("body", text.trim());
+    if (file) fd.append("files", file);
+    try { onFilled(await api.patch(`/conversations/${m.conversationId}/messages/${m.id}/content`, fd)); toast.success("Message saved."); }
     catch (e) { toast.error(e); setSaving(false); }
   };
   const digits = /^\+?\d/.test(phone ?? "") ? phone.replace(/\D/g, "") : "";
@@ -212,12 +218,14 @@ function WithheldMessage({ m, phone, canFill, onFilled }) {
       {editing ? (
         <div className="mt-2 space-y-2">
           <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} maxLength={4000} placeholder="Copy the message from WhatsApp" aria-label="Message text" autoFocus />
-          <div className="flex gap-2"><Button size="sm" variant="solid" loading={saving} disabled={!text.trim()} onClick={save}>Save</Button><Button size="sm" onClick={() => setEditing(false)}>Cancel</Button></div>
+          {file && <p className="flex items-center gap-1 text-xs"><span className="truncate">{file.name}</span><button type="button" onClick={() => setFile(null)} aria-label="Remove file"><X className="h-3 w-3" /></button></p>}
+          <input ref={fileRef} type="file" hidden onChange={(e) => { setFile(e.target.files?.[0] ?? null); e.target.value = ""; }} />
+          <div className="flex flex-wrap gap-2"><Button size="sm" variant="solid" loading={saving} disabled={!text.trim() && !file} onClick={save}>Save</Button>{can("documents.write") && <Button size="sm" icon={Paperclip} onClick={() => fileRef.current?.click()}>Add file</Button>}<Button size="sm" onClick={() => setEditing(false)}>Cancel</Button></div>
         </div>
       ) : (
         <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-indigo-700">
           {digits && <a href={`https://wa.me/${digits}`} target="_blank" rel="noopener noreferrer" className="hover:underline">Open in WhatsApp</a>}
-          {canFill && <button type="button" onClick={() => setEditing(true)} className="hover:underline">Add its text here</button>}
+          {canFill && <button type="button" onClick={() => setEditing(true)} className="hover:underline">Add its text or file</button>}
         </div>
       )}
     </div>
@@ -234,7 +242,7 @@ function MessageBubble({ m, channel, phone, onDelete, onFilled }) {
   const statusIcon = { SENT: <Check className="h-3 w-3" />, DELIVERED: <CheckCheck className="h-3 w-3" />, READ: <CheckCheck className="h-3 w-3 text-sky-500" />, QUEUED: <Clock className="h-3 w-3" />, FAILED: <AlertCircle className="h-3 w-3 text-rose-500" /> }[m.status];
   return (
     <div className={cx("mb-3 flex", inbound ? "justify-start" : "justify-end")}>
-      <div className={cx("max-w-[78%]", !inbound && "items-end text-right")}>
+      <div className={cx("max-w-[85%]", !inbound && "items-end text-right")}>
         <div className={cx("rounded-2xl px-3.5 py-2.5 text-left text-sm leading-relaxed",
           note ? "border border-amber-200 bg-amber-50 text-amber-900" : call ? "border border-violet-200 bg-violet-50 text-violet-900"
             : inbound ? "rounded-tl-md border border-slate-200 bg-white text-slate-800" : m.status === "FAILED" ? "rounded-tr-md border border-rose-200 bg-rose-50 text-rose-900" : "rounded-tr-md bg-indigo-600 text-white")}>
@@ -279,12 +287,13 @@ function Thread({ id, onBack, onChanged }) {
   const [emailTo, setEmailTo] = useState("");
   const [emailSubject, setEmailSubject] = useState("");
   const [subjectEdited, setSubjectEdited] = useState(false);
+  const [editHead, setEditHead] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(null);
   const endRef = useRef(null);
   const fileRef = useRef(null);
 
   const [naming, setNaming] = useState(false);
-  useEffect(() => { setMode("REPLY"); setText(""); setFiles([]); setNaming(false); }, [id]);
+  useEffect(() => { setMode("REPLY"); setText(""); setFiles([]); setNaming(false); setEditHead(false); }, [id]);
   // Email replies go to the conversation's address with its subject unless the user changes them.
   useEffect(() => { setEmailTo(conv?.contactHandle ?? ""); setEmailSubject(conv?.subject ?? ""); setSubjectEdited(false); }, [conv?.id, conv?.contactHandle, conv?.subject]);
   useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [messages]);
@@ -357,7 +366,7 @@ function Thread({ id, onBack, onChanged }) {
     {naming && <NameModal conv={conv} onClose={() => setNaming(false)} onSaved={(name) => { setNaming(false); setConv((c) => ({ ...c, contactName: name, patient: { ...c.patient, fullName: name } })); onChanged(); }} />}
     <div className="grid h-full min-h-0 grid-cols-1 @min-[900px]:grid-cols-[minmax(0,1fr)_290px]">
       <div className="flex min-h-0 flex-col">
-        <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-2">
           <button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden" onClick={onBack} aria-label="Back"><ArrowLeft className="h-5 w-5" /></button>
           <Avatar name={conv.contactName} />
           <div className="min-w-0 flex-1">
@@ -384,7 +393,7 @@ function Thread({ id, onBack, onChanged }) {
           )}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/60 px-4 py-5 scroll-thin sm:px-6">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/60 px-3 py-3 scroll-thin sm:px-4">
           {conv.channel === "GMAIL" && conv.subject && <h2 className="mb-4 break-words text-xl text-slate-900">{conv.subject}</h2>}
           {conv.isDemo && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-center text-xs text-amber-700">Demo conversation – sample data, not received from a real account.</p>}
           {loading && !messages ? <Skeleton className="h-40" /> : !messages?.length ? <EmptyState icon={MessageSquare} title="No messages yet" message="Start the conversation below." /> : messages.map((m, i) => (
@@ -409,13 +418,16 @@ function Thread({ id, onBack, onChanged }) {
         </div>
 
         {can("inbox.reply") && (
-          <div className="border-t border-slate-100 bg-white p-3">
-            <div className="mb-2 flex flex-wrap items-center gap-2">
+          <div className="border-t border-slate-100 bg-white px-3 py-2">
+            <div className="mb-1.5 flex flex-wrap items-center gap-2">
               <Tabs value={mode} onChange={setMode} tabs={[
                 { key: "REPLY", label: conv.channel === "PHONE" ? "Log call" : conv.channel === "FACEBOOK" ? "Reply on Messenger" : `Reply via ${CHANNELS[conv.channel]?.label}`, icon: conv.channel === "PHONE" ? PhoneCall : Send },
                 { key: "NOTE", label: "Internal note", icon: StickyNote },
               ]} />
               {conv.lead && can("followups.manage") && <Button size="sm" variant="ghost" icon={CalendarClock} onClick={() => setFollowUp(true)}>Schedule follow-up</Button>}
+              {isEmailReply && !replyBlocked && !editHead && emailTo && (
+                <button type="button" onClick={() => setEditHead(true)} title="Change the recipient or subject" className="flex min-w-0 flex-1 items-center gap-1 text-left text-xs text-slate-500 hover:text-slate-800"><span className="truncate">To {emailTo}{emailSubject ? ` · ${emailSubject}` : ""}</span><PenSquare className="h-3 w-3 shrink-0" /></button>
+              )}
             </div>
             {replyBlocked ? (
               <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
@@ -429,10 +441,10 @@ function Thread({ id, onBack, onChanged }) {
                     {files.map((f, i) => <span key={i} className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-xs">{f.name}<button onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))} aria-label="Remove"><X className="h-3 w-3" /></button></span>)}
                   </div>
                 )}
-                {isEmailReply && (
+                {isEmailReply && (editHead || !emailTo) && (
                   <div className="mb-2 grid gap-2 sm:grid-cols-2">
                     <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-2.5"><span className="text-xs font-semibold text-slate-500">To</span>
-                      <input type="email" value={emailTo} onChange={(e) => setEmailTo(e.target.value)} placeholder="client@example.com" className="h-9 min-w-0 flex-1 bg-transparent text-sm focus:outline-none" aria-label="To" /></label>
+                      <input type="email" value={emailTo} onChange={(e) => { setEmailTo(e.target.value); setEditHead(true); }} placeholder="client@example.com" className="h-9 min-w-0 flex-1 bg-transparent text-sm focus:outline-none" aria-label="To" /></label>
                     <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-2.5"><span className="text-xs font-semibold text-slate-500">Subject</span>
                       <input value={emailSubject} onChange={(e) => { setEmailSubject(e.target.value); setSubjectEdited(true); }} placeholder="Subject" maxLength={300} className="h-9 min-w-0 flex-1 bg-transparent text-sm focus:outline-none" aria-label="Subject" /></label>
                   </div>
@@ -440,19 +452,20 @@ function Thread({ id, onBack, onChanged }) {
                 {mode === "REPLY" && ["WHATSAPP", "INSTAGRAM", "FACEBOOK"].includes(conv.channel) && outside24h(conv.lastInboundAt) && (
                   <p className="mb-2 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800"><AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />The patient last wrote more than 24 hours ago. {conv.channel === "WHATSAPP" ? "WhatsApp only delivers an approved template now; a free-text reply may fail." : "Meta may not deliver a free-text reply now."}</p>
                 )}
-                {mode === "REPLY" && conv.lead && can("ai.review") && <ReplySuggestions conversationId={conv.id} onPick={setText} />}
                 {conv.channel === "WHATSAPP" && files.length > 0 && <p className="mb-1 text-xs text-slate-500">WhatsApp supports one image or document per message.</p>}
-                <div className="flex items-end gap-2">
+                <Textarea value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+                  placeholder={mode === "NOTE" ? "Write an internal note (only your team sees this)…" : conv.channel === "PHONE" ? "Summarise the call…" : "Type a message… (Enter to send, Shift+Enter for new line)"}
+                  className={cx("max-h-40 min-h-[44px]! w-full resize-none field-sizing-content", mode === "NOTE" && "border-amber-200 bg-amber-50/40")} rows={1} />
+                {/* Room on the right for the round CRM Assistant button; with the side panel open that button sits over the panel. */}
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 pr-12 @min-[900px]:pr-0">
                   {(mode === "NOTE" || ["WHATSAPP", "GMAIL", "FACEBOOK", "INSTAGRAM", "PHONE"].includes(conv.channel)) && can("documents.write") && (
                     <>
                       <input ref={fileRef} type="file" multiple hidden onChange={(e) => { setFiles((fs) => [...fs, ...e.target.files].slice(0, 5)); e.target.value = ""; }} />
                       <Button size="icon" variant="ghost" icon={Paperclip} onClick={() => fileRef.current?.click()} aria-label="Attach files" title="Attach files (saved to patient documents)" />
                     </>
                   )}
-                  <Textarea value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
-                    placeholder={mode === "NOTE" ? "Write an internal note (only your team sees this)…" : conv.channel === "PHONE" ? "Summarise the call…" : "Type a message… (Enter to send, Shift+Enter for new line)"}
-                    className={cx("min-h-[44px] flex-1 resize-none", mode === "NOTE" && "border-amber-200 bg-amber-50/40")} rows={2} />
-                  <Button variant={mode === "NOTE" ? "solid" : "primary"} size="icon" icon={Send} loading={sending} onClick={send} disabled={!text.trim() && !files.length} aria-label="Send" />
+                  {mode === "REPLY" && conv.lead && can("ai.review") && <ReplySuggestions conversationId={conv.id} onPick={setText} />}
+                  <Button className="ml-auto" variant={mode === "NOTE" ? "solid" : "primary"} size="icon" icon={Send} loading={sending} onClick={send} disabled={!text.trim() && !files.length} aria-label="Send" />
                 </div>
               </>
             )}
@@ -489,7 +502,7 @@ function Thread({ id, onBack, onChanged }) {
 }
 
 /** Unified inbox. When `channel` is given the list is locked to that channel (used by channel pages). */
-export function InboxWorkspace({ channel, height = "h-[calc(100vh-190px)]" }) {
+export function InboxWorkspace({ channel, height = "h-[calc(100dvh-152px)]" }) {
   const [params, setParams] = useSearchParams();
   const selected = params.get("c");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -515,11 +528,8 @@ export default function InboxPage() {
   const connected = channels.filter((c) => c.status === "CONNECTED").length;
   return (
     <div>
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Unified Inbox</h1>
-          <p className="mt-1 text-sm text-slate-500">Every patient conversation from WhatsApp, Instagram, Facebook, Gmail and phone in one place.</p>
-        </div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Unified Inbox</h1>
         <div className="flex flex-wrap gap-1.5">
           {DASHBOARD_CHANNELS.map((c) => {
             // Phone leads are logged by hand, so there is nothing to connect.

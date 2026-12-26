@@ -15,12 +15,18 @@ const ALLOWED: Record<string, string[]> = {
   "image/webp": [".webp"],
   "image/gif": [".gif"],
   "image/heic": [".heic"],
+  "image/heif": [".heif"],
   "video/mp4": [".mp4"],
+  "video/3gpp": [".3gp"],
   "video/quicktime": [".mov"],
   "video/webm": [".webm"],
   "audio/mpeg": [".mp3"],
-  "audio/ogg": [".ogg"],
+  "audio/ogg": [".ogg", ".oga", ".opus"],
+  "audio/opus": [".opus"],
   "audio/mp4": [".m4a"],
+  "audio/x-m4a": [".m4a"],
+  "audio/aac": [".aac"],
+  "audio/amr": [".amr"],
   "audio/wav": [".wav"],
   "audio/webm": [".weba"],
   "application/msword": [".doc"],
@@ -35,6 +41,12 @@ const ALLOWED: Record<string, string[]> = {
   "text/rtf": [".rtf"],
   "application/dicom": [".dcm"],
   "application/zip": [".zip"],
+  "application/x-zip-compressed": [".zip"], // the name Windows browsers use
+  "application/vnd.rar": [".rar"],
+  "application/x-rar-compressed": [".rar"],
+  "application/x-compressed": [".rar", ".7z", ".zip"],
+  "application/x-7z-compressed": [".7z"],
+  "application/octet-stream": [".dcm", ".rar", ".7z", ".heic", ".heif", ".opus"], // types the browser does not know
 };
 
 /** Files are stored under random names outside any static path and only served through an authorised route. */

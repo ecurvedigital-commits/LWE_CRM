@@ -83,6 +83,17 @@ describe("webhooks & integrations", () => {
     await request(app).patch(url).set(admin.auth).send({ body: "Changed" }).expect(400);
   });
 
+  it("lets staff add the file of a withheld message, also a ZIP as Windows names it", async () => {
+    const admin = await userWithToken("ADMIN");
+    const b = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: "waba", changes: [{ value: { messages: [{ id: "wamid.w9", from: "912240280009", timestamp: "1730000000", type: "unsupported" }] } }] }] });
+    await post(b, sign(b)).expect(200);
+    const m = await prisma.message.findFirstOrThrow({ where: { externalId: "wamid.w9" } });
+    const url = `/api/conversations/${m.conversationId}/messages/${m.id}/content`;
+    const r = await request(app).patch(url).set(admin.auth).field("body", "").attach("files", Buffer.from("PK"), { filename: "reports.zip", contentType: "application/x-zip-compressed" }).expect(200);
+    expect(r.body.data).toMatchObject({ body: "[document]", kind: "MEDIA", attachments: [{ name: "reports.zip" }] });
+    await request(app).get(`/api/documents/${r.body.data.attachments[0].documentId}/download`).set(admin.auth).expect(200);
+  });
+
   it("shows the real text or photo when WhatsApp delivers a withheld message again", async () => {
     const deliver = async (m: Record<string, unknown>) => { const b = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: "waba", changes: [{ value: { messages: [{ from: "912240280002", timestamp: "1730000000", ...m }] } }] }] }); return (await post(b, sign(b)).expect(200)).body.data.processed; };
     const hidden = { type: "unsupported", errors: [{ code: 131060 }] };

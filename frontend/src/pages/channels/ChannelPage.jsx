@@ -172,7 +172,7 @@ export default function ChannelPage({ channel }) {
 
       {manual ? <PhoneLeadsList onAdd={() => setAddLead(true)} refreshKey={savedCount} /> : (
       <div className="mt-5 grid grid-cols-1 gap-5 min-[1800px]:grid-cols-[minmax(0,1fr)_340px]">
-        <InboxWorkspace channel={channel} height="h-[calc(100vh-260px)]" />
+        <InboxWorkspace channel={channel} height="h-[calc(100dvh-92px)]" />
         <Card>
           <CardHeader title={`Latest ${CHANNELS[channel].label} leads${recentMeta ? ` (${fmtNum(recentMeta.total)})` : ""}`} actions={<Link to={`/leads?channel=${channel}`} className="text-xs font-bold text-indigo-600">All leads</Link>} />
           <div className="divide-y divide-slate-100 p-2">
