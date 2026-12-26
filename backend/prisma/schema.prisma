@@ -1058,6 +1058,9 @@ model MessageTemplate {
   metaStatus       TemplateApproval         @default(NOT_SUBMITTED)
   /// Built-in automation touchpoint this template serves (e.g. welcome_lead). Such templates are only used by automations.
   automationKey    String?
+  /// Set on AI translations: the template and version they were translated from.
+  translatedFromId      String?
+  translatedFromVersion Int?
   active           Boolean                  @default(true)
   createdAt        DateTime                 @default(now())
   updatedAt        DateTime                 @updatedAt
@@ -1065,6 +1068,7 @@ model MessageTemplate {
 
   @@index([purpose, channel, language])
   @@index([automationKey, channel, language])
+  @@index([translatedFromId])
 }
 
 model MessageTemplateVersion {

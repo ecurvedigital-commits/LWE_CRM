@@ -102,7 +102,6 @@ const SECTIONS = [
     { path: "referral.offerText", type: "textarea", label: "Offer text", hint: "Only what your team has approved" },
   ] },
   { key: "wishes", title: "Greetings", subtitle: "Only sent to patients who opted in, and never to sensitive cases.", fields: [
-    { path: "wishes.birthday", type: "toggle", label: "Birthday wishes" },
     { path: "wishes.treatmentAnniversary", type: "toggle", label: "Treatment anniversary check-in" },
     { path: "wishes.festivals", type: "toggle", label: "Festival greetings" },
     { path: "wishes.festivalCalendar", type: "json", label: "Festival calendar (advanced)", hint: '[{"date":"2027-01-14","name":"Makar Sankranti","countries":["India"]}]' },

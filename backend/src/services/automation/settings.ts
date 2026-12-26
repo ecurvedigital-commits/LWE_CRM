@@ -131,7 +131,6 @@ export const automationConfigSchema = z.object({
     offerText: z.string().max(500).default(""),
   }).default({}),
   wishes: z.object({
-    birthday: z.boolean().default(false),
     treatmentAnniversary: z.boolean().default(false),
     festivals: z.boolean().default(false),
     festivalCalendar: z.array(z.object({ date: day, name: z.string().min(2).max(80), countries: z.array(z.string().max(80)).max(100).default([]) })).max(100).default([]),

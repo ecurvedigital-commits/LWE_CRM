@@ -82,7 +82,7 @@ These are on the lead's *Payments* tab and on **Accounts** in the sidebar. They 
 | --- | --- |
 | Feedback after discharge | Sent some days after discharge, with a link to a 1–5 star page. A 4–5 star rating gets the review links you configured. A 1–3 star rating makes the case sensitive, creates an urgent call task, alerts managers and can send an apology. |
 | Referral offer | Some days after a 5-star rating, the patient gets a personal code, such as LWEREF-7K2QX. A new enquiry that mentions the code is linked to them. |
-| Greetings | Birthday, treatment anniversary and festival greetings, from the festival calendar by country. Only for patients who opted in, and never for sensitive cases. All are off by default. |
+| Greetings | Treatment anniversary and festival greetings, from the festival calendar by country. Only for patients who opted in, and never for sensitive cases. All are off by default. |
 | New-lead alert | Every new lead is emailed and sent on WhatsApp to the owner as it arrives. Set the addresses, numbers and the approved WhatsApp template in *Automations › Settings › Owner updates*, then use *Send test*. The template needs five values: name, phone, source, message, lead number. Without a template, WhatsApp delivers only within 24 hours of the owner's last message to the business number. |
 | Daily digest | A morning and evening summary for managers, in-app and by email through the connected Gmail account: new and unanswered leads, follow-ups, visits, approvals, payments and failures. *Send now* is in the settings. |
 
@@ -91,7 +91,7 @@ These are on the lead's *Payments* tab and on **Accounts** in the sidebar. They 
 1. **Run the database migrations** (`npx prisma migrate deploy`), then the seed. The seed adds the built-in rules and the automation templates without changing anything you edited.
 2. **Keep dry run on** for the first days and read *Automations › Activity log*.
 3. **Set office hours, holidays and the time zone** in *Automations › Settings*.
-4. **Review the automation templates** in **Templates**. Edit the wording and add other languages. To send WhatsApp templates outside 24 hours, submit them to Meta, then mark them approved.
+4. **Review the automation templates** in **Templates**. Every message has its own copy for WhatsApp, Instagram, Facebook and email. Edit the English wording; other languages are translated by the AI when a patient writes in them, and can be corrected there. To send WhatsApp templates outside 24 hours, submit them to Meta, then mark them approved.
 5. **Accounts:** enter the company legal name, address, tax label, tax rate and registration number from your accounts team. Choose the invoice mode.
 6. **Feedback:** add your Google, Trustpilot or other review link (https only) and switch feedback on. For referrals, set the code prefix and the offer text.
 7. **Pickup details:** fill in driver, phone, vehicle, point and time on each arrival.

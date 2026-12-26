@@ -8,6 +8,7 @@ import { conversationForLead, renderMessage } from "../followup-message.service.
 import { isConnected, sendViaChannel } from "../integration.service.js";
 import { DeferJobError, PermanentJobError, UncertainOutcomeError } from "../job-queue.service.js";
 import { logActivity } from "../lead.service.js";
+import { localised, patientLanguage } from "../template-language.service.js";
 import { pickAutomationTemplate, sendTemplateToLead } from "../template.service.js";
 import { checkCaps, checkChannel, checkLead, describeReason, unfilledPlaceholders, type SkipReason } from "./guardrails.js";
 import { leadFacts } from "./events.js";
@@ -113,7 +114,7 @@ export async function sendAutomated(req: SendRequest): Promise<SendResult> {
   if (!candidates.length) return skip("NO_CHANNEL");
 
   const now = new Date();
-  const lang = lead.patient.preferredLanguage;
+  const lang = await patientLanguage(lead.id, lead.patient.preferredLanguage);
   let chosen: { channel: Channel; mode: "FREE_TEXT" | "TEMPLATE"; text: string; picked: NonNullable<Awaited<ReturnType<typeof pickAutomationTemplate>>> | null } | null = null;
   let firstReason: SkipReason | null = null;
   for (const channel of candidates) {
@@ -125,8 +126,10 @@ export async function sendAutomated(req: SendRequest): Promise<SendResult> {
       firstReason ??= d.reason;
       continue;
     }
-    const picked = d.mode === "TEMPLATE" ? approved : free;
-    const text = renderMessage(d.mode === "TEMPLATE" || !req.freeText ? picked!.body : req.freeText, lead, req.vars ?? {});
+    // Meta only accepts the approved wording; everywhere else the patient gets their own language.
+    const picked = d.mode === "TEMPLATE" ? approved : free && (await localised(free, lang));
+    const useTemplate = d.mode === "TEMPLATE" || !req.freeText;
+    const text = renderMessage(useTemplate ? picked!.body : req.freeText!, lead, req.vars ?? {}, useTemplate && d.mode !== "TEMPLATE" ? picked!.template.language : undefined);
     const missing = unfilledPlaceholders(text);
     if (missing.length) return skip(`MISSING_DATA:${missing.join(",")}`);
     chosen = { channel, mode: d.mode, text, picked };

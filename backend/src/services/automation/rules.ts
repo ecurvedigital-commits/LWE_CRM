@@ -5,7 +5,7 @@ import { prisma } from "../../config/prisma.js";
 import { ApiError } from "../../utils/errors.js";
 import { evaluateConditions, type Conditions, CONDITION_FIELDS } from "./conditions.js";
 import { scheduleAutomation } from "./queue.js";
-import { TOUCHPOINTS } from "./touchpoints.js";
+import { TOUCHPOINT_CHANNELS, TOUCHPOINTS, touchpointBody } from "./touchpoints.js";
 
 /**
  * Rules: "when TRIGGER and CONDITIONS, then ACTIONS".
@@ -47,7 +47,6 @@ export const SYSTEM_RULES: SystemRule[] = [
   // Retention & digest
   { key: "feedback", name: "Feedback after discharge", description: "Asks discharged patients to rate their experience; 4–5★ get review links, 1–3★ are escalated.", trigger: "SCHEDULED_DAILY" },
   { key: "referral", name: "Referral offer", description: "Sends a referral code some days after a 5★ rating.", trigger: "FEEDBACK_SUBMITTED" },
-  { key: "wish_birthday", name: "Birthday wishes", description: "Birthday greetings to opted-in patients.", trigger: "SCHEDULED_DAILY" },
   { key: "wish_anniversary", name: "Treatment anniversary", description: "One year after treatment: wishes and an offer to help plan an annual check-up.", trigger: "SCHEDULED_DAILY" },
   { key: "wish_festival", name: "Festival greetings", description: "Greetings on dates in the festival calendar, by patient country.", trigger: "SCHEDULED_DAILY" },
   { key: "digest", name: "Daily digest", description: "Morning and evening summary for managers by email, WhatsApp or in-app notification.", trigger: "SCHEDULED_DAILY" },
@@ -55,7 +54,7 @@ export const SYSTEM_RULES: SystemRule[] = [
 
 // ───────────────────────── Defaults ─────────────────────────
 
-/** Adds built-in rules and automation templates that do not exist yet. Never changes what an admin edited. */
+/** Adds built-in rules and automation templates that do not exist yet, and brings unedited template texts up to date. Never changes what an admin edited. */
 export async function ensureAutomationDefaults() {
   for (const r of SYSTEM_RULES) {
     await prisma.automationRule.upsert({
@@ -64,16 +63,25 @@ export async function ensureAutomationDefaults() {
       create: { key: r.key, name: r.name, description: r.description, trigger: r.trigger, isSystem: true, isActive: r.isActive ?? true },
     });
   }
-  const existing = new Set((await prisma.messageTemplate.findMany({ where: { automationKey: { not: null } }, select: { name: true } })).map((t) => t.name));
+  const existing = new Map((await prisma.messageTemplate.findMany({ where: { automationKey: { not: null }, translatedFromId: null }, include: { versions: true } })).map((t) => [t.name, t]));
   for (const t of TOUCHPOINTS) {
-    for (const channel of ["GMAIL", "WHATSAPP"] as const) {
+    for (const channel of TOUCHPOINT_CHANNELS) {
       const name = `auto_${t.key}_${channel.toLowerCase()}_en`;
-      if (existing.has(name)) continue;
+      const body = touchpointBody(t, channel);
+      const known = existing.get(name);
+      if (known) {
+        const text = known.versions.find((v) => v.version === known.currentVersion)?.body;
+        // Edited by staff, or already with Meta (whose approved text must not change): leave it alone.
+        if (text === body || known.versions.some((v) => v.createdById) || known.metaStatus !== "NOT_SUBMITTED" || known.metaTemplateName) continue;
+        const version = Math.max(0, ...known.versions.map((v) => v.version)) + 1;
+        await prisma.messageTemplate.update({ where: { id: known.id }, data: { currentVersion: version, versions: { create: { version, body, note: "New default text" } } } });
+        continue;
+      }
       await prisma.messageTemplate.create({
         data: {
           name, purpose: t.purpose, channel, language: "en", automationKey: t.key, currentVersion: 1,
           metaStatus: "NOT_SUBMITTED", active: true,
-          versions: { create: { version: 1, body: t.body, note: "Default automation text" } },
+          versions: { create: { version: 1, body, note: "Default automation text" } },
         },
       }).catch((err) => logger.warn({ error: (err as Error).message, name }, "Could not seed automation template"));
     }

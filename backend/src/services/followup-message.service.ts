@@ -3,6 +3,7 @@ import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { realtime } from "../realtime/socket.js";
 import { ApiError } from "../utils/errors.js";
+import { languageCode } from "../utils/language.js";
 import { isRealName } from "../utils/phone.js";
 import { automationState } from "./ai-settings.service.js";
 import { messagingDecision } from "./consent.service.js";
@@ -49,19 +50,25 @@ export async function conversationForLead(lead: LeadForConversation, channel: Ch
   });
 }
 
+/** Stands in for the treatment name when it is not known yet. */
+const TREATMENT_WORD: Record<string, string> = { hi: "इलाज", "hi-latn": "ilaaj", bn: "চিকিৎসা", mr: "उपचार", gu: "સારવાર", ta: "சிகிச்சை", te: "చికిత్స", ur: "علاج", ne: "उपचार", ar: "العلاج", fa: "درمان", ru: "лечение", fr: "traitement", es: "tratamiento", pt: "tratamento", sw: "matibabu" };
+
 /**
  * Fills {name}, {firstName}, {leadCode} and {treatment} in a message, plus any `extra` values an automation
  * provides ({hospital}, {arrivalDate}, {balance}…). Unknown or empty placeholders are left as they are.
  */
-export function renderMessage(text: string, lead: { code: string; patient: { fullName: string }; treatment?: { name: string } | null }, extra: Record<string, string | null | undefined> = {}) {
+export function renderMessage(text: string, lead: { code: string; patient: { fullName: string }; treatment?: { name: string } | null }, extra: Record<string, string | null | undefined> = {}, language?: string) {
   // A contact without a profile name is stored under the phone number: greet with "Hello there", not the number.
   const fullName = lead.patient.fullName.trim();
   const name = isRealName(fullName) ? fullName : "there";
+  const code = languageCode(language)?.split("-")[0] ?? "en";
+  // "there" only reads well in English: elsewhere greet a contact without a name with no name at all.
+  if (code !== "en" && !isRealName(fullName)) text = text.replace(/\s*\{\s*(firstName|name)\s*\}/gi, "");
   const vars: Record<string, string> = {
     name,
     firstname: name.replace(/^(dr|mr|mrs|ms|miss)\.?\s+/i, "").split(/\s+/)[0] ?? name,
     leadcode: lead.code,
-    treatment: lead.treatment?.name ?? "your treatment",
+    treatment: lead.treatment?.name ?? (code === "en" ? "your treatment" : TREATMENT_WORD[languageCode(language)!] ?? "treatment"),
   };
   // An explicit "" fills the placeholder with nothing (optional text); null/undefined leaves it unfilled.
   for (const [k, v] of Object.entries(extra)) if (v !== null && v !== undefined) vars[k.toLowerCase()] = v;
@@ -150,7 +157,8 @@ export async function sendFollowUpMessage(followUpId: string, actorUserId: strin
     // message must not be reported as sent. A person sending now decides for themselves, as in the inbox.
     if (!actorUserId && fu.sendChannel === "WHATSAPP" && !approved(template) && (!conv.lastInboundAt || Date.now() - conv.lastInboundAt.getTime() > WHATSAPP_WINDOW_MS)) {
       const { pickAutomationTemplate } = await import("./template.service.js");
-      template = fu.source === PATIENT_REQUEST ? await pickAutomationTemplate("requested_message", "WHATSAPP", fu.lead.patient.preferredLanguage, true) : null;
+      const { patientLanguage } = await import("./template-language.service.js");
+      template = fu.source === PATIENT_REQUEST ? await pickAutomationTemplate("requested_message", "WHATSAPP", await patientLanguage(fu.leadId, fu.lead.patient.preferredLanguage), true) : null;
       if (!template) throw new Error("The patient's last WhatsApp message is more than 24 hours old, so WhatsApp only allows a template approved by Meta. Use email, or approve a template in Templates.");
     }
     if (template && fu.sendChannel === "WHATSAPP" && approved(template)) {

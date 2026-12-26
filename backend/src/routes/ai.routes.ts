@@ -30,9 +30,10 @@ aiRoutes.patch("/knowledge/:id", requirePermission("ai.manage"), validate({ para
 aiRoutes.post("/knowledge/:id/approve", requirePermission("ai.manage"), validate({ params: idParam, body: c.approveKnowledgeSchema }), c.approveKnowledge);
 
 aiRoutes.get("/templates", requirePermission("ai.read"), c.listTemplatesHandler);
-aiRoutes.post("/templates", requirePermission("ai.manage"), validate({ body: c.templateSchema }), c.createTemplateHandler);
-aiRoutes.post("/templates/generate", requirePermission("ai.manage"), validate({ body: c.generateTemplateSchema }), c.generateTemplateHandler);
-aiRoutes.patch("/templates/:id", requirePermission("ai.manage"), validate({ params: idParam, body: c.templateUpdateSchema }), c.updateTemplateHandler);
+aiRoutes.post("/templates", requirePermission("templates.manage"), validate({ body: c.templateSchema }), c.createTemplateHandler);
+aiRoutes.post("/templates/generate", requirePermission("templates.manage"), validate({ body: c.generateTemplateSchema }), c.generateTemplateHandler);
+aiRoutes.post("/templates/:id/translate", requirePermission("templates.manage"), validate({ params: idParam, body: c.translateTemplateSchema }), c.translateTemplateHandler);
+aiRoutes.patch("/templates/:id", requirePermission("templates.manage"), validate({ params: idParam, body: c.templateUpdateSchema }), c.updateTemplateHandler);
 
 aiRoutes.get("/rules", requirePermission("ai.read"), c.getRules);
 aiRoutes.put("/rules", requirePermission("ai.manage"), validate({ body: c.rulesSchema }), c.putRules);

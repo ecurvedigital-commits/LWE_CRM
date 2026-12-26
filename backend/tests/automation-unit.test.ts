@@ -5,6 +5,7 @@ import {
 import { checkCaps, checkChannel, checkLead, unfilledPlaceholders } from "../src/services/automation/guardrails.js";
 import { mask, redact, redactText } from "../src/services/automation/run-log.js";
 import { DEFAULT_AUTOMATION_CONFIG, mergeConfig, parseConfig } from "../src/services/automation/settings.js";
+import { languageCode, withScript } from "../src/utils/language.js";
 import { TOUCHPOINTS } from "../src/services/automation/touchpoints.js";
 import { AUTOMATION_VARIABLES, TEMPLATE_VARIABLES } from "../src/services/template.service.js";
 import { renderMessage } from "../src/services/followup-message.service.js";
@@ -102,7 +103,26 @@ describe("settings", () => {
 describe("templates", () => {
   const known = new Set<string>([...TEMPLATE_VARIABLES, ...AUTOMATION_VARIABLES]);
   it("every built-in touchpoint uses only known variables", () => {
-    for (const t of TOUCHPOINTS) for (const v of unfilledPlaceholders(t.body)) expect(known.has(v), `${t.key}: {${v}}`).toBe(true);
+    for (const t of TOUCHPOINTS) for (const v of [...unfilledPlaceholders(t.body), ...unfilledPlaceholders(t.email)]) expect(known.has(v), `${t.key}: {${v}}`).toBe(true);
+  });
+  it("email says the same as chat, and nothing offers an offline reply or birthday wishes", () => {
+    for (const t of TOUCHPOINTS) {
+      const used = (s: string) => [...new Set(unfilledPlaceholders(s))].filter((v) => v !== "firstName").sort();
+      expect(used(t.email), t.key).toEqual(used(t.body));
+      expect(`${t.key} ${t.body} ${t.email}`).not.toMatch(/offline|birthday/i);
+    }
+  });
+  it("greets a patient without a name properly in every language", () => {
+    const lead = { code: "LD-1", patient: { fullName: "+919800000000" }, treatment: null };
+    expect(renderMessage("Hello {firstName}, about {treatment}", lead)).toBe("Hello there, about your treatment");
+    expect(renderMessage("নমস্কার {firstName}, {treatment}", lead, {}, "bn")).toBe("নমস্কার, চিকিৎসা");
+  });
+  it("reads language names and codes, and spots Hinglish", () => {
+    expect([languageCode("Bengali"), languageCode("mr_IN"), languageCode("Hinglish"), languageCode("12"), languageCode(null)]).toEqual(["bn", "mr", "hi-latn", null, null]);
+    expect(withScript("hi", ["mujhe knee surgery karani hai", "[image]"])).toBe("hi-latn");
+    expect(withScript("hi", ["ok", "मुझे इलाज चाहिए"])).toBe("hi");
+    expect(withScript("hi", ["[image]"])).toBe("hi");
+    expect(withScript("fr", ["bonjour"])).toBe("fr");
   });
   it("fills extra variables and leaves staff text untouched without them", () => {
     const lead = { patient: { fullName: "Asha Rao", country: "India" }, treatment: null, hospital: null } as never;

@@ -9,6 +9,7 @@ import { isConnected } from "./integration.service.js";
 import { ApiError } from "../utils/errors.js";
 import { DeferJobError, PermanentJobError, UncertainOutcomeError, cancelQueuedJobsForPatient, enqueueJob, registerJobHandler } from "./job-queue.service.js";
 import { STATUS_LABEL, leadInclude, logActivity } from "./lead.service.js";
+import { localised, patientLanguage } from "./template-language.service.js";
 import { pickTemplate, sendTemplateToLead } from "./template.service.js";
 import { emitAutomationEvent } from "./automation/events.js";
 
@@ -222,7 +223,10 @@ export async function runFollowUpSend(p: FuPayload) {
   if (!channel) throw new PermanentJobError(state.dryRun ? "The patient has no phone number or email address" : "No connected WhatsApp or email channel can reach this patient");
   const purpose = p.kind === "RE_ENGAGE" ? "RE_ENGAGEMENT" : "FOLLOW_UP";
   const rule = await prisma.followUpRule.findUnique({ where: { id: p.ruleId } });
-  const picked = await pickTemplate(rule?.templatePurpose ?? purpose, channel, lead.patient.preferredLanguage);
+  const lang = await patientLanguage(lead.id, lead.patient.preferredLanguage);
+  let picked = await pickTemplate(rule?.templatePurpose ?? purpose, channel, lang);
+  // On WhatsApp only the wording Meta approved may be sent here.
+  if (picked && channel !== "WHATSAPP") picked = await localised(picked, lang);
   if (!picked) throw new PermanentJobError(`No active ${purpose.replace("_", "-").toLowerCase()} template for ${channel === "GMAIL" ? "email" : "WhatsApp (it must be approved by Meta)"}`);
 
   const label = p.kind === "RE_ENGAGE" ? `re-engagement (day ${p.dayOffset} after Dead)` : `follow-up (day ${p.dayOffset} without reply)`;

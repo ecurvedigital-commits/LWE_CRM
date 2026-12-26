@@ -146,22 +146,6 @@ describe("feedback", () => {
 });
 
 describe("greetings", () => {
-  it("wishes opted-in patients on their birthday and skips sensitive cases", async () => {
-    await updateAutomationSettings({ wishes: { birthday: true } }, admin.user.id);
-    clearAutomationSettingsCache();
-    const today = zonedParts(new Date(), "Asia/Kolkata");
-    const dob = new Date(Date.UTC(1980, today.month - 1, today.day));
-    const happy = await newLead();
-    const sensitive = await newLead();
-    await prisma.patient.updateMany({ where: { id: { in: [happy.patientId, sensitive.patientId] } }, data: { dateOfBirth: dob } });
-    await prisma.lead.update({ where: { id: sensitive.id }, data: { sensitiveCase: true } });
-    await scanWishes();
-    await settle();
-    const run = await prisma.automationRun.findUnique({ where: { idempotencyKey: `auto:wish:birthday:${happy.patientId}:${today.year}` } });
-    expect(run?.status).toBe("DRY_RUN");
-    expect(await prisma.job.count({ where: { idempotencyKey: `auto:wish:birthday:${sensitive.patientId}:${today.year}` } })).toBe(0);
-  });
-
   it("sends festival greetings only to the listed countries", async () => {
     const today = zonedParts(new Date(), "Asia/Kolkata");
     await updateAutomationSettings({ wishes: { festivals: true, festivalCalendar: [{ date: today.dateKey, name: `Test Festival ${uid()}`, countries: ["Kenya"] }] } }, admin.user.id);
@@ -172,7 +156,7 @@ describe("greetings", () => {
     await scanWishes();
     expect(await prisma.job.count({ where: { type: "auto.wish", idempotencyKey: { startsWith: `auto:wish:festival:${today.dateKey}:` }, payload: { path: ["leadId"], equals: kenya.id } } })).toBe(1);
     expect(await prisma.job.count({ where: { type: "auto.wish", payload: { path: ["leadId"], equals: other.id } } })).toBe(0);
-    await updateAutomationSettings({ wishes: { festivals: false, birthday: false } }, admin.user.id);
+    await updateAutomationSettings({ wishes: { festivals: false } }, admin.user.id);
     clearAutomationSettingsCache();
   });
 });

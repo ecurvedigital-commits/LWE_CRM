@@ -29,7 +29,7 @@ import { PermanentJobError } from "../../job-queue.service.js";
 
 /**
  * Retention: feedback after the visit (4–5★ → review links, 1–3★ → sensitive case + escalation), referral codes after
- * a 5★ rating, birthday / treatment anniversary / festival greetings (opted-in patients only, never for sensitive
+ * a 5★ rating, treatment anniversary / festival greetings (opted-in patients only, never for sensitive
  * cases), and the morning and evening digest for managers.
  */
 
@@ -207,15 +207,6 @@ export async function scanWishes(now = new Date()) {
       if (r.created) queued++;
     };
 
-    if (cfg.wishes.birthday) {
-      const rows = await prisma.$queryRaw<{ id: string }[]>`
-        SELECT "id" FROM "Patient" WHERE "dateOfBirth" IS NOT NULL AND "messagingConsent" = 'OPTED_IN'
-          AND EXTRACT(MONTH FROM "dateOfBirth") = ${today.month} AND EXTRACT(DAY FROM "dateOfBirth") = ${today.day}`;
-      for (const r of rows) {
-        const lead = await openLeadFor(r.id);
-        if (lead && !lead.sensitiveCase) await queue(`auto:wish:birthday:${r.id}:${today.year}`, lead.id, r.id, "wish_birthday");
-      }
-    }
     if (cfg.wishes.treatmentAnniversary) {
       const from = new Date(now.getTime() - 366 * DAY);
       const to = new Date(now.getTime() - 364 * DAY);
@@ -242,7 +233,7 @@ export async function scanWishes(now = new Date()) {
   });
 }
 
-const WISH_RULE: Record<string, string> = { wish_birthday: "wish_birthday", treatment_anniversary: "wish_anniversary", festival_greeting: "wish_festival" };
+const WISH_RULE: Record<string, string> = { treatment_anniversary: "wish_anniversary", festival_greeting: "wish_festival" };
 
 // ───────────────────────── Digest ─────────────────────────
 

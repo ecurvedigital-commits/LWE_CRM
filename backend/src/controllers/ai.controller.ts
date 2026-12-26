@@ -12,6 +12,8 @@ import { setConsent } from "../services/consent.service.js";
 import { ensureDefaultRules, listRules, replaceRules } from "../services/followup-engine.service.js";
 import { PermanentJobError, cancelQueuedJobsForPatient, enqueueJob, resolveJob } from "../services/job-queue.service.js";
 import { leadScope, logActivity } from "../services/lead.service.js";
+import { templateInLanguage } from "../services/template-language.service.js";
+import { languageCode } from "../utils/language.js";
 import { createTemplate, generateTemplate, listTemplates, updateTemplate } from "../services/template.service.js";
 import { ApiError } from "../utils/errors.js";
 import { ok, paginationMeta } from "../utils/response.js";
@@ -227,7 +229,7 @@ export async function approveKnowledge(req: Request, res: Response) {
 // ───────────────────────── Templates ─────────────────────────
 
 const PURPOSES = ["WELCOME", "REPORT_REQUEST", "QUOTE", "FOLLOW_UP", "TRAVEL", "POST_TREATMENT", "RE_ENGAGEMENT"] as const;
-const TEMPLATE_CHANNELS = ["WHATSAPP", "GMAIL"] as const;
+const TEMPLATE_CHANNELS = ["WHATSAPP", "INSTAGRAM", "FACEBOOK", "GMAIL"] as const;
 const lang = z.string().trim().min(2).max(10).regex(/^[a-zA-Z_-]+$/, "Use a language code such as en, ar, fr");
 const metaName = z.string().trim().max(512).regex(/^[a-z0-9_]+$/, "Meta template names use lowercase letters, digits and _").nullable().optional();
 
@@ -264,6 +266,18 @@ export async function generateTemplateHandler(req: Request, res: Response) {
   if (!(await aiConfigured())) throw new ApiError(503, "Add the Claude API key in Settings › AI Assistant first", "AI_NOT_CONFIGURED");
   const input = res.locals.body as z.infer<typeof generateTemplateSchema>;
   ok(res, await generateTemplate(input));
+}
+
+export const translateTemplateSchema = z.object({ language: lang }).strict();
+export async function translateTemplateHandler(req: Request, res: Response) {
+  if (!(await aiConfigured())) throw new ApiError(503, "Add the Claude API key in Settings › AI Assistant first", "AI_NOT_CONFIGURED");
+  const code = languageCode((res.locals.body as z.infer<typeof translateTemplateSchema>).language);
+  if (!code) throw ApiError.badRequest("Choose a language");
+  const t = await prisma.messageTemplate.findUnique({ where: { id: String(req.params.id) }, include: { versions: true } });
+  if (!t) throw ApiError.notFound("Template");
+  const made = await templateInLanguage({ template: t, body: t.versions.find((v) => v.version === t.currentVersion)?.body ?? "" }, code);
+  await audit(req, "ai.template.translate", "MessageTemplate", made.template.id, { from: t.name, language: code });
+  ok(res, made.template);
 }
 
 // ───────────────────────── Follow-up rules ─────────────────────────
