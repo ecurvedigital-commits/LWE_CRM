@@ -11,7 +11,7 @@ import { loadWhatsAppMedia } from "../../whatsapp-media.service.js";
 import { uploadDir } from "../../../middleware/upload.js";
 import type { AuthUser } from "../../../models/types.js";
 import { ApiError } from "../../../utils/errors.js";
-import { aiConfigured, aiModels, AiRefusalError, callClaude, describeAiError, textOf } from "../../ai-client.service.js";
+import { aiConfigured, aiModels, AiRefusalError, callClaude, describeAiError, matches, textOf } from "../../ai-client.service.js";
 import { getCredentials } from "../../integration.service.js";
 import { logActivity } from "../../lead.service.js";
 import { documentPath } from "../../pdf.service.js";
@@ -134,7 +134,8 @@ export async function parseDocument(user: AuthUser, documentId: string) {
   let costUsd = 0;
   try {
     const { response, usage } = await callClaude({
-      model: models.reply, system: PARSE_SYSTEM, effort: "low", maxTokens: 1500,
+      feature: "document_reading", model: models.reply, system: PARSE_SYSTEM, effort: "low", maxTokens: 1500,
+      reuse: (t) => matches(ParseSchema, t),
       format: { type: "json_schema", schema: format.schema as Record<string, unknown> },
       messages: [{ role: "user", content: [block, { type: "text", text: `File name: ${doc.fileName.slice(0, 120)}. Currently filed as: ${doc.type}. Read the document.` }] }],
     });

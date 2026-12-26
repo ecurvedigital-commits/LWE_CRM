@@ -65,8 +65,8 @@ export async function leadContext(leadId: string, conversationId?: string) {
 export async function knowledgeBase() {
   const [items, treatments, hospitals] = await Promise.all([
     prisma.knowledgeItem.findMany({ where: { approved: true, active: true }, orderBy: [{ category: "asc" }, { title: "asc" }], take: 200 }),
-    prisma.treatment.findMany({ where: { isActive: true }, select: { name: true, category: true, description: true }, take: 200 }),
-    prisma.hospital.findMany({ where: { status: "ACTIVE" }, select: { name: true, city: true, accreditations: true, departments: true }, take: 100 }),
+    prisma.treatment.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { name: true, category: true, description: true }, take: 200 }),
+    prisma.hospital.findMany({ where: { status: "ACTIVE" }, orderBy: [{ name: "asc" }, { city: "asc" }], select: { name: true, city: true, accreditations: true, departments: true }, take: 100 }),
   ]);
   const kb = items.map((i) => `<item id="${i.id}" category="${i.category}" title="${asData(i.title)}">${asData(i.content)}</item>`).join("\n");
   const catalogue = [
@@ -76,14 +76,24 @@ export async function knowledgeBase() {
   return { kb, catalogue, ids: new Set(items.map((i) => i.id)) };
 }
 
-/** One user turn holding the context as clearly marked data. */
-export function contextMessage(parts: { profile: unknown; transcript: string; kb?: string; catalogue?: string; task: string }): Anthropic.Beta.BetaMessageParam {
-  const sections = [
-    `<lead_profile>\n${JSON.stringify(parts.profile, null, 2)}\n</lead_profile>`,
+/**
+ * One user turn holding the context as clearly marked data. Knowledge and catalogue are the same for every patient, so
+ * they come first and are cached at Anthropic: later calls pay about a twentieth for them. Anything about the patient
+ * must stay after them, or the cache never matches.
+ */
+export function contextMessage(parts: { profile: unknown; transcript: string; kb?: string; catalogue?: string; task: string; ttl?: "1h" }): Anthropic.Beta.BetaMessageParam {
+  const shared = [
     parts.kb !== undefined ? `<approved_knowledge>\n${parts.kb || "(no approved items yet)"}\n</approved_knowledge>` : "",
     parts.catalogue !== undefined ? `<catalogue>\n${parts.catalogue || "(empty)"}\n</catalogue>` : "",
+  ].filter(Boolean).join("\n\n");
+  const patient = [
+    `<lead_profile>\n${JSON.stringify(parts.profile, null, 2)}\n</lead_profile>`,
     `<conversation>\n${parts.transcript || "(no messages yet)"}\n</conversation>`,
     parts.task,
-  ].filter(Boolean);
-  return { role: "user", content: sections.join("\n\n") };
+  ].join("\n\n");
+  if (!shared) return { role: "user", content: patient };
+  return { role: "user", content: [
+    { type: "text", text: shared, cache_control: { type: "ephemeral", ...(parts.ttl ? { ttl: parts.ttl } : {}) } },
+    { type: "text", text: patient },
+  ] };
 }

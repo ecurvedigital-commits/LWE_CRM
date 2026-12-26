@@ -7,6 +7,7 @@ import { parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppWebhook, verif
 import twilio from "twilio";
 import { parsePhoneEvent, twilioPublicUrl, verifyPhoneSignature, verifyTwilioSignature } from "../integrations/phone.js";
 import { adSourceName } from "../integrations/form-lead-email.js";
+import { normalizeFormFields } from "../integrations/website.js";
 import { verifyGooglePubSubToken } from "../integrations/google-pubsub.js";
 import { env } from "../config/env.js";
 import type { InboundMessage } from "../integrations/types.js";
@@ -147,12 +148,13 @@ const googleLeadSchema = z.object({
 
 /**
  * Leads from Google Ads lead forms (Google Ads › lead form › Webhook integration). The "Key" set there must be
- * GOOGLE_ADS_WEBHOOK_KEY. "Send test data" is accepted but creates no lead.
+ * the Google Ads key from Settings › Channels (or GOOGLE_ADS_WEBHOOK_KEY). "Send test data" is accepted but creates no lead.
  */
 export async function googleAds(req: Request, res: Response) {
-  if (!env.GOOGLE_ADS_WEBHOOK_KEY) throw new ApiError(503, "Google Ads webhook not configured: set GOOGLE_ADS_WEBHOOK_KEY in the backend environment", "NOT_CONFIGURED");
+  const { googleAdsKey } = (await getCredentials("WEBSITE")).creds;
+  if (!googleAdsKey) throw new ApiError(503, "Google Ads webhook not configured: create a key in Settings › Channels", "NOT_CONFIGURED");
   const key = typeof req.body?.google_key === "string" ? req.body.google_key : "";
-  if (!key || !safeEqual(key, env.GOOGLE_ADS_WEBHOOK_KEY)) throw new ApiError(401, "Invalid Google Ads webhook key", "BAD_SIGNATURE");
+  if (!key || !safeEqual(key, googleAdsKey)) throw new ApiError(401, "Invalid Google Ads webhook key", "BAD_SIGNATURE");
   const parsed = googleLeadSchema.safeParse(req.body);
   if (!parsed.success) throw ApiError.badRequest(parsed.error.issues[0]?.message ?? "Invalid Google Ads lead payload");
   const d = parsed.data;
@@ -193,15 +195,16 @@ export async function googleAds(req: Request, res: Response) {
   ok(res, { accepted: true });
 }
 
-/** Public endpoint for website contact/enquiry forms, authenticated by WEBSITE_WEBHOOK_SECRET. */
+/** Public endpoint for website contact/enquiry forms, authenticated by the website key from Settings › Channels (or WEBSITE_WEBHOOK_SECRET). */
 export async function website(req: Request, res: Response) {
-  if (!env.WEBSITE_WEBHOOK_SECRET) {
-    throw new ApiError(503, "Website webhook not configured: set WEBSITE_WEBHOOK_SECRET in the backend environment", "NOT_CONFIGURED");
+  const { webhookSecret } = (await getCredentials("WEBSITE")).creds;
+  if (!webhookSecret) {
+    throw new ApiError(503, "Website webhook not configured: create a key in Settings › Channels", "NOT_CONFIGURED");
   }
   const token = req.get("x-webhook-secret") || req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] || (typeof req.query.secret === "string" ? req.query.secret : "");
-  if (!token || !safeEqual(token, env.WEBSITE_WEBHOOK_SECRET)) throw new ApiError(401, "Invalid website webhook secret", "BAD_SIGNATURE");
+  if (!token || !safeEqual(token, webhookSecret)) throw new ApiError(401, "Invalid website webhook secret", "BAD_SIGNATURE");
 
-  const parsed = websiteLeadSchema.safeParse(req.body);
+  const parsed = websiteLeadSchema.safeParse(normalizeFormFields(req.body));
   if (!parsed.success) throw ApiError.badRequest(parsed.error.issues[0]?.message ?? "Invalid website lead payload");
   const d = parsed.data;
   const fullName = d.fullName || d.name;

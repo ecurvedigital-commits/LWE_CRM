@@ -51,6 +51,8 @@ const schema = z.object({
   GOOGLE_ADS_WEBHOOK_KEY: z.string().optional(),
   /** Claude API key: backend only, never sent to the browser or written to logs. */
   ANTHROPIC_API_KEY: z.string().optional(),
+  /** Optional, e.g. redis://127.0.0.1:6379: remembers answers Claude already gave. */
+  REDIS_URL: z.string().optional(),
   /** Drafts replies and templates. */
   AI_REPLY_MODEL: z.string().default("claude-sonnet-5-5"),
   /** Reads chats: language, intent, urgency, stage, summary. */

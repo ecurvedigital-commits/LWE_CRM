@@ -60,6 +60,7 @@ export async function findContactName(conversationId: string) {
   if (!lines.length) return null;
   const format = zodOutputFormat(NameSchema);
   const { response } = await callClaude({
+    feature: "contact_name",
     model: (await aiModels()).classify, system: SYSTEM, effort: "low", maxTokens: 1000,
     format: { type: "json_schema", schema: format.schema as Record<string, unknown> },
     messages: [{ role: "user", content: `<conversation>\n${lines.join("\n")}\n</conversation>\n\nWho is CONTACT?` }],

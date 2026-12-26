@@ -3,6 +3,7 @@ import { createApp } from "./app.js";
 import { env } from "./config/env.js";
 import { logger } from "./config/logger.js";
 import { prisma } from "./config/prisma.js";
+import { startRedis, stopRedis } from "./config/redis.js";
 import { initSocket } from "./realtime/socket.js";
 import { ensureConnectionRows } from "./services/integration.service.js";
 import { registerAiJobs } from "./services/ai-assistant.service.js";
@@ -22,6 +23,7 @@ async function main() {
   await ensureAutomationDefaults();
   registerAiJobs();
   registerFollowUpJobs();
+  startRedis();
   const app = createApp();
   const server = http.createServer(app);
   initSocket(server);
@@ -36,6 +38,7 @@ async function main() {
     clearInterval(jobs);
     clearInterval(scanners);
     void flushAutomationEvents();
+    stopRedis();
     server.close(() => prisma.$disconnect().finally(() => process.exit(0)));
     setTimeout(() => process.exit(1), 10_000).unref();
   };

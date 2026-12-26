@@ -14,6 +14,7 @@ import { api } from "../../services/api";
 import { fmtDateTime, fmtInr, timeAgo } from "../../utils/format";
 import { HospitalModal } from "../hospitals/HospitalModal";
 import AiSettingsTab from "../ai/AiSettingsTab";
+import { WebsiteLeadsCard } from "./WebsiteLeadsCard";
 import { launchWhatsAppSignup, prepareWhatsAppSignup, SignupCancelled } from "../../utils/whatsappSignup";
 
 function ProfileTab() {
@@ -400,7 +401,7 @@ function ChannelsTab() {
   const changed = () => { setRefresh((r) => r + 1); reloadChannels(); };
   return (
     <div className="space-y-5">
-      {loading && !conns ? <Skeleton className="h-64" /> : error ? <ErrorState error={error} onRetry={reload} /> : <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">{(conns ?? []).filter((c) => !HIDDEN_CHANNELS.includes(c.channel)).map((c) => <ChannelCard key={c.channel} conn={c} onChanged={changed} />)}</div>}
+      {loading && !conns ? <Skeleton className="h-64" /> : error ? <ErrorState error={error} onRetry={reload} /> : <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">{(conns ?? []).filter((c) => !HIDDEN_CHANNELS.includes(c.channel)).map((c) => c.channel === "WEBSITE" ? <WebsiteLeadsCard key={c.channel} conn={c} onChanged={changed} /> : <ChannelCard key={c.channel} conn={c} onChanged={changed} />)}</div>}
       <Card>
         <CardHeader title="Integration log" subtitle="Webhook events and provider API calls. Duplicate deliveries are ignored automatically; failed events can be retried."
           actions={logs.data?.length ? <div className="flex gap-2"><Button size="sm" icon={Trash2} onClick={() => setClearLog("FAILED")}>Clear failed</Button><Button size="sm" variant="danger-ghost" icon={Trash2} onClick={() => setClearLog("ALL")}>Clear all</Button></div> : null} />

@@ -147,11 +147,12 @@ export const WITHHELD_MESSAGE = /^\[(Unsupported message|Message hidden by Whats
 /** Bracketed like other placeholders, so a later history import can fill in the real text. */
 function unsupportedText(m: any) {
   if ((m.errors ?? []).some((e: any) => Number(e?.code) === FIRST_MESSAGE_WITHHELD)) {
-    return "[Message hidden by WhatsApp: this usually happens with a new contact's first message. Open WhatsApp on the phone to read it.]";
+    return "[Message hidden by WhatsApp: this usually happens with a new contact's first message. Open WhatsApp on the phone to read it. (Meta code 131060)]";
   }
   const raw = String(m.unsupported?.type ?? (m.type && m.type !== "unsupported" ? m.type : ""));
+  const code = Number(m.errors?.[0]?.code) || 0;
   const type = UNSUPPORTED_KIND[raw] ?? raw.replace(/[^\w -]/g, "").replace(/_/g, " ").slice(0, 40);
-  return `[Unsupported message${type && !["unknown", "errors"].includes(type) ? ` (${type})` : ""}: WhatsApp did not share its content. Open WhatsApp on the phone to see it.]`;
+  return `[Unsupported message${type && !["unknown", "errors"].includes(type) ? ` (${type})` : ""}: WhatsApp did not share its content. Open WhatsApp on the phone to see it.${code ? ` (Meta code ${code})` : ""}]`;
 }
 
 /** The answers of a submitted WhatsApp form (Flow), one per line. */

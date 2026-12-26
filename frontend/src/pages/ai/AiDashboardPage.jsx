@@ -52,6 +52,34 @@ function Onboarded() {
   );
 }
 
+const FEATURES = {
+  message_reading: "Reading each patient message", reply: "Writing replies", enquiry_details: "Filling in lead details", reply_suggestions: "Reply suggestions",
+  treatment_plan: "Treatment plan text", document_reading: "Reading documents", contact_name: "Finding contact names", crm_assistant: "CRM Assistant chat", template: "Writing templates",
+};
+const REDIS = { connected: ["emerald", "Redis connected"], down: ["rose", "Redis not reachable"], off: ["gray", "Redis not set up"] };
+
+function TokenUsage({ rows, redis }) {
+  const [tone, label] = REDIS[redis] ?? REDIS.off;
+  return (
+    <Card className="mb-5">
+      <CardHeader title="Where Claude tokens go" subtitle="Cached input costs about a tenth of the normal price or less. Reused answers cost nothing." actions={<Badge tone={tone}>{label}</Badge>} />
+      {!rows?.length ? <p className="p-5 text-sm text-slate-500">Nothing recorded in this period yet.</p> : (
+        <div className="overflow-x-auto p-2">
+          <table className="w-full min-w-[680px] text-sm">
+            <thead className="text-xs text-slate-500"><tr>{["Used for", "Requests", "Input tokens", "Of it cached", "Output tokens", "Reused answers", "Cost"].map((h, i) => <th key={h} className={`px-3 py-2 font-semibold ${i ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
+            <tbody className="divide-y divide-slate-100">{rows.map((r) => (
+              <tr key={r.feature}>
+                <td className="px-3 py-2 font-semibold text-slate-800">{FEATURES[r.feature] ?? r.feature}</td>
+                {[fmtNum(r.calls), fmtNum(r.inputTokens), r.inputTokens ? `${Math.round((100 * r.cachedTokens) / r.inputTokens)}%` : "—", fmtNum(r.outputTokens), fmtNum(r.reused), `$${r.usd.toFixed(3)}`].map((v, i) => <td key={i} className="px-3 py-2 text-right tabular-nums text-slate-600">{v}</td>)}
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export default function AiDashboardPage() {
   const [days, setDays] = useState(30);
   const { data: d, loading, error, reload } = useApi("/ai/dashboard", { days });
@@ -76,6 +104,7 @@ export default function AiDashboardPage() {
           <StatCard icon={XCircle} label="Rejected / failed" value={`${d.replies.rejected} / ${d.replies.failed}`} tone="slate" />
         </div>
       )}
+      {d && <TokenUsage rows={d.usage} redis={d.redis} />}
       <Onboarded />
     </div>
   );

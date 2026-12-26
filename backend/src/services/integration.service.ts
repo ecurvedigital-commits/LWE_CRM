@@ -100,6 +100,25 @@ export async function getWebhookSecrets(channel: Channel) {
   return { appSecret: creds.appSecret, verifyToken: creds.verifyToken, pubsubToken: creds.pubsubToken, webhookSecret: creds.webhookSecret };
 }
 
+/** Leads per incoming path, so Settings shows whether each one really works. */
+async function leadIntake() {
+  const since = new Date(Date.now() - 30 * 24 * 3600_000);
+  const google: Prisma.LeadWhereInput = { channel: "WEBSITE", source: { is: { name: "Google Ads" } } };
+  const paths: [string, Prisma.LeadWhereInput][] = [
+    ["website", { channel: "WEBSITE", NOT: google }],
+    ["googleAds", google],
+    ["metaAds", { channel: { in: ["FACEBOOK", "INSTAGRAM"] }, externalRef: { not: null } }],
+  ];
+  return Object.fromEntries(await Promise.all(paths.map(async ([key, path]) => {
+    const where: Prisma.LeadWhereInput = { AND: [path, { deletedAt: null, isDemo: false }] };
+    const [last, recent] = await Promise.all([
+      prisma.lead.findFirst({ where, orderBy: { createdAt: "desc" }, select: { createdAt: true } }),
+      prisma.lead.count({ where: { AND: [where, { createdAt: { gte: since } }] } }),
+    ]);
+    return [key, { lastAt: last?.createdAt ?? null, last30Days: recent }] as const;
+  })));
+}
+
 export async function listConnections() {
   await ensureConnectionRows();
   const rows = await prisma.channelConnection.findMany({ where: { channel: { in: INTEGRATED_CHANNELS } } });
@@ -120,7 +139,8 @@ export async function listConnections() {
       return {
         channel,
         label: adapter.label,
-        status: unreadable ? "ERROR" : configured ? row.status : row.status === "DISCONNECTED" ? "DISCONNECTED" : "NOT_CONFIGURED",
+        // No provider to verify for website leads: a key is all it takes, also one set in .env.
+        status: unreadable ? "ERROR" : configured ? (channel === "WEBSITE" ? "CONNECTED" : row.status) : row.status === "DISCONNECTED" ? "DISCONNECTED" : "NOT_CONFIGURED",
         displayName: row.displayName,
         accountId: row.accountId,
         lastVerifiedAt: row.lastVerifiedAt,
@@ -130,6 +150,7 @@ export async function listConnections() {
         webhookUrl: `${env.PUBLIC_API_URL.replace(/\/$/, "")}${adapter.webhookPath}`,
         oauthCallbackUrl: channel === "GMAIL" ? `${env.PUBLIC_API_URL.replace(/\/$/, "")}/api/channels/gmail/oauth/callback` : undefined,
         docsUrl: adapter.docsUrl,
+        ...(channel === "WEBSITE" ? { googleAdsUrl: `${env.PUBLIC_API_URL.replace(/\/$/, "")}/api/webhooks/google-ads`, intake: await leadIntake() } : {}),
         warnings: webhookWarnings(channel, creds),
         fields: adapter.credentialFields.map((f) => ({
           key: f.key,

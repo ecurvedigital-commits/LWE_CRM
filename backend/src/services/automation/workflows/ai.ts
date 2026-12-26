@@ -7,7 +7,7 @@ import type { AuthUser } from "../../../models/types.js";
 import { realtime } from "../../../realtime/socket.js";
 import { ApiError } from "../../../utils/errors.js";
 import { normalizePhone } from "../../../utils/phone.js";
-import { aiConfigured, aiModels, AiRefusalError, callClaude, describeAiError, textOf } from "../../ai-client.service.js";
+import { aiConfigured, aiModels, AiRefusalError, callClaude, describeAiError, matches, textOf } from "../../ai-client.service.js";
 import { emergencyNotice, looksLikeEmergency, SAFETY_RULES } from "../../ai-assistant.service.js";
 import { contextMessage, firstName, knowledgeBase, leadContext } from "../../ai-context.service.js";
 import { PermanentJobError } from "../../job-queue.service.js";
@@ -88,7 +88,7 @@ async function runExtractionCall(leadId: string) {
   const format = zodOutputFormat(ExtractionSchema);
   try {
     const { response, usage } = await callClaude({
-      model: models.classify, system: EXTRACT_SYSTEM, effort: "low", maxTokens: 2000,
+      feature: "enquiry_details", model: models.classify, system: EXTRACT_SYSTEM, effort: "low", maxTokens: 2000,
       format: { type: "json_schema", schema: format.schema as Record<string, unknown> },
       messages: [contextMessage({ profile, transcript, catalogue, task: "Extract the enquiry details from the whole conversation." })],
     });
@@ -340,7 +340,7 @@ export async function suggestReplies(conversationId: string, language: "patient"
   const format = zodOutputFormat(SuggestionsSchema);
   try {
     const { response, usage } = await callClaude({
-      model: models.reply, system: SUGGEST_SYSTEM, effort: "low", maxTokens: 2500,
+      feature: "reply_suggestions", model: models.reply, system: SUGGEST_SYSTEM, effort: "low", maxTokens: 2500,
       format: { type: "json_schema", schema: format.schema as Record<string, unknown> },
       messages: [contextMessage({ profile, transcript, kb, catalogue, task: `Suggest the next reply to the patient. ${langTask}` })],
     });
@@ -414,7 +414,8 @@ export async function draftTreatmentPlans(leadId: string, user: AuthUser, opts: 
     const format = zodOutputFormat(PlanTextSchema);
     try {
       const { response, usage } = await callClaude({
-        model: models.reply, system: PLAN_SYSTEM, effort: "medium", maxTokens: 2500,
+        feature: "treatment_plan", model: models.reply, system: PLAN_SYSTEM, effort: "medium", maxTokens: 2500,
+        reuse: (t) => matches(PlanTextSchema, t), // depends only on the treatment, not on the patient
         format: { type: "json_schema", schema: format.schema as Record<string, unknown> },
         messages: [{ role: "user", content: `<treatment>${lead.treatment.name} (${lead.treatment.category})${lead.treatment.description ? `: ${lead.treatment.description}` : ""}</treatment>\nDraft the written part of the plan.` }],
       });

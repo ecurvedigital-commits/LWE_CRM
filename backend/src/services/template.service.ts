@@ -74,6 +74,7 @@ export async function generateTemplate(input: { purpose: TemplatePurpose; channe
   const models = await aiModels();
   const format = zodOutputFormat(GeneratedTemplate);
   const { response, usage } = await callClaude({
+    feature: "template",
     model: models.reply,
     effort: "medium",
     maxTokens: 3000,

@@ -79,7 +79,7 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen, followUps
   const { channels, inboxCounts, connected } = useRealtime();
   const navigate = useNavigate();
   // Phone leads are logged manually (no telephony provider needed), so Phone always counts as active.
-  const status = { ...Object.fromEntries((channels ?? []).map((c) => [c.channel, c.status])), PHONE: "CONNECTED" };
+  const status = { ...Object.fromEntries((channels ?? []).filter((c) => c.channel !== "WEBSITE").map((c) => [c.channel, c.status])), PHONE: "CONNECTED" };
   const close = () => setMobileOpen(false);
   const badges = { inbox: inboxCounts?.unreadConversations, followups: followUpsDue, approvals };
   const connectedCount = Object.values(status).filter((s) => s === "CONNECTED").length;

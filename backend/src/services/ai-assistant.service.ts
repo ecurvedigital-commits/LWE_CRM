@@ -118,6 +118,7 @@ export async function analyzeMessage(messageId: string) {
   const models = await aiModels();
   const format = zodOutputFormat(AnalysisSchema);
   const { response, usage } = await callClaude({
+    feature: "message_reading",
     model: models.classify,
     system: ANALYSIS_SYSTEM,
     effort: "low",
@@ -292,7 +293,7 @@ export async function draftReply(input: { leadId: string; conversationId: string
   const task = input.instruction
     ?? `Draft one reply that answers everything the patient sent since our last message.${analysis ? ` Reading of their latest message: intent ${analysis.intent}, urgency ${analysis.urgency}, language ${analysis.language}.` : ""}`;
   const timing = await patientTiming(lead.id);
-  const messages: Anthropic.Beta.BetaMessageParam[] = [contextMessage({ profile, transcript, kb, catalogue, task: `${task}\n${timing.note}` })];
+  const messages: Anthropic.Beta.BetaMessageParam[] = [contextMessage({ profile, transcript, kb, catalogue, ttl: "1h", task: `${task}\n${timing.note}` })];
   const autoReply = await mayAutoReply(lead, input.conversationId);
 
   const actions: { type: string; [k: string]: unknown }[] = [];
@@ -302,7 +303,7 @@ export async function draftReply(input: { leadId: string; conversationId: string
   let modelUsed = models.reply;
 
   for (let turn = 0; turn < MAX_TOOL_TURNS && !reply; turn++) {
-    const { response, usage } = await callClaude({ model: models.reply, system: DRAFT_SYSTEM, tools: DRAFT_TOOLS, effort: "medium", maxTokens: 4000, messages });
+    const { response, usage } = await callClaude({ feature: "reply", systemTtl: "1h", model: models.reply, system: DRAFT_SYSTEM, tools: DRAFT_TOOLS, effort: "medium", maxTokens: 4000, messages });
     modelUsed = response.model ?? modelUsed;
     totals.inputTokens += usage.inputTokens; totals.outputTokens += usage.outputTokens; totals.costUsd += usage.costUsd;
     if (response.stop_reason === "max_tokens") throw new Error("The reply draft was cut off (max_tokens)");

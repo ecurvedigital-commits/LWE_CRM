@@ -1,5 +1,6 @@
 import type { LeadStatus, Prisma } from "@prisma/client";
 import { prisma } from "../config/prisma.js";
+import { redisStatus } from "../config/redis.js";
 import { stageOf } from "../config/pipeline.js";
 import { ApiError } from "../utils/errors.js";
 import { aiConfigured } from "./ai-client.service.js";
@@ -117,6 +118,19 @@ export async function planOnboarding(scope: Prisma.LeadWhereInput, leadId: strin
 
 // ───────────────────────── Dashboard ─────────────────────────
 
+/** Claude requests by purpose, most expensive first. */
+async function usageByFeature(since: Date) {
+  const rows = await prisma.aiUsage.groupBy({ by: ["feature", "reused"], where: { createdAt: { gte: since } }, _count: true, _sum: { inputTokens: true, cachedTokens: true, outputTokens: true, costUsd: true } });
+  const out = new Map<string, { feature: string; calls: number; reused: number; inputTokens: number; cachedTokens: number; outputTokens: number; usd: number }>();
+  for (const r of rows) {
+    const f = out.get(r.feature) ?? { feature: r.feature, calls: 0, reused: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, usd: 0 };
+    if (r.reused) f.reused += r._count; else f.calls += r._count;
+    f.inputTokens += r._sum.inputTokens ?? 0; f.cachedTokens += r._sum.cachedTokens ?? 0; f.outputTokens += r._sum.outputTokens ?? 0; f.usd += Number(r._sum.costUsd ?? 0);
+    out.set(r.feature, f);
+  }
+  return [...out.values()].sort((a, b) => b.usd - a.usd);
+}
+
 export async function aiDashboard(days: number) {
   const since = new Date(Date.now() - days * 24 * 3_600_000);
   const [byStatus, auto, dryRun, analyses, handoffs, emergencies, analysisCost, draftCost, revived, conversions, jobs, followUpsSent] = await Promise.all([
@@ -143,6 +157,8 @@ export async function aiDashboard(days: number) {
     replies: { drafted: byStatus.reduce((a, r) => a + r._count, 0), pending: count("PENDING"), sent: sent - dryRun, autoSent: auto, approvedSent: Math.max(0, sent - dryRun - auto), rejected: count("REJECTED"), failed: count("FAILED"), skipped: count("SKIPPED"), dryRun },
     messagesRead: analyses, handoffs, emergencies, revivedLeads: revived, conversions, followUpsSent,
     jobs: Object.fromEntries(jobs.map((j) => [j.status, j._count])),
+    usage: await usageByFeature(since),
+    redis: redisStatus(),
     cost: {
       usd: Number(analysisCost._sum.costUsd ?? 0) + Number(draftCost._sum.costUsd ?? 0) + Number(chatCost._sum.costUsd ?? 0),
       inputTokens: (analysisCost._sum.inputTokens ?? 0) + (draftCost._sum.inputTokens ?? 0) + (chatCost._sum.inputTokens ?? 0),

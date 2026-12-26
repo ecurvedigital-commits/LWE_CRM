@@ -134,7 +134,7 @@ WordPress (Contact Form 7, WPForms, Elementor) and other form builders can usual
 
 Leads from Google-hosted lead forms can go straight to the CRM:
 
-1. On the VPS, set a key: `echo "GOOGLE_ADS_WEBHOOK_KEY=$(openssl rand -hex 16)" >> /var/www/lwe-crm/backend/.env && pm2 restart lwe-crm --update-env`
+1. In the CRM, open **Settings › Channels › Website & Google Ads** and press **Create key** under Google Ads. (Or set `GOOGLE_ADS_WEBHOOK_KEY` in the backend `.env`.)
 2. In Google Ads, open the lead form › **Export leads › Webhook integration**. Webhook URL: `https://YOUR-CRM-DOMAIN/api/webhooks/google-ads`. Key: the value from step 1.
 3. Press **Send test data**. The CRM accepts it but creates no lead, because it is marked as a test.
 

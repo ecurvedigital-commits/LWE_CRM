@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -63,6 +64,7 @@ describe("reading the mailbox", () => {
 
   it("never turns the CRM's own alerts, receipts or a partner's referral into a form lead", async () => {
     mail({ From: OWN, Subject: "LWE CRM alert – Omar (Website) LD-1" }, "*Name:* Omar\n*Phone:* +971501112222\n*Lead no.:* LD-1\n\n*Message:*\nHeart surgery");
+    mail({ From: OWN, To: "admin@lwecrm.com", Subject: "Good morning – today at LWE" }, "Good morning – today at LWE");
     mail({ From: "Host <billing@host.com>", Subject: "Your receipt" }, "Name: Owner\nPhone: +919812345678\nTotal: 500");
     mail({ From: "Partner <partner@gmail.com>", Subject: "Patient details" }, "Patient Name: Zed\nPhone: +971501112223\nTreatment: Cardiology");
     const r = await poll();
@@ -86,6 +88,44 @@ describe("enquiries in the inbox", () => {
     expect(rows[0]).toMatchObject({ channel: "WEBSITE", enquiry: "Which treatment?: Knee", source: { name: "Google Ads" } });
     expect(rows[0].conversations).toMatchObject([{ channel: "WHATSAPP", externalThreadId: p.slice(1), lastInboundAt: null, unreadCount: 1 }]);
     expect(rows[0].conversations[0].messages[0].body).toContain("Google Ads enquiry form");
+  });
+
+  it("takes website and Google Ads leads with keys created in Settings", async () => {
+    const { auth } = await userWithToken("SUPER_ADMIN");
+    const site = (secret: string, body: object) => request(app).post(`/api/webhooks/website?secret=${secret}`).send(body);
+    const p = phone();
+    const form = { "your-name": "Form Plugin", "your-phone": p, "Your Message": "Cost of IVF?" };
+    try {
+      expect((await site("k".repeat(32), form)).status).toBe(503);
+      const saved = await request(app).put("/api/channels/WEBSITE").set(auth).send({ credentials: { webhookSecret: "k".repeat(32), googleAdsKey: "settings-google-key" } });
+      expect(saved.body.data.result).toMatchObject({ ok: true });
+      expect(JSON.stringify(saved.body)).not.toContain("settings-google-key");
+      expect((await site("wrong", form)).status).toBe(401);
+      expect((await site("k".repeat(32), form)).status).toBe(200);
+      expect(await prisma.lead.findFirst({ where: { patient: { phone: p } }, include: { patient: true } })).toMatchObject({ channel: "WEBSITE", enquiry: "Cost of IVF?", patient: { fullName: "Form Plugin" } });
+      expect((await google({ lead_id: "t2", is_test: true })).status).toBe(401); // the key saved in Settings replaces the one in .env
+      expect((await google({ lead_id: "t2", is_test: true, google_key: "settings-google-key" })).status).toBe(200);
+      const conn = (await request(app).get("/api/channels").set(auth)).body.data.find((c: { channel: string }) => c.channel === "WEBSITE");
+      expect(conn).toMatchObject({ status: "CONNECTED", intake: { website: { last30Days: expect.any(Number) } } });
+      expect(conn.intake.website.lastAt).toBeTruthy();
+    } finally {
+      await prisma.channelConnection.updateMany({ where: { channel: "WEBSITE" }, data: { credentialsEncrypted: null } });
+    }
+  });
+
+  it("removes only the CRM's own old reports from the inbox", async () => {
+    const id = Math.random().toString(36).slice(2);
+    const conv = (n: string, contactHandle: string, messages: [("INBOUND" | "OUTBOUND"), string][]) => prisma.conversation.create({
+      data: { channel: "GMAIL", externalThreadId: `${id}-${n}`, contactName: n, contactHandle, messages: { create: messages.map(([direction, body]) => ({ direction, body, kind: "EMAIL" as const })) } },
+    });
+    const report = "End of day – LWE summary\n\n• New leads today: 1";
+    await conv("admin", "admin@lwecrm.com", [["OUTBOUND", report], ["INBOUND", "Address not found"]]);
+    await conv("owner", "owner@example.org", [["OUTBOUND", report]]);
+    await conv("answered", "owner2@example.org", [["OUTBOUND", report], ["INBOUND", "Thanks, call them"]]);
+    await conv("patient", "patient@example.org", [["OUTBOUND", "Good morning, your visa letter is ready"]]);
+    await prisma.$executeRawUnsafe(readFileSync(new URL("../prisma/migrations/20261226090000_remove_crm_report_threads/migration.sql", import.meta.url), "utf8"));
+    const left = await prisma.conversation.findMany({ where: { externalThreadId: { startsWith: id } }, select: { contactName: true }, orderBy: { contactName: "asc" } });
+    expect(left.map((c) => c.contactName)).toEqual(["answered", "patient"]);
   });
 
   it("joins the second copy of the same form to the first lead", async () => {

@@ -4,6 +4,7 @@ import { gmailAdapter } from "./gmail.js";
 import { instagramAdapter } from "./instagram.js";
 import { phoneAdapter } from "./phone.js";
 import type { ChannelAdapter } from "./types.js";
+import { websiteAdapter } from "./website.js";
 import { whatsappAdapter } from "./whatsapp.js";
 
 export const adapters: Partial<Record<Channel, ChannelAdapter>> = {
@@ -12,6 +13,7 @@ export const adapters: Partial<Record<Channel, ChannelAdapter>> = {
   FACEBOOK: facebookAdapter,
   GMAIL: gmailAdapter,
   PHONE: phoneAdapter,
+  WEBSITE: websiteAdapter,
 };
 
 export const INTEGRATED_CHANNELS = Object.keys(adapters) as Channel[];

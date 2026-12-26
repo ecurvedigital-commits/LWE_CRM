@@ -1489,3 +1489,20 @@ model PatientFeedback {
   @@index([leadId])
   @@index([status, submittedAt])
 }
+
+/// One row per Claude request: where tokens and money go (AI dashboard).
+model AiUsage {
+  id           String   @id @default(cuid())
+  feature      String
+  model        String
+  /// All input tokens, including those read from Anthropic's prompt cache.
+  inputTokens  Int      @default(0)
+  cachedTokens Int      @default(0)
+  outputTokens Int      @default(0)
+  costUsd      Decimal  @default(0) @db.Decimal(12, 6)
+  /// Answered from Redis: Claude was not asked.
+  reused       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt, feature])
+}

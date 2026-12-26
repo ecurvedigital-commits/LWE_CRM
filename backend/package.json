@@ -51,6 +51,7 @@
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "prisma": "^6.19.3",
+    "redis": "^5.12.5",
     "socket.io": "^4.8.4",
     "swagger-ui-express": "^5.0.1",
     "tsx": "^4.23.15",

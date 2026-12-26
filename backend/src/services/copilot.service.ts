@@ -873,7 +873,7 @@ async function advance(user: AuthUser, chat: ChatRow, messages: Param[]) {
   for (let step = 0; step < MAX_STEPS; step++) {
     let result;
     try {
-      result = await callClaude({ model: models.reply, system: `${SYSTEM}\n\nCurrent user: ${user.name}, role ${user.roleName}.`, messages: await withFiles(user.id, messages, fileCache), tools: TOOLS, effort: "low", maxTokens: 3000 });
+      result = await callClaude({ feature: "crm_assistant", growing: true, model: models.reply, system: `${SYSTEM}\n\nCurrent user: ${user.name}, role ${user.roleName}.`, messages: await withFiles(user.id, messages, fileCache), tools: TOOLS, effort: "low", maxTokens: 3000 });
     } catch (e) {
       if (e instanceof ApiError) throw e;
       if (e instanceof AiRefusalError) throw ApiError.badRequest("The assistant could not help with this request. Try rephrasing it.");
@@ -920,7 +920,7 @@ async function advance(user: AuthUser, chat: ChatRow, messages: Param[]) {
   if (!pending && last.role === "assistant" && Array.isArray(last.content) && last.content.some((b) => (b as { type: string }).type === "tool_use")) {
     const open = (last.content as Block[]).filter((b): b is Anthropic.Beta.BetaToolUseBlockParam => b.type === "tool_use");
     messages.push({ role: "user", content: [...open.map((b) => actionResult(b.id, { error: "Stopped: too many steps" }, true)), { type: "text", text: "Stop using tools and answer with what you have." }] });
-    const r = await callClaude({ model: models.reply, system: `${SYSTEM}\n\nCurrent user: ${user.name}, role ${user.roleName}.`, messages: await withFiles(user.id, messages, fileCache), tools: TOOLS, effort: "low", maxTokens: 1500 }).catch(() => null);
+    const r = await callClaude({ feature: "crm_assistant", growing: true, model: models.reply, system: `${SYSTEM}\n\nCurrent user: ${user.name}, role ${user.roleName}.`, messages: await withFiles(user.id, messages, fileCache), tools: TOOLS, effort: "low", maxTokens: 1500 }).catch(() => null);
     if (r) {
       totals.input += r.usage.inputTokens; totals.output += r.usage.outputTokens; totals.cost += r.usage.costUsd;
       messages.push({ role: "assistant", content: r.response.content.filter((b) => b.type === "text") as unknown as Block[] });

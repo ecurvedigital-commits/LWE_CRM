@@ -95,4 +95,4 @@ export function formVisitor(m: { fromEmail: string; replyTo?: { name?: string | 
 }
 
 /** The CRM's own mail to the owner or staff (lead alerts, daily report): never shown as a conversation. */
-export const isStaffMailSubject = (subject?: string | null) => /^LWE CRM (alert|report)\b/i.test(subject?.trim() ?? "");
+export const isStaffMailSubject = (subject?: string | null) => /^(LWE CRM (alert|report)\b|Good morning [–-] today at LWE|End of day [–-] LWE summary)/i.test(subject?.trim() ?? "");
