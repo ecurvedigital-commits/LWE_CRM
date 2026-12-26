@@ -35,6 +35,8 @@ describe("job queue: no duplicate work", () => {
   });
 
   it("never gives the same job to two workers claiming at the same time", async () => {
+    // Jobs left over from other test files would use up the claims below.
+    await prisma.job.updateMany({ where: { status: "QUEUED" }, data: { status: "CANCELLED" } });
     const type = `test.claim.${uid()}`;
     for (let i = 0; i < 6; i++) await enqueueJob(type, { i }, { idempotencyKey: `${type}:${i}` });
     const [a, b, c] = await Promise.all([claimJobs(4), claimJobs(4), claimJobs(4)]);

@@ -1,3 +1,5 @@
+// Sets the test configuration first: the seed below needs it where there is no .env file (GitHub Actions).
+import "./env.js";
 import { execSync } from "node:child_process";
 import { PrismaClient } from "@prisma/client";
 
