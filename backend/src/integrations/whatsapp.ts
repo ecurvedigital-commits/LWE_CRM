@@ -1,10 +1,33 @@
 import { readFile } from "node:fs/promises";
+import { env } from "../config/env.js";
 import { graphGet, graphPost, graphUrl, isWhatsAppUserId } from "./meta.js";
 import { providerFetch } from "./http.js";
 import type { ChannelAdapter, OutboundAttachment } from "./types.js";
 
 /** A phone number goes in `to`; a contact whose number WhatsApp hides is addressed by user id in `recipient`. */
 const recipient = (threadId: string) => (isWhatsAppUserId(threadId) ? { recipient: threadId } : { to: threadId.replace(/^\+/, "") });
+
+const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
+export const isProtectedNumber = (number: unknown) => !!digits(number) && env.WHATSAPP_PROTECTED_NUMBERS.split(",").map(digits).includes(digits(number));
+
+/**
+ * Delivers a WhatsApp account's webhooks to our Meta app. On a test copy (WHATSAPP_WEBHOOK_OVERRIDE) they go to
+ * this copy's own URL. Every call must repeat the override: Meta removes it when the body is empty.
+ */
+export async function subscribeWhatsAppAccount(wabaId: string, token: string, verifyToken?: string) {
+  const path = `${encodeURIComponent(wabaId)}/subscribed_apps`;
+  if (env.WHATSAPP_WEBHOOK_OVERRIDE !== "true") return graphPost(path, token, {});
+  if (!verifyToken) throw new Error("save the webhook verify token in Settings › Channels › WhatsApp first");
+  // The override covers every number of the account, so it would also take a protected number's live messages.
+  let next: string | undefined = "";
+  while (next !== undefined) {
+    const page: any = await graphGet(`${encodeURIComponent(wabaId)}/phone_numbers?fields=id,display_phone_number&limit=100${next ? `&after=${encodeURIComponent(next)}` : ""}`, token);
+    const locked = (page?.data ?? []).find((n: any) => isProtectedNumber(n.display_phone_number));
+    if (locked) throw new Error(`this account also holds ${locked.display_phone_number}, which is locked. Use a separate WhatsApp Business account for the test number`);
+    next = page?.paging?.next ? page.paging.cursors?.after : undefined;
+  }
+  return graphPost(path, token, { override_callback_uri: `${env.PUBLIC_API_URL.replace(/\/$/, "")}/api/webhooks/whatsapp`, verify_token: verifyToken });
+}
 
 export const whatsappAdapter: ChannelAdapter = {
   channel: "WHATSAPP",
@@ -27,7 +50,7 @@ export const whatsappAdapter: ChannelAdapter = {
       // Connected by hand (token + IDs, no Embedded Signup): subscribe this app to the WhatsApp account so its webhooks reach the CRM.
       if (c.wabaId) {
         try {
-          await graphPost(`${encodeURIComponent(c.wabaId)}/subscribed_apps`, c.accessToken, {});
+          await subscribeWhatsAppAccount(c.wabaId, c.accessToken, c.verifyToken);
         } catch (e) {
           return { ok: false, error: `Phone number works, but the app could not subscribe to WhatsApp Business Account ${c.wabaId}: ${(e as Error).message}` };
         }

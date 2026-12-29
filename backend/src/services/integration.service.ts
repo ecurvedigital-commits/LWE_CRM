@@ -5,7 +5,7 @@ import { prisma } from "../config/prisma.js";
 import type { EmailBlocks } from "../integrations/branded-email.js";
 import { brandedEmail } from "./email-brand.service.js";
 import { getAdapter, INTEGRATED_CHANNELS } from "../integrations/registry.js";
-import { fetchLeadgen, graphGet, WITHHELD_MESSAGE } from "../integrations/meta.js";
+import { fetchLeadgen, graphGet, WITHHELD_MESSAGE, type WhatsAppAccountEvent } from "../integrations/meta.js";
 import { fetchGmailHistory, gmailCurrentHistoryId, startGmailWatch, stopGmailWatch } from "../integrations/gmail.js";
 import { pollImapInbox, usesAppPassword } from "../integrations/email-imap.js";
 import type { FormLead } from "../integrations/form-lead-email.js";
@@ -247,6 +247,36 @@ export async function disconnect(channel: Channel) {
     data: { credentialsEncrypted: null, config: Prisma.DbNull, status: "DISCONNECTED", lastError: warning ?? null, displayName: null },
   });
   return { disconnected: true, ...(warning ? { warning } : {}) };
+}
+
+const DISCONNECT_REASON: Record<string, string> = {
+  ACCOUNT_DISCONNECTED: "it was disconnected in the WhatsApp Business app",
+  PRIMARY_INACTIVITY: "WhatsApp Business was not opened on the phone for about 14 days",
+  COMPANION_INACTIVITY: "the linked device was inactive for too long",
+  CHANGE_NUMBER: "the phone number was changed in the app",
+  USER_RE_REGISTERED: "the number was registered again on a phone",
+  BUSINESS_DOWNGRADE: "the number moved from WhatsApp Business to the ordinary WhatsApp app",
+};
+
+/** Shows in Settings, and tells channel admins, when the connected WhatsApp account leaves or returns. */
+export async function applyWhatsAppAccountEvent(e: WhatsAppAccountEvent) {
+  const { creds } = await getCredentials("WHATSAPP");
+  if (!creds.wabaId || e.wabaId !== creds.wabaId) return false;
+  const row = await prisma.channelConnection.findUnique({ where: { channel: "WHATSAPP" } });
+  const config = (row?.config ?? {}) as { connectedAt?: string; displayPhoneNumber?: string };
+  const own = config.displayPhoneNumber?.replace(/\D/g, "");
+  if (e.phone && own && e.phone !== own) return false;
+  if (e.event === "ACCOUNT_RECONNECTED") {
+    await verifyConnection("WHATSAPP");
+    return true;
+  }
+  if (!["PARTNER_REMOVED", "ACCOUNT_OFFBOARDED"].includes(e.event)) return false;
+  // A late event from before the number was connected again.
+  if (e.time && config.connectedAt && e.time * 1000 < new Date(config.connectedAt).getTime()) return false;
+  const lastError = `WhatsApp was disconnected${DISCONNECT_REASON[e.reason ?? ""] ? `: ${DISCONNECT_REASON[e.reason!]}` : ""}. Connect the number again with Connect with Meta.`;
+  await prisma.channelConnection.update({ where: { channel: "WHATSAPP" }, data: { status: "ERROR", lastError } });
+  await notifyPermissionHolders("channels.manage", { type: "channel.disconnected", title: "WhatsApp disconnected", body: lastError, link: "/settings" });
+  return true;
 }
 
 export async function isConnected(channel: Channel) {

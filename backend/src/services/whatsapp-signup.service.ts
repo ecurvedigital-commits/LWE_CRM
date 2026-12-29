@@ -4,6 +4,7 @@ import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import { prisma } from "../config/prisma.js";
 import { graphGet, graphPost, graphUrl } from "../integrations/meta.js";
+import { isProtectedNumber as isProtected, subscribeWhatsAppAccount } from "../integrations/whatsapp.js";
 import { providerFetch } from "../integrations/http.js";
 import { sha256 } from "../utils/crypto.js";
 import { ApiError } from "../utils/errors.js";
@@ -44,7 +45,7 @@ export async function getSignupConfig() {
 
 // ───────────────────────── One-time client links ─────────────────────────
 
-export async function createSignupLink(userId: string) {
+export async function createSignupLink(userId: string, allowReplace = false) {
   await getSignupConfig(); // fail early: a link is useless until the Meta app values are saved
   const token = crypto.randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + SIGNUP_LINK_TTL_HOURS * 3600_000);
@@ -52,7 +53,7 @@ export async function createSignupLink(userId: string) {
     // Only the newest link works: older unused links are revoked.
     prisma.whatsAppSignupLink.updateMany({ where: { usedAt: null, revokedAt: null }, data: { revokedAt: new Date() } }),
     prisma.whatsAppSignupLink.deleteMany({ where: { expiresAt: { lte: new Date(Date.now() - 30 * 86400_000) } } }),
-    prisma.whatsAppSignupLink.create({ data: { tokenHash: sha256(token), createdById: userId, expiresAt } }),
+    prisma.whatsAppSignupLink.create({ data: { tokenHash: sha256(token), createdById: userId, expiresAt, allowReplace } }),
   ]);
   return { token, expiresAt };
 }
@@ -82,7 +83,7 @@ export async function completeSignupViaLink(token: string, input: SignupResult) 
   });
   if (claimed.count !== 1) throw new ApiError(410, INVALID_LINK, "LINK_INVALID");
   try {
-    return { ...(await completeSignup(input)), createdById: link.createdById };
+    return { ...(await completeSignup(input, link.allowReplace)), createdById: link.createdById };
   } catch (e) {
     // Let the client retry with the same link if Meta or the network failed.
     await prisma.whatsAppSignupLink.updateMany({ where: { id: link.id, expiresAt: { gt: new Date() } }, data: { usedAt: null } });
@@ -104,15 +105,43 @@ async function exchangeCode(code: string, appId: string, appSecret: string) {
   }
 }
 
-export async function completeSignup(input: SignupResult) {
+const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
+
+/**
+ * The CRM holds one WhatsApp number. Refuses to touch a protected number, and to replace a different connected
+ * number unless an admin agreed. Runs before anything is changed at Meta or in the CRM.
+ */
+async function assertMayConnect(number: { id: string; display_phone_number?: string }, creds: Record<string, string>, allowReplace: boolean) {
+  if (isProtected(number.display_phone_number)) {
+    throw new ApiError(409, `${number.display_phone_number} is locked in the CRM (WHATSAPP_PROTECTED_NUMBERS), so it was not connected. Use another number.`, "NUMBER_PROTECTED");
+  }
+  if (!creds.phoneNumberId || creds.phoneNumberId === number.id) return;
+  // Always ask Meta which number this is: the saved name can be out of date.
+  const current: string | undefined = creds.accessToken
+    ? await graphGet(`${encodeURIComponent(creds.phoneNumberId)}?fields=display_phone_number`, creds.accessToken).then((r) => r?.display_phone_number, () => undefined)
+    : undefined;
+  const row = current ? null : await prisma.channelConnection.findUnique({ where: { channel: "WHATSAPP" } });
+  const known = current ?? (row?.accountId === creds.phoneNumberId ? row.displayName?.match(/\(([^()]*)\)$/)?.[1] : undefined);
+  if (isProtected(known)) {
+    throw new ApiError(409, `The CRM is connected to ${known}, which is locked (WHATSAPP_PROTECTED_NUMBERS). Test the new number on a separate copy of the CRM.`, "NUMBER_PROTECTED");
+  }
+  if (!digits(known) && env.WHATSAPP_PROTECTED_NUMBERS.split(",").some(digits)) {
+    throw new ApiError(409, "The CRM could not check which WhatsApp number is connected now, so nothing was changed. Fix or disconnect that connection first.", "NUMBER_UNKNOWN");
+  }
+  if (!allowReplace) {
+    throw new ApiError(409, `The CRM is already connected to ${known || "another WhatsApp number"}. Nothing was changed. An administrator must allow replacing it in Settings › Channels › WhatsApp.`, "ALREADY_CONNECTED");
+  }
+}
+
+export async function completeSignup(input: SignupResult, allowReplace = false) {
   const { appId } = await getSignupConfig();
   const { creds } = await getCredentials("WHATSAPP");
   const accessToken = await exchangeCode(input.code, appId!, creds.appSecret!);
 
   // Never trust ids from the browser on their own: the number must belong to the WABA this token can manage.
-  let numbers: { id: string; display_phone_number?: string; verified_name?: string }[];
+  let numbers: { id: string; display_phone_number?: string; verified_name?: string; is_on_biz_app?: boolean }[];
   try {
-    numbers = (await graphGet(`${encodeURIComponent(input.wabaId)}/phone_numbers?fields=id,display_phone_number,verified_name`, accessToken))?.data ?? [];
+    numbers = (await graphGet(`${encodeURIComponent(input.wabaId)}/phone_numbers?fields=id,display_phone_number,verified_name,is_on_biz_app`, accessToken))?.data ?? [];
   } catch (e) {
     throw ApiError.badRequest(`Could not read the WhatsApp Business account from Meta: ${(e as Error).message}`);
   }
@@ -123,19 +152,29 @@ export async function completeSignup(input: SignupResult) {
       : "Meta did not say which WhatsApp number was connected. Start Connect WhatsApp again.");
   }
 
+  await assertMayConnect(number, creds, allowReplace);
+  // The popup also lets people pick an ordinary number: Meta, not the browser, says which kind this one is.
+  const mode: SignupMode = number.is_on_biz_app === undefined ? input.mode : number.is_on_biz_app ? "coexistence" : "cloud_api";
+
   // Deliver this WABA's webhooks (messages, phone-app echoes, history) to our Meta app.
   try {
-    await graphPost(`${encodeURIComponent(input.wabaId)}/subscribed_apps`, accessToken, {});
+    await subscribeWhatsAppAccount(input.wabaId, accessToken, creds.verifyToken);
   } catch (e) {
     throw ApiError.badRequest(`Meta did not allow webhook subscription for this WhatsApp account: ${(e as Error).message}`);
   }
 
+  const before = await prisma.channelConnection.findUnique({ where: { channel: "WHATSAPP" } });
   const result = await saveCredentials("WHATSAPP", { phoneNumberId: number.id, accessToken, wabaId: input.wabaId });
+  if (!result.ok && before) {
+    // Keep the previous connection working when the new one cannot be verified.
+    const { credentialsEncrypted, status, lastError } = before;
+    await prisma.channelConnection.update({ where: { channel: "WHATSAPP" }, data: { credentialsEncrypted, status, lastError } });
+  }
   if (!result.ok) throw ApiError.badRequest(result.error ?? "WhatsApp connection could not be verified");
 
   const warnings: string[] = [];
   let historySync: "requested" | "failed" | "not_applicable" = "not_applicable";
-  if (input.mode === "coexistence") {
+  if (mode === "coexistence") {
     // Names saved in the phone's address book. Optional: chats work without them.
     await graphPost(`${number.id}/smb_app_data`, accessToken, { messaging_product: "whatsapp", sync_type: "smb_app_state_sync" })
       .catch(() => logger.warn({ phoneNumberId: number.id }, "WhatsApp contact sync request failed"));
@@ -158,7 +197,7 @@ export async function completeSignup(input: SignupResult) {
     data: {
       config: {
         ...((row.config ?? {}) as Record<string, unknown>),
-        onboarding: input.mode,
+        onboarding: mode,
         wabaId: input.wabaId,
         businessId: input.businessId ?? null,
         displayPhoneNumber: number.display_phone_number ?? null,
@@ -170,7 +209,7 @@ export async function completeSignup(input: SignupResult) {
   await prisma.integrationLog.create({
     data: {
       channel: "WHATSAPP", direction: "OUTBOUND", eventType: "embedded_signup.complete", status: "PROCESSED", processedAt: new Date(),
-      payload: { wabaId: input.wabaId, phoneNumberId: number.id, mode: input.mode, historySync },
+      payload: { wabaId: input.wabaId, phoneNumberId: number.id, mode, historySync },
       ...(warnings.length ? { error: warnings.join(" ").slice(0, 500) } : {}),
     },
   });
@@ -179,7 +218,7 @@ export async function completeSignup(input: SignupResult) {
     displayName: result.displayName ?? `${number.verified_name ?? "WhatsApp"} (${number.display_phone_number ?? number.id})`,
     phoneNumberId: number.id,
     wabaId: input.wabaId,
-    mode: input.mode,
+    mode,
     historySync,
     warnings,
   };

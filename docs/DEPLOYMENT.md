@@ -152,7 +152,7 @@ One-time setup in the Meta app (developers.facebook.com):
 1. The app must be a **Business** app with the WhatsApp product, onboarded as a **Tech Provider** (or Solution Partner), with Advanced Access to `whatsapp_business_management` and `whatsapp_business_messaging`. Embedded Signup for other businesses needs this.
 2. **Facebook Login for Business › Configurations:** create a configuration for WhatsApp Embedded Signup and copy its **Configuration ID**.
 3. **Facebook Login for Business › Settings:** add the CRM frontend's domain (for example the Netlify site) to **Allowed domains for the JavaScript SDK** and turn on Login with the JavaScript SDK. HTTPS is required.
-4. **WhatsApp › Configuration › Webhooks:** callback URL `<PUBLIC_API_URL>/api/webhooks/whatsapp` with the verify token, then subscribe to the fields `messages`, `smb_message_echoes` (messages sent from the phone app), `history` (shared chat history) and `smb_app_state_sync` (names saved in the phone's contacts).
+4. **WhatsApp › Configuration › Webhooks:** callback URL `<PUBLIC_API_URL>/api/webhooks/whatsapp` with the verify token, then subscribe to the fields `messages`, `smb_message_echoes` (messages sent from the phone app), `history` (shared chat history) `smb_app_state_sync` (names saved in the phone's contacts) and `account_update` (the number was disconnected or reconnected).
 
 In the CRM, open **Settings › Channels › WhatsApp** and save the **Meta App ID**, **Embedded Signup configuration ID**, **Meta App Secret** and **webhook verify token** (or set `META_APP_ID`, `WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`). Then either:
 
@@ -160,6 +160,25 @@ In the CRM, open **Settings › Channels › WhatsApp** and save the **Meta App 
 - click **Create link for client** and send the link. It opens `/connect/whatsapp` on the CRM frontend, needs no CRM login, works once and expires after 72 hours; creating a new link cancels the previous one.
 
 On completion the backend exchanges Meta's code for a business token, checks that the phone number belongs to the selected WhatsApp Business account, subscribes the app to that account's webhooks, saves the phone number ID, token and account ID, verifies the connection and requests chat-history sync (Meta allows this only within 24 hours of onboarding). Shared history is stored in the inbox without creating leads, unread counts or notifications; threads that only have history are filed as Resolved until the contact writes again. Messages the business sends from the phone app are recorded as outbound messages.
+
+**Test with a spare number first.** The CRM holds one WhatsApp number, and connecting another replaces it. Numbers in `WHATSAPP_PROTECTED_NUMBERS` (default: the clinic's main number, +91 99533 71400) can be neither connected nor replaced by Connect with Meta. This lock works in the CRM only: Meta's popup finishes its own onboarding before the CRM sees the number, so never enter or scan a protected number there. If the live CRM already uses the main number, test on a separate copy of the CRM with its own database. After the test, set the variable to an empty value to unlock the number. Any other connected number is replaced only when an admin ticks the box in Settings.
+
+Test checklist (spare number on WhatsApp Business app 2.24.17 or newer):
+
+1. Connect it, choose to share chats, and check that Settings shows the spare number as Connected.
+2. Send a message to it from another phone: it appears in the CRM inbox.
+3. Reply from the CRM: it arrives, and also shows in the phone app.
+4. Reply from the phone app: it appears in the CRM as an outgoing message.
+5. Check that old chats arrive.
+6. On the phone, use **Settings › Account › Business Platform › Disconnect Account**: the CRM shows the channel as disconnected and notifies admins.
+
+**Test copy that shares the Meta app with the live CRM.** Give it its own HTTPS address, database and secrets, and set `WHATSAPP_WEBHOOK_OVERRIDE=true`. Do not copy the live `.env`: with the live Gmail, Facebook or WhatsApp values the copy would act on live accounts. When a number is connected, the copy registers its own URL as the callback of that WhatsApp Business account; the app's callback URL and other accounts stay as they are.
+
+- The test number needs its own WhatsApp Business account. The override covers a whole account, so the copy refuses one that also holds a protected number.
+- Meta overrides `messages`, `smb_message_echoes`, `history` and `smb_app_state_sync`, but always sends `account_update` to the app's main callback URL. A disconnect from the phone therefore does not show by itself on the test copy: press **Save & verify** there, or try to send a message, to see that access has ended.
+- Fields are subscribed for the whole app. Adding a missing field in the Meta app also applies to the live CRM.
+
+Webhook events for numbers other than the connected one are ignored and listed in the integration log as `other_number`.
 
 Limits set by Meta: the business must open WhatsApp Business on the phone at least every 14 days; group chats, disappearing and view-once messages are not available through the API; some linked devices may need re-linking. Check Meta's current coexistence documentation for country availability.
 

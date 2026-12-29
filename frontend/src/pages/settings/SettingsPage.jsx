@@ -175,6 +175,8 @@ function WhatsAppConnectBox({ conn, onChanged }) {
   const [config, setConfig] = useState(null);
   const [busy, setBusy] = useState("");
   const [link, setLink] = useState(null);
+  const [replaceExisting, setReplaceExisting] = useState(false);
+  const connectedNumber = conn.fields?.find((f) => f.key === "phoneNumberId")?.hasValue ? conn.displayName || "the current WhatsApp number" : "";
   useEffect(() => {
     if (!ready) return undefined;
     let active = true;
@@ -186,7 +188,7 @@ function WhatsAppConnectBox({ conn, onChanged }) {
   const connect = () => {
     setBusy("connect");
     launchWhatsAppSignup(config, "coexistence")
-      .then((result) => api.post("/channels/whatsapp/embedded-signup/complete", result))
+      .then((result) => api.post("/channels/whatsapp/embedded-signup/complete", { ...result, replaceExisting }))
       .then((r) => {
         toast.success(`Connected: ${r.displayName}${r.historySync === "requested" ? ". Old chats will appear over the next few minutes." : ""}`);
         (r.warnings ?? []).forEach((w) => toast.error(w, "Connected with a warning"));
@@ -198,7 +200,7 @@ function WhatsAppConnectBox({ conn, onChanged }) {
   const createLink = async () => {
     setBusy("link");
     try {
-      const r = await api.post("/channels/whatsapp/signup-links");
+      const r = await api.post("/channels/whatsapp/signup-links", { replaceExisting });
       setLink({ url: `${window.location.origin}/connect/whatsapp?token=${encodeURIComponent(r.token)}`, expiresAt: r.expiresAt });
     } catch (e) { toast.error(e); } finally { setBusy(""); }
   };
@@ -209,6 +211,12 @@ function WhatsAppConnectBox({ conn, onChanged }) {
     <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
       <p className="text-sm font-semibold text-emerald-900">Connect with Meta (recommended)</p>
       <p className="text-xs text-emerald-900/80">For numbers already on the WhatsApp Business app. The phone stays logged in, no chats are deleted, and replies can be sent from both the phone and the CRM. The number owner scans a QR code from their phone, so if they are not with you, send them a client link.</p>
+      {ready && connectedNumber && (
+        <label className="flex items-start gap-2 text-xs text-amber-900">
+          <input type="checkbox" className="mt-0.5" checked={replaceExisting} onChange={(e) => { setReplaceExisting(e.target.checked); setLink(null); }} />
+          <span>Allow a different number to replace {connectedNumber}. The CRM uses one WhatsApp number at a time. Leave this off to reconnect the same number.</span>
+        </label>
+      )}
       {!ready ? (
         <p className="text-xs text-amber-800">First save the Meta App ID, Embedded Signup configuration ID and Meta App Secret below.</p>
       ) : (

@@ -14,6 +14,11 @@ export const completeSchema = z.object({
   mode: z.enum(["coexistence", "cloud_api"]).default("coexistence"),
 });
 
+/** Only signed-in admins may agree to replace a connected number; the public link carries its own setting. */
+const replaceExisting = z.boolean().default(false);
+export const adminCompleteSchema = completeSchema.extend({ replaceExisting });
+export const createLinkSchema = z.object({ replaceExisting });
+
 const token = z.string().min(20).max(128);
 export const linkCheckSchema = z.object({ token });
 export const linkCompleteSchema = completeSchema.extend({ token });
@@ -23,14 +28,16 @@ export async function config(_req: Request, res: Response) {
 }
 
 export async function complete(req: Request, res: Response) {
-  const result = await completeSignup(res.locals.body);
+  const { replaceExisting: allowReplace, ...input } = res.locals.body as z.infer<typeof adminCompleteSchema>;
+  const result = await completeSignup(input, allowReplace);
   await audit(req, "channel.whatsapp.embedded_signup", "ChannelConnection", "WHATSAPP", { wabaId: result.wabaId, phoneNumberId: result.phoneNumberId, mode: result.mode, via: "settings" });
   ok(res, result);
 }
 
 export async function createLink(req: Request, res: Response) {
-  const link = await createSignupLink(req.user!.id);
-  await audit(req, "channel.whatsapp.signup_link.create", "WhatsAppSignupLink", null, { expiresAt: link.expiresAt });
+  const { replaceExisting: allowReplace } = res.locals.body as z.infer<typeof createLinkSchema>;
+  const link = await createSignupLink(req.user!.id, allowReplace);
+  await audit(req, "channel.whatsapp.signup_link.create", "WhatsAppSignupLink", null, { expiresAt: link.expiresAt, allowReplace });
   ok(res, link);
 }
 

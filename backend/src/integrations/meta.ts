@@ -200,6 +200,49 @@ export interface WhatsAppHistoryChunk {
 /** A contact saved in the phone's address book, shared by the WhatsApp Business app (`smb_app_state_sync`). */
 export interface WhatsAppContactName { phone: string; name: string }
 
+/** The business (or WhatsApp itself) disconnected, moved or reconnected its account (`account_update`). */
+export interface WhatsAppAccountEvent { event: string; wabaId: string; phone?: string; reason?: string; initiatedBy?: string; time?: number }
+
+export function parseWhatsAppAccountEvents(payload: any): WhatsAppAccountEvent[] {
+  const out: WhatsAppAccountEvent[] = [];
+  for (const entry of payload?.entry ?? []) {
+    for (const change of entry?.changes ?? []) {
+      const v = change?.value;
+      if (change?.field !== "account_update" || !v?.event) continue;
+      const info = v.disconnection_info ?? {};
+      out.push({
+        event: String(v.event),
+        // On PARTNER_REMOVED entry.id is the partner's business, not the WhatsApp account.
+        wabaId: String(v.waba_info?.waba_id ?? entry.id ?? ""),
+        ...(v.phone_number ? { phone: digitsOnly(v.phone_number) } : {}),
+        ...(info.reason ? { reason: String(info.reason) } : {}),
+        ...(info.initiated_by ? { initiatedBy: String(info.initiated_by) } : {}),
+        ...(Number(entry.time) ? { time: Number(entry.time) } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * One Meta app receives the webhooks of every business that connected to it. Keeps only the changes for the
+ * number this CRM is connected to, and lists the other numbers that were left out.
+ */
+export function onlyWhatsAppNumber(payload: any, phoneNumberId?: string): { payload: any; otherNumbers: string[] } {
+  if (!phoneNumberId) return { payload, otherNumbers: [] };
+  const other = new Set<string>();
+  const entry = (payload?.entry ?? []).map((e: any) => ({
+    ...e,
+    changes: (e?.changes ?? []).filter((c: any) => {
+      const id = c?.value?.metadata?.phone_number_id;
+      if (!id || String(id) === phoneNumberId) return true;
+      other.add(String(id));
+      return false;
+    }),
+  }));
+  return { payload: { ...payload, entry }, otherNumbers: [...other] };
+}
+
 /**
  * WhatsApp Cloud API webhook → normalised messages + delivery statuses.
  * Also handles WhatsApp Business app coexistence: `smb_message_echoes` (messages the business sent from

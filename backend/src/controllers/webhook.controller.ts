@@ -2,8 +2,8 @@ import type { Request, Response } from "express";
 import type { Channel } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../config/prisma.js";
-import { applyWhatsAppContacts, fillWithheldMessage, getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, handleWebsiteLead, applyStatusUpdates, importWhatsAppHistory, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
-import { parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppWebhook, verifyMetaSignature } from "../integrations/meta.js";
+import { applyWhatsAppAccountEvent, applyWhatsAppContacts, fillWithheldMessage, getCredentials, getWebhookSecrets, handleGmailPush, handleLeadgen, handleWebsiteLead, applyStatusUpdates, importWhatsAppHistory, processInboundMessage, recordInbound, runLogged, updateTwilioCallMessage } from "../services/integration.service.js";
+import { onlyWhatsAppNumber, parseLeadgenWebhook, parseMessagingWebhook, parseWhatsAppAccountEvents, parseWhatsAppWebhook, verifyMetaSignature } from "../integrations/meta.js";
 import twilio from "twilio";
 import { parsePhoneEvent, twilioPublicUrl, verifyPhoneSignature, verifyTwilioSignature } from "../integrations/phone.js";
 import { adSourceName } from "../integrations/form-lead-email.js";
@@ -60,7 +60,18 @@ async function ingestStatuses(channel: MetaChannel, statuses: Awaited<ReturnType
 
 export async function whatsapp(req: Request, res: Response) {
   await requireMetaSignature(req, "WHATSAPP");
-  const { messages, statuses, history, contacts } = parseWhatsAppWebhook(req.body);
+  const { creds } = await getCredentials("WHATSAPP");
+  const { payload, otherNumbers } = onlyWhatsAppNumber(req.body, creds.phoneNumberId);
+  for (const id of otherNumbers) {
+    // Visible in the integration log once a day per number, without the other business's message content.
+    const log = await recordInbound("WHATSAPP", "other_number", `other-number:${id}:${new Date().toISOString().slice(0, 10)}`, { phoneNumberId: id });
+    if (log) await prisma.integrationLog.update({ where: { id: log.id }, data: { status: "IGNORED", error: "Event for a WhatsApp number this CRM is not connected to", processedAt: new Date() } });
+  }
+  for (const event of parseWhatsAppAccountEvents(payload)) {
+    const log = await recordInbound("WHATSAPP", "account_update", `account:${event.wabaId}:${event.event}:${event.phone ?? ""}:${event.time ?? new Date().toISOString().slice(0, 10)}`, event);
+    if (log) await runLogged(log.id, () => applyWhatsAppAccountEvent(event));
+  }
+  const { messages, statuses, history, contacts } = parseWhatsAppWebhook(payload);
   const processed = await ingestMessages(messages);
   await ingestStatuses("WHATSAPP", statuses);
   await applyWhatsAppContacts(contacts);
@@ -373,6 +384,7 @@ export async function retryEvent(req: Request, res: Response) {
   const p = log.payload as any;
   await runLogged(log.id, async () => {
     if (log.eventType === "message") await processInboundMessage({ ...p, channel: log.channel as Channel, timestamp: new Date(p.timestamp) });
+    else if (log.eventType === "account_update") await applyWhatsAppAccountEvent(p);
     else if (log.eventType === "leadgen") await handleLeadgen([p]);
     else if (log.eventType === "history" && log.channel === "WHATSAPP") await importWhatsAppHistory(p.messages ?? []);
     else if (log.eventType === "history") await handleGmailPush(String(p.historyId));

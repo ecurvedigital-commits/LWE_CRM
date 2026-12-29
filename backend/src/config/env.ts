@@ -24,6 +24,16 @@ const schema = z.object({
   META_GRAPH_VERSION: z.string().default("v27.0"),
   META_APP_ID: z.string().optional(),
   WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID: z.string().optional(),
+  /**
+   * Comma-separated numbers Connect with Meta must not connect or replace. The clinic's main number stays
+   * locked until coexistence is tested with another number; set the variable to an empty value to unlock it.
+   */
+  WHATSAPP_PROTECTED_NUMBERS: z.string().default("+91 99533 71400"),
+  /**
+   * "true" on a second copy of the CRM (staging) that shares the Meta app with the live one: WhatsApp webhooks
+   * of the account connected here go to this copy's PUBLIC_API_URL instead of the app's callback URL.
+   */
+  WHATSAPP_WEBHOOK_OVERRIDE: z.enum(["true", "false"]).default("false"),
   WHATSAPP_BUSINESS_ACCOUNT_ID: z.string().optional(),
   WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),
   WHATSAPP_ACCESS_TOKEN: z.string().optional(),

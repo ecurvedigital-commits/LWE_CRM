@@ -102,8 +102,8 @@ apiRouter.patch("/partner-ledger/:id", accountsManage, validate({ params: idPara
 apiRouter.post("/integrations/logs/:id/retry", requirePermission("channels.manage"), retryEvent);
 apiRouter.get("/channels/gmail/oauth/start", requirePermission("channels.manage"), gmailOAuth.start);
 apiRouter.get("/channels/whatsapp/embedded-signup/config", requirePermission("channels.manage"), waSignup.config);
-apiRouter.post("/channels/whatsapp/embedded-signup/complete", requirePermission("channels.manage"), validate({ body: waSignup.completeSchema }), waSignup.complete);
-apiRouter.post("/channels/whatsapp/signup-links", requirePermission("channels.manage"), waSignup.createLink);
+apiRouter.post("/channels/whatsapp/embedded-signup/complete", requirePermission("channels.manage"), validate({ body: waSignup.adminCompleteSchema }), waSignup.complete);
+apiRouter.post("/channels/whatsapp/signup-links", requirePermission("channels.manage"), validate({ body: waSignup.createLinkSchema }), waSignup.createLink);
 apiRouter.get("/channels/gmail/messages/:messageId/attachments/:attachmentId", requirePermission("inbox.read"), channelMedia.gmailAttachment);
 apiRouter.get("/channels/whatsapp/messages/:messageId/media/:mediaId", requirePermission("inbox.read"), channelMedia.whatsAppAttachment);
 apiRouter.use("/", journeyRoutes);

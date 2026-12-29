@@ -80,8 +80,10 @@ export function launchWhatsAppSignup({ configId }, mode = "coexistence") {
       if (data.event === "CANCEL") return finish(() => reject(new SignupCancelled()));
       if (data.event === "ERROR") return finish(() => reject(new Error(info.error_message || "Meta reported an error during WhatsApp signup.")));
       if (typeof data.event === "string" && data.event.startsWith("FINISH")) {
-        if (!info.waba_id) return finish(() => reject(new Error("Meta did not return a WhatsApp Business account. Please try again.")));
-        session = { wabaId: String(info.waba_id), phoneNumberId: info.phone_number_id ? String(info.phone_number_id) : undefined, businessId: info.business_id ? String(info.business_id) : undefined };
+        // Embedded Signup v5 sends messaging_account_ids; earlier versions sent waba_id.
+        const wabaId = info.messaging_account_ids?.[0] ?? info.waba_id;
+        if (!wabaId) return finish(() => reject(new Error("Meta did not return a WhatsApp Business account. Please try again.")));
+        session = { wabaId: String(wabaId), phoneNumberId: info.phone_number_id ? String(info.phone_number_id) : undefined, businessId: info.business_id ? String(info.business_id) : undefined };
         tryResolve();
       }
     }
@@ -99,11 +101,10 @@ export function launchWhatsAppSignup({ configId }, mode = "coexistence") {
       config_id: configId,
       response_type: "code",
       override_default_response_type: true,
+      // v5 offers the WhatsApp Business app (QR) path by default; it has to be switched off, not on.
       extras: {
-        setup: {},
-        version: "v4",
-        sessionInfoVersion: "3",
-        ...(mode === "coexistence" ? { featureType: "whatsapp_business_app_onboarding" } : {}),
+        version: "v5",
+        ...(mode === "coexistence" ? {} : { features: [{ name: "whatsapp_business_app_onboarding", enabled: false }] }),
       },
     });
   });

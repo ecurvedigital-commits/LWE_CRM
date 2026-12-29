@@ -320,6 +320,8 @@ model WhatsAppSignupLink {
   expiresAt   DateTime
   usedAt      DateTime?
   revokedAt   DateTime?
+  /// The admin agreed that this link may replace the WhatsApp number connected now.
+  allowReplace Boolean  @default(false)
   createdAt   DateTime  @default(now())
 
   @@index([expiresAt])
