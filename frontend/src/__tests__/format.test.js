@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { datePreset, fmtDuration, fmtInr, initials, monthBounds, monthLabel } from "../utils/format";
+import { customerDisplayName, datePreset, fmtDuration, fmtInr, initials, isPlaceholderName, monthBounds, monthLabel } from "../utils/format";
 
 describe("format utils", () => {
   it("formats INR in lakh / crore", () => {
@@ -22,5 +22,22 @@ describe("format utils", () => {
   it("builds initials", () => {
     expect(initials("Dr. Sushmita Rao")).toBe("SR");
     expect(initials("")).toBe("?");
+  });
+  it("shows # for a phone number", () => {
+    expect(initials("+91 98765 43210")).toBe("#");
+    expect(initials("919876543210")).toBe("#");
+    expect(initials(null)).toBe("?");
+  });
+  it("knows names that are only placeholders", () => {
+    for (const n of ["", "  ", null, undefined, "WhatsApp contact", "whatsapp CONTACT", "Instagram contact", "Website visitor", "Unknown", "Customer", "Guest", "Lead", "No name", "-", "—", "WhatsApp user 4f2a"]) expect(isPlaceholderName(n), String(n)).toBe(true);
+    for (const n of ["Amit", "Guest Lecturer", "Leadbetter", "+919876543210"]) expect(isPlaceholderName(n), n).toBe(false);
+  });
+  it("shows how to reach a patient without a name", () => {
+    expect(customerDisplayName({ name: " Priya Shah ", phone: "+911" })).toBe("Priya Shah");
+    expect(customerDisplayName({ fullName: "WhatsApp contact", whatsappNumber: "+912", phone: "+911" })).toBe("+912");
+    expect(customerDisplayName({ fullName: "Unknown", phone: "+911", email: "a@example.com" })).toBe("+911");
+    expect(customerDisplayName({ name: "Guest", email: "a@example.com" })).toBe("a@example.com");
+    expect(customerDisplayName({})).toBe("Unknown");
+    expect(customerDisplayName(null, "No contact")).toBe("No contact");
   });
 });

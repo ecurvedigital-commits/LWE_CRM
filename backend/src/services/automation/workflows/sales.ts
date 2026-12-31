@@ -5,7 +5,9 @@ import { logActivity } from "../../lead.service.js";
 import { notify, notifyPermissionHolders } from "../../notification.service.js";
 import { isOfficeOpen, localDateKey, nextOfficeOpening, officeHoursBetween } from "../conditions.js";
 import { emitAutomationEvent, leadFacts, onAutomationEvent } from "../events.js";
+import { enquirySoFar, isBareGreeting } from "../enquiry.js";
 import { defineAutomationJob, notifyOwnerOrManagers } from "../jobs.js";
+import { TOPIC_WELCOME } from "../message-topic.js";
 import { cancelAutomations, cancelAutomationsForLead, scheduleAutomation, withAdvisoryLock } from "../queue.js";
 import { ruleAllows } from "../rules.js";
 import { recordRun } from "../run-log.js";
@@ -144,7 +146,20 @@ export function registerSalesWorkflows() {
     }
   });
 
-  defineAutomationJob<LeadPayload>("welcome", false, async (p, job) => {
+  // The first message was only a greeting, so no welcome went out: send it when the patient says what they need.
+  onAutomationEvent("MESSAGE_RECEIVED", "welcome_after_greeting", async (e) => {
+    if (!e.leadId) return;
+    const key = `auto:welcome:${e.leadId}`;
+    const run = await prisma.automationRun.findUnique({ where: { idempotencyKey: key }, select: { reason: true } });
+    if (run?.reason !== "PERSONAL_GREETING") return;
+    const message = await prisma.message.findUnique({ where: { id: e.eventId ?? "" }, select: { body: true, kind: true, attachments: true } });
+    const cfg = await getAutomationSettings();
+    const lead = await prisma.lead.findUnique({ where: { id: e.leadId }, select: { patientId: true } });
+    if (!message || !lead || !cfg.welcome.enabled || isBareGreeting(message)) return;
+    await scheduleAutomation("welcome", { leadId: e.leadId, patientId: lead.patientId, since: new Date().toISOString() }, { key: `${key}:after_greeting`, runAt: new Date(Date.now() + cfg.welcome.delaySeconds * 1000), entityType: "Lead", entityId: e.leadId });
+  });
+
+  defineAutomationJob<LeadPayload & { since?: string }>("welcome", false, async (p, job) => {
     const lead = await prisma.lead.findUnique({ where: { id: p.leadId }, select: { id: true, patientId: true, createdAt: true, aiMode: true, aiPausedAt: true } });
     if (!lead) return { skipped: "lead not found" };
     const base = { key: job.idempotencyKey, trigger: "LEAD_CREATED", jobId: job.id, entityType: "Lead", entityId: p.leadId, leadId: p.leadId };
@@ -154,10 +169,13 @@ export function registerSalesWorkflows() {
     const cfg = await getAutomationSettings();
     const ai = await aiReplyState(lead);
     // Give the AI a moment to answer; if it cannot, the welcome still goes out.
-    if (ai === "working" && Date.now() - lead.createdAt.getTime() < AI_WAIT_MS) throw new DeferJobError(new Date(Date.now() + 20_000), "Waiting for the AI's reply");
+    if (ai === "working" && Date.now() - (p.since ? Date.parse(p.since) : lead.createdAt.getTime()) < AI_WAIT_MS) throw new DeferJobError(new Date(Date.now() + 20_000), "Waiting for the AI's reply");
     if (!isOfficeOpen(new Date(), cfg.officeHours) && (await ruleAllows("off_hours")).allowed) await morningTask(p.leadId, "New enquiry received outside office hours");
     if (ai === "answered") return recordRun({ ...base, status: "SKIPPED", reason: "ALREADY_DONE", summary: "Welcome not sent – the AI already replied" });
-    return sendAutomated({ leadId: p.leadId, key: "welcome_lead", ruleKey: "welcome", runKey: job.idempotencyKey, jobId: job.id, trigger: "LEAD_CREATED", urgent: true });
+    const { onlyGreeting, topic } = await enquirySoFar(p.leadId);
+    if (onlyGreeting) return recordRun({ ...base, status: "SKIPPED", reason: "PERSONAL_GREETING", summary: "Personal greeting – left for admin to reply" });
+    // Where only wording approved by Meta may be sent, a general question can use the standard welcome; other topics never do.
+    return sendAutomated({ leadId: p.leadId, key: TOPIC_WELCOME[topic], approvedFallbackKey: topic === "general" ? TOPIC_WELCOME.treatment : undefined, ruleKey: "welcome", runKey: job.idempotencyKey, jobId: job.id, trigger: "LEAD_CREATED", urgent: true });
   });
 
   // A message outside office hours on an existing lead → one task for the next office morning. The patient gets no "offline" message.

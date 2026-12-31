@@ -10,7 +10,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { useApi } from "../../hooks/useApi";
 import { useLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
-import { fmtDate, fmtInr, fmtNum } from "../../utils/format";
+import { customerDisplayName, fmtDate, fmtInr, fmtNum } from "../../utils/format";
 import { StatusModal } from "../leads/LeadActions";
 
 function LeadCard({ lead, draggable, onDragStart }) {
@@ -19,7 +19,7 @@ function LeadCard({ lead, draggable, onDragStart }) {
     <div draggable={draggable} onDragStart={onDragStart} className={cx("group rounded-xl border border-slate-200 bg-white p-3 shadow-sm transition hover:border-indigo-200 hover:shadow-md", draggable && "cursor-grab active:cursor-grabbing")}>
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <Link to={`/leads/${lead.id}`} className="block truncate text-sm font-bold text-slate-900 hover:text-indigo-700">{lead.patient.fullName}</Link>
+          <Link to={`/leads/${lead.id}`} className="block truncate text-sm font-bold text-slate-900 hover:text-indigo-700">{customerDisplayName(lead.patient)}</Link>
           <p className="text-[11px] text-slate-400">{lead.code}</p>
         </div>
         <ChannelIcon channel={lead.channel} className="h-4 w-4 shrink-0" />
@@ -56,7 +56,7 @@ export default function PipelinePage() {
     setData((cols) => cols.map((c) => c.status === from ? { ...c, count: c.count - 1, items: c.items.filter((i) => i.id !== lead.id) } : c.status === to ? { ...c, count: c.count + 1, items: [{ ...lead, status: to }, ...c.items] } : c));
     try {
       await api.patch(`/leads/${lead.id}/status`, { status: to, note: "Moved on pipeline board" });
-      toast.success(`${lead.patient.fullName} → ${STATUS_MAP[to].short}`);
+      toast.success(`${customerDisplayName(lead.patient)} → ${STATUS_MAP[to].short}`);
     } catch (e) {
       setData(prev);
       toast.error(e);

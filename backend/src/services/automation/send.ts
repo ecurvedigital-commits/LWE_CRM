@@ -10,7 +10,7 @@ import { conversationForLead, renderMessage } from "../followup-message.service.
 import { isConnected, sendViaChannel } from "../integration.service.js";
 import { DeferJobError, PermanentJobError, UncertainOutcomeError } from "../job-queue.service.js";
 import { logActivity } from "../lead.service.js";
-import { localised, patientLanguage } from "../template-language.service.js";
+import { localised, patientLanguage, wrongForEnglish } from "../template-language.service.js";
 import { pickAutomationTemplate, sendTemplateToLead } from "../template.service.js";
 import { checkCaps, checkChannel, checkLead, describeReason, unfilledPlaceholders, type SkipReason } from "./guardrails.js";
 import { leadFacts } from "./events.js";
@@ -32,6 +32,8 @@ export type SendRequest = {
   leadId: string;
   /** Touchpoint (template automationKey). */
   key: string;
+  /** Approved WhatsApp message to use outside the 24-hour window when `key` has none approved by Meta. */
+  approvedFallbackKey?: string;
   /** Built-in rule that must be on (and whose conditions must match). */
   ruleKey: string;
   /** Idempotency key of the work (the job key): the run log has one row per key. */
@@ -116,12 +118,12 @@ export async function sendAutomated(req: SendRequest): Promise<SendResult> {
   if (!candidates.length) return skip("NO_CHANNEL");
 
   const now = new Date();
-  const lang = await patientLanguage(lead.id, lead.patient.preferredLanguage);
   let chosen: { channel: Channel; mode: "FREE_TEXT" | "TEMPLATE"; text: string; picked: NonNullable<Awaited<ReturnType<typeof pickAutomationTemplate>>> | null } | null = null;
   let firstReason: SkipReason | null = null;
   for (const channel of candidates) {
+    const lang = await patientLanguage(lead.id, lead.patient.preferredLanguage, channel);
     const free = req.freeText ? null : await textTemplate(req.key, channel, lang);
-    const approved = channel === "WHATSAPP" ? await pickAutomationTemplate(req.key, "WHATSAPP", lang, true) : null;
+    const approved = channel === "WHATSAPP" ? await pickAutomationTemplate(req.key, "WHATSAPP", lang, true) ?? (req.approvedFallbackKey ? await pickAutomationTemplate(req.approvedFallbackKey, "WHATSAPP", lang, true) : null) : null;
     const lastInboundAt = lead.conversations.find((c) => c.channel === channel)?.lastInboundAt ?? null;
     const d = checkChannel({ channel, connected: await isConnected(channel), dryRun: state.dryRun, lastInboundAt, now, hasText: !!req.freeText || !!free, hasApprovedTemplate: !!approved });
     if (!d.ok) {
@@ -130,6 +132,11 @@ export async function sendAutomated(req: SendRequest): Promise<SendResult> {
     }
     // Meta only accepts the approved wording; everywhere else the patient gets their own language.
     const picked = d.mode === "TEMPLATE" ? approved : free && (await localised(free, lang));
+    // Someone who writes English never gets another language, not even when the translation failed.
+    if (picked && wrongForEnglish(picked, lang)) {
+      firstReason ??= "NO_TEMPLATE";
+      continue;
+    }
     const useTemplate = d.mode === "TEMPLATE" || !req.freeText;
     const text = renderMessage(useTemplate ? picked!.body : req.freeText!, lead, req.vars ?? {}, useTemplate && d.mode !== "TEMPLATE" ? picked!.template.language : undefined);
     const missing = unfilledPlaceholders(text);

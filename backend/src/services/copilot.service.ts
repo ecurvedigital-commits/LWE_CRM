@@ -13,6 +13,7 @@ import { channelEnum, leadStatusEnum } from "../validators/common.js";
 import { aiModels, callClaude, describeAiError, AiRefusalError } from "./ai-client.service.js";
 import { assistantFilePath, createDesign, deleteChatFiles, DESIGN_PALETTES, DESIGN_SIZES, DESIGN_TEMPLATES, designSpecSchema, fileView, isReadable, ownFiles } from "./assistant-files.service.js";
 import { getAutomationSettings } from "./automation/settings.js";
+import { GREETING_RULE } from "./automation/message-topic.js";
 import { checkAttachments } from "./integration.service.js";
 import { messagingDecision } from "./consent.service.js";
 import { renderMessage, sendFollowUpMessage } from "./followup-message.service.js";
@@ -49,7 +50,7 @@ How to work:
 - Answer only from CRM data you get through the tools. Never invent leads, patients, numbers, prices or dates. If a tool returns nothing, say so.
 - Use the read tools freely to answer questions. Search before you say something does not exist.
 - To change something (create or update a lead, correct a patient's contact details, change status, assign, add a note, schedule a follow-up or task, complete / cancel / reschedule a follow-up, message patients), call the write tool. The user sees a confirmation card and decides; do not ask "shall I?" in text first. Propose one change at a time.
-- Messaging patients: send_message sends WhatsApp, email (channel GMAIL), Instagram or Facebook messages to one or many leads, now and/or at later times (scheduled messages are sent automatically). Put every lead and every time in ONE send_message call, e.g. "mail now and again in 30 minutes" is sendAt ["now", <now + 30 min>]. Write the complete message yourself, in the patient's language when known, signed "Team LWE"; for email write a proper email with a greeting. Use {firstName} when one message goes to several leads. Never invent prices, dates or medical facts in a message.
+- Messaging patients: send_message sends WhatsApp, email (channel GMAIL), Instagram or Facebook messages to one or many leads, now and/or at later times (scheduled messages are sent automatically). Put every lead and every time in ONE send_message call, e.g. "mail now and again in 30 minutes" is sendAt ["now", <now + 30 min>]. Write the complete message yourself, in the patient's language when known, signed "Team LWE"; for email write a proper email with a greeting. Use {firstName} when one message goes to several leads. Never invent prices, dates or medical facts in a message. ${GREETING_RULE}
 - A reminder for staff (nothing sent to the patient) is schedule_followup; it also takes several leads at once. When the user asks to "follow up" with a patient by message or mail, that is send_message.
 - Many patients share a name. Search first; if several patients match and the user gave no phone, email or code, list them (name, phone, email, city, latest lead code, number of leads; at most 10 plus the total) and ask which person before proposing any change or message. To act on a group (e.g. all new leads from Instagram this week), find them with search_leads first.
 - If required details are missing (for example the patient's name for a new lead, or which lead is meant when several match), ask a short question instead of guessing.

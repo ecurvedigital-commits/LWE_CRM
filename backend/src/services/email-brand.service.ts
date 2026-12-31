@@ -34,6 +34,14 @@ export function emailBrand(cfg: Pick<AutomationConfig, "brand" | "accounts">, ma
   };
 }
 
+const LOGO_CID = "lwe-brand-logo@crm";
+
+/** The logo to place in an email as `cid:…`; no cid when the file is missing. */
+export function emailLogo(kind: keyof typeof LOGOS): { cid?: string; inlineImages: InlineImage[] } {
+  const file = logoFile(LOGOS[kind].file);
+  return file ? { cid: LOGO_CID, inlineImages: [{ cid: LOGO_CID, filename: BRAND_LOGO_NAME, contentType: "image/png", content: file }] } : { inlineImages: [] };
+}
+
 export async function brandedEmail(p: {
   text: string;
   subject: string | null;
@@ -46,15 +54,14 @@ export async function brandedEmail(p: {
   const cfg = await getAutomationSettings();
   const reply = !p.fresh || /^re:/i.test(p.subject ?? "");
   const compact = reply && !p.files?.length && !p.blocks?.highlights?.length && !webUrl(p.blocks?.cta?.url);
-  const kind = compact ? LOGOS.icon : LOGOS.full;
-  const file = logoFile(kind.file);
-  const cid = "lwe-brand-logo@crm";
-  const logo: EmailLogo = file ? { cid, width: kind.width, height: kind.height } : { url: cfg.brand.logoUrl };
+  const kind = LOGOS[compact ? "icon" : "full"];
+  const { cid, inlineImages } = emailLogo(compact ? "icon" : "full");
+  const logo: EmailLogo = cid ? { cid, width: kind.width, height: kind.height } : { url: cfg.brand.logoUrl };
   return {
     html: renderBrandedEmail({
       ...p.blocks, text: p.text, subject: p.subject ?? undefined, brand: emailBrand(cfg, p.mailbox), logo, compact,
       ...(p.files?.length ? { attachmentNote: `Attached: ${p.files.map((f) => f.name).join(", ")}` } : {}),
     }),
-    inlineImages: file ? [{ cid, filename: BRAND_LOGO_NAME, contentType: "image/png", content: file }] : [],
+    inlineImages,
   };
 }

@@ -280,8 +280,11 @@ export default function AppLayout() {
     api.get("/automations/approvals", { status: "PENDING", pageSize: 1 }).then((r) => setApprovals(r.meta?.total ?? 0)).catch(() => {});
   }, [can, location.pathname]);
 
+  // The inbox fills the screen under the top bar (68px and its border): the page itself never scrolls, only the chats do.
+  const fullScreen = /^\/inbox(\/|$)/.test(location.pathname);
+
   return (
-    <div className="min-h-screen bg-slate-50/80">
+    <div className={cx("bg-slate-50/80", fullScreen ? "h-dvh overflow-hidden" : "min-h-screen")}>
       <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} followUpsDue={followUpsDue} approvals={approvals} />
       <div className={cx("transition-[padding]", collapsed ? "lg:pl-[76px]" : "lg:pl-64")}>
         <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur">
@@ -307,7 +310,7 @@ export default function AppLayout() {
           </div>
         </header>
         {/* Extra bottom space when the floating "Ask CRM" button is shown, so it never covers pagination or buttons at the end of a page. */}
-        <main className={cx("mx-auto w-full max-w-[1600px] px-4 pt-6 sm:px-6 lg:px-8", can("ai.chat") ? "pb-24" : "pb-6")}>
+        <main className={fullScreen ? "flex h-[calc(100dvh-69px)] w-full flex-col overflow-hidden" : cx("mx-auto w-full max-w-[1600px] px-4 pt-6 sm:px-6 lg:px-8", can("ai.chat") ? "pb-24" : "pb-6")}>
           <Outlet />
         </main>
       </div>

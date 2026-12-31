@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { Save, Send } from "lucide-react";
-import { Button, Card, CardHeader, Checkbox, ErrorState, Field, Input, Select, Skeleton, Textarea } from "../../components/ui";
+import { Eye, Save, Send } from "lucide-react";
+import { Button, Card, CardHeader, Checkbox, ErrorState, Field, Input, Modal, Select, Skeleton, Textarea } from "../../components/ui";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useApi } from "../../hooks/useApi";
@@ -127,6 +127,11 @@ const SECTIONS = [
     { path: "digest.whatsappTemplate", type: "text", label: "Approved template for the report", hint: "Five values: day, new leads, messages, deals, follow-ups. Without it, WhatsApp only delivers within 24 hours of the owner's last message to the business number." },
     { path: "digest.whatsappTemplateLanguage", type: "text", label: "Report template language code", hint: "As shown in Meta, for example en or en_US" },
   ] },
+  { key: "monthlyReport", title: "Monthly full CRM report (email)", subtitle: "Emailed on the 1st of every month for the whole month before: enquiries, bookings, money, team, sources and destinations. Sent even while automations are paused or in dry run.", fields: [
+    { path: "monthlyReport.enabled", type: "toggle", label: "Send the report on the 1st of every month" },
+    { path: "monthlyReport.time", type: "time", label: "Send time", hint: "In the time zone under Office hours" },
+    { path: "monthlyReport.emails", type: "dates", label: "Send to", hint: "Up to 10 addresses, separated by commas. Empty: the owner email and the daily report's other addresses." },
+  ] },
 ];
 
 const get = (obj, path) => path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
@@ -183,6 +188,35 @@ function FieldInput({ field, value, onChange, disabled, users, jsonDraft, setJso
   }
 }
 
+/** Preview and "Send now" of last month's report. Both use the saved settings, so they wait until changes are saved. */
+function MonthlyReportActions({ disabled }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(null); // "preview" | "send"
+  const [shown, setShown] = useState(null);
+  const run = async (kind) => {
+    setBusy(kind);
+    try { setShown(await api.post("/automations/monthly-report/send-now", { preview: kind === "preview" })); }
+    catch (e) { toast.error(e); } finally { setBusy(null); }
+  };
+  const failed = shown?.results?.filter((r) => !r.ok).length ?? 0;
+  return (
+    <>
+      <Button size="sm" icon={Eye} loading={busy === "preview"} disabled={disabled || !!busy} onClick={() => run("preview")}>Preview last month's report</Button>
+      <Button size="sm" icon={Send} loading={busy === "send"} disabled={disabled || !!busy} onClick={() => run("send")}>Send now</Button>
+      <Modal open={!!shown} onClose={() => setShown(null)} size={shown?.preview ? "lg" : "sm"} title={shown?.preview ? shown.subject : failed ? `${failed} of ${shown.results.length} emails not sent` : "Report sent"} subtitle={shown?.label} footer={<Button onClick={() => setShown(null)}>Close</Button>}>
+        {shown?.preview ? (
+          <div className="space-y-3 text-sm">
+            <p className="text-slate-700"><b>Goes to:</b> {shown.recipients.join(", ") || "nobody yet. Add an email address and save."}</p>
+            <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-50 p-3 font-sans text-xs text-slate-700">{shown.text}</pre>
+          </div>
+        ) : (
+          <ul className="space-y-2 text-sm">{shown?.results?.map((r) => <li key={r.to} className={r.ok ? "text-emerald-700" : "text-rose-700"}><b>{r.to}</b>: {r.ok ? "sent" : r.error}</li>)}</ul>
+        )}
+      </Modal>
+    </>
+  );
+}
+
 function Section({ section, config, onSaved, canEdit, users }) {
   const toast = useToast();
   const [draft, setDraft] = useState(config);
@@ -225,7 +259,8 @@ function Section({ section, config, onSaved, canEdit, users }) {
 
   return (
     <Card>
-      <CardHeader title={section.title} subtitle={section.subtitle} actions={canEdit && <div className="flex gap-2">
+      <CardHeader title={section.title} subtitle={section.subtitle} actions={canEdit && <div className="flex flex-wrap justify-end gap-2">
+        {section.key === "monthlyReport" && <MonthlyReportActions disabled={dirty} />}
         {section.key === "leadAlert" && <Button size="sm" icon={Send} loading={testing} disabled={dirty} onClick={testAlert}>Send test</Button>}
         {section.key === "digest" && <Button size="sm" icon={Send} loading={sendingDigest} disabled={dirty} onClick={digestNow}>Send today's report</Button>}
         <Button size="sm" variant="primary" icon={Save} loading={saving} disabled={!dirty} onClick={save}>Save</Button>

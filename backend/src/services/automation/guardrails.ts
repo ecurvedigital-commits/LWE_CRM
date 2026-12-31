@@ -12,7 +12,7 @@ export const META_CHANNELS: Channel[] = ["WHATSAPP", "INSTAGRAM", "FACEBOOK"];
 export type SkipReason =
   | "PAUSED" | "AUTOMATION_DISABLED" | "RULE_OFF" | "OPTED_OUT" | "CONSENT_REQUIRED" | "SENSITIVE_CASE" | "AUTOMATION_OFF_FOR_LEAD"
   | "CHANNEL_NOT_CONNECTED" | "NO_CHANNEL" | "OUTSIDE_24H_NO_TEMPLATE" | "OUTSIDE_24H_WINDOW" | "NO_TEMPLATE" | "OUTSIDE_SEND_WINDOW"
-  | "RATE_CAPPED" | "GLOBAL_RATE_CAPPED" | "LEAD_CLOSED" | "STALE" | "ALREADY_DONE" | `MISSING_DATA:${string}`;
+  | "RATE_CAPPED" | "GLOBAL_RATE_CAPPED" | "LEAD_CLOSED" | "STALE" | "ALREADY_DONE" | "PERSONAL_GREETING" | `MISSING_DATA:${string}`;
 
 export type LeadGate = {
   paused: boolean;
@@ -88,6 +88,6 @@ export function describeReason(reason: string) {
     OUTSIDE_24H_WINDOW: "Instagram/Messenger 24-hour window closed", NO_TEMPLATE: "No active template for this message",
     OUTSIDE_SEND_WINDOW: "Outside the patient's send window", RATE_CAPPED: "Daily message limit for this patient reached",
     GLOBAL_RATE_CAPPED: "Hourly WhatsApp limit reached", LEAD_CLOSED: "The lead is closed or deleted", STALE: "Too late to send (the moment has passed)",
-    ALREADY_DONE: "Already done",
+    ALREADY_DONE: "Already done", PERSONAL_GREETING: "Only a greeting: left for a person to answer",
   } as Record<string, string>)[reason] ?? reason;
 }

@@ -80,7 +80,10 @@ export interface OutboundTarget {
   html?: string;
   /** Pictures shown inside the HTML (cid:…), never listed as attachments. */
   inlineImages?: InlineImage[];
+  /** Marks a report sent by the system, so no mailbox (ours included) answers it automatically. */
+  autoSubmitted?: boolean;
 }
+export const AUTO_SUBMITTED_HEADER = { "Auto-Submitted": "auto-replied" };
 
 export interface InlineImage { cid: string; filename: string; contentType: string; content: Buffer }
 /** File name of our logo inside emails. Patients' replies quote it, so incoming files with this name are ignored. */

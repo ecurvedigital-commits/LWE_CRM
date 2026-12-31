@@ -18,6 +18,9 @@ import { COMPANY_NAME_HINT, contactLabel } from "./contact-name.service.js";
 import { fillMissingName, sendViaChannel } from "./integration.service.js";
 import { PATIENT_REQUEST } from "./followup-message.service.js";
 import { localDateKey, zonedParts, zonedToUtc } from "./automation/conditions.js";
+import { isBareGreeting } from "./automation/enquiry.js";
+import { GREETING_RULE, TOPIC_RULES } from "./automation/message-topic.js";
+import { recordRun } from "./automation/run-log.js";
 import { getAutomationSettings } from "./automation/settings.js";
 import { nextSendTime, patientTimeZone } from "../utils/timezone.js";
 import { DeferJobError, PermanentJobError, UncertainOutcomeError, enqueueJob, registerJobHandler } from "./job-queue.service.js";
@@ -249,7 +252,7 @@ const DRAFT_TOOLS: Anthropic.Beta.BetaTool[] = [
     input_schema: obj({
       date: { type: "string", description: "YYYY-MM-DD in the patient's time zone, worked out from the current time given. For a range such as 'in 2-3 days' use the earlier day; if they only say 'later' or 'in a few days', use 3 days from now." },
       time: { type: "string", description: "HH:MM (24-hour) if the patient named a time of day, otherwise an empty string" },
-      message: { type: "string", description: "The message to send then, in the patient's language: greet them, say you are writing as they asked, and pick up what was being discussed" },
+      message: { type: "string", description: "The message to send then, in the patient's language: greet them with Hello or Hi (never Namaste unless they used it), say you are writing as they asked, and pick up what was being discussed" },
     }),
   },
   {
@@ -271,7 +274,9 @@ const DRAFT_TOOLS: Anthropic.Beta.BetaTool[] = [
 
 const DRAFT_SYSTEM = `You write WhatsApp/email replies for the patient care team of a medical tourism company in India that helps international patients. Your reply is sent to the patient at once; nobody checks it first.
 Language: always reply in the language of the patient's latest message, whatever it is (Bengali, Marathi, Hindi, Gujarati, Tamil, Telugu, Urdu, Arabic, Swahili, French and every other language), and in the script they use: Bengali script for Bengali, but Hindi or Bengali typed in Latin letters is answered in Latin letters. If they switch language, switch with them. If the latest message has no words (a photo, an emoji, a placeholder), use the language of their earlier messages, then preferred_language, then English. Never ask them to write in English and never mix in a second language, except names and medical terms they would know. Translate facts from <approved_knowledge>; keep names, prices, numbers and links exactly as written there. The language field is the ISO 639-1 code (hi, bn, mr…).
-Write warmly and briefly (under 120 words), like a helpful coordinator. Patients often send several messages or files in a row: answer all of them together in one reply. Read our earlier messages and never repeat them: if we already thanked the patient for reports, do not thank them again in the same words, and do not ask again a question they have not answered yet; a short new sentence is enough. Ask at most one question per reply. When details are missing, ask for them one at a time in this order: their name (only if patient_first_name is unknown), treatment needed, country, medical reports, preferred travel date.
+Write warmly and briefly (under 120 words), like a helpful coordinator. Patients often send several messages or files in a row: answer all of them together in one reply. Read our earlier messages and never repeat them: if we already thanked the patient for reports, do not thank them again in the same words, and do not ask again a question they have not answered yet; a short new sentence is enough. Ask at most one question per reply; the few details a visa, flight, hotel or cab enquiry needs may be asked together in that one question. For a treatment enquiry ask one missing detail at a time, in this order: their name (only if patient_first_name is unknown), treatment needed, country, medical reports, preferred travel date.
+${TOPIC_RULES}
+${GREETING_RULE}
 ${SAFETY_RULES}
 Process: call create_task for concrete next steps (no duplicates), propose_stage_change if the stage clearly changed, schedule_message if the patient asks to be messaged at a later time (then confirm that day briefly in the reply and do not press them with more questions), request_handoff if a person must take over, and finally call submit_reply exactly once.
 risk_level: LOW = greeting, question or simple factual reply; MEDIUM = other ordinary replies, e.g. thanking for reports or saying a team member will confirm a price or date; HIGH = sensitive (medical judgement, payment disputes, complaints).
@@ -502,11 +507,25 @@ export async function sendDraft(draftId: string) {
 
 const payloadOf = <T>(p: Prisma.JsonValue) => p as unknown as T;
 
+/**
+ * "Hi", "Hello Priya ji": left for a person to answer. The message is not read by the AI at all, so an earlier question
+ * the AI is still working on is answered as usual. Emails and messages with files are never treated as a bare greeting.
+ */
+async function skipPersonalGreeting(messageId: string, jobId: string) {
+  const m = await prisma.message.findUnique({ where: { id: messageId }, select: { body: true, kind: true, direction: true, attachments: true, conversation: { select: { leadId: true } } } });
+  if (m?.direction !== "INBOUND" || !isBareGreeting(m)) return null;
+  const summary = "Personal greeting – left for admin to reply";
+  await recordRun({ key: `auto:ai:greeting:${messageId}`, jobId, trigger: "MESSAGE_RECEIVED", entityType: "Message", entityId: messageId, leadId: m.conversation.leadId, status: "SKIPPED", reason: "PERSONAL_GREETING", summary });
+  return { skipped: summary };
+}
+
 export function registerAiJobs() {
   registerJobHandler("ai.analyze", {
     crashSafe: true,
-    run: async (p) => {
+    run: async (p, job) => {
       const { messageId } = payloadOf<{ messageId: string }>(p);
+      const greeting = await skipPersonalGreeting(messageId, job.id);
+      if (greeting) return greeting;
       const analysis = await analyzeMessage(messageId);
       return afterAnalysis(analysis.id);
     },

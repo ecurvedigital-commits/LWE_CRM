@@ -2,7 +2,7 @@ import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "../src/config/prisma.js";
 import { realtime } from "../src/realtime/socket.js";
-import { applyStatusUpdates } from "../src/services/integration.service.js";
+import { applyStatusUpdates, storeHistoricalMessage } from "../src/services/integration.service.js";
 import { app, userWithToken } from "./helpers.js";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -46,16 +46,17 @@ describe("WhatsApp delivery ticks", () => {
 });
 
 describe("deleting failed messages", () => {
-  it("deletes one or all undelivered messages, never received or delivered ones", async () => {
+  it("deletes one or all undelivered messages, and leaves received and delivered ones to admins", async () => {
     const admin = await userWithToken("ADMIN");
+    const exec = await userWithToken("SALES_EXECUTIVE");
     const make = (data: { direction: "OUTBOUND" | "INBOUND"; status: "FAILED" | "SENT" | "RECEIVED"; body: string }) => prisma.message.create({ data: { conversationId, ...data, errorMessage: data.status === "FAILED" ? "(#10) test" : null } });
     const f1 = await make({ direction: "OUTBOUND", status: "FAILED", body: "fail one" });
     await make({ direction: "OUTBOUND", status: "FAILED", body: "fail two" });
     const sent = await make({ direction: "OUTBOUND", status: "SENT", body: "delivered" });
     const inbound = await make({ direction: "INBOUND", status: "RECEIVED", body: "patient" });
 
-    expect((await request(app).delete(`/api/conversations/${conversationId}/messages/${sent.id}`).set(admin.auth)).status).toBe(404);
-    expect((await request(app).delete(`/api/conversations/${conversationId}/messages/${inbound.id}`).set(admin.auth)).status).toBe(404);
+    expect((await request(app).delete(`/api/conversations/${conversationId}/messages/${sent.id}`).set(exec.auth)).status).toBe(403);
+    expect((await request(app).delete(`/api/conversations/${conversationId}/messages/${inbound.id}`).set(exec.auth)).status).toBe(403);
 
     const one = await request(app).delete(`/api/conversations/${conversationId}/messages/${f1.id}`).set(admin.auth);
     expect(one.status).toBe(200);
@@ -65,5 +66,24 @@ describe("deleting failed messages", () => {
     expect(await prisma.message.count({ where: { conversationId, status: "FAILED" } })).toBe(0);
     expect(await prisma.message.count({ where: { id: { in: [sent.id, inbound.id] } } })).toBe(2);
     expect(await prisma.auditLog.count({ where: { action: "conversation.failed_messages.delete", entityId: conversationId } })).toBe(2);
+  });
+});
+
+describe("deleting a received message", () => {
+  it("erases its content everywhere, keeps the provider id and does not let an import restore it", async () => {
+    const admin = await userWithToken("ADMIN");
+    const externalId = `wamid.otp-${uid()}`;
+    const m = await prisma.message.create({ data: { conversationId, direction: "INBOUND", kind: "MEDIA", body: "Your code is 482913", attachments: [{ name: "a.jpg" }], status: "RECEIVED", externalId } });
+    await prisma.conversation.update({ where: { id: conversationId }, data: { lastMessagePreview: m.body } });
+
+    expect((await request(app).delete(`/api/conversations/${conversationId}/messages/${m.id}`).set(admin.auth)).status).toBe(200);
+    const conv = await prisma.conversation.findUniqueOrThrow({ where: { id: conversationId } });
+    expect(conv.lastMessagePreview).toBe("Message deleted from CRM");
+
+    const again = await storeHistoricalMessage({ channel: "WHATSAPP", externalEventId: externalId, threadId: conv.externalThreadId!, contactName: "Status Patient", contactHandle: conv.contactHandle!, body: "Your code is 482913", timestamp: m.createdAt });
+    expect(again).toBe(false);
+    expect(await prisma.message.findUniqueOrThrow({ where: { id: m.id } })).toMatchObject({ body: "Message deleted from CRM", attachments: null, kind: "TEXT", externalId });
+    const log = await prisma.auditLog.findFirstOrThrow({ where: { action: "conversation.message.delete", entityId: m.id } });
+    expect(JSON.stringify(log)).not.toContain("482913");
   });
 });

@@ -4,6 +4,7 @@ import { env } from "../../../config/env.js";
 import { logger } from "../../../config/logger.js";
 import { prisma } from "../../../config/prisma.js";
 import { getAdapter } from "../../../integrations/registry.js";
+import type { OutboundTarget } from "../../../integrations/types.js";
 import type { AuthUser } from "../../../models/types.js";
 import { sha256 } from "../../../utils/crypto.js";
 import { ApiError } from "../../../utils/errors.js";
@@ -442,12 +443,12 @@ async function digestRecipients() {
 }
 
 /** Staff email through the connected Gmail account (never stored as a patient conversation). */
-export async function sendStaffEmail(to: string, subject: string, body: string, html?: string) {
+export async function sendStaffEmail(to: string, subject: string, body: string, html?: string, extras: Pick<OutboundTarget, "inlineImages" | "autoSubmitted"> = {}) {
   if (!(await canReceiveMail(to))) throw new PermanentJobError(`${to} is not a real mailbox (its domain takes no email)`);
   const adapter = getAdapter("GMAIL");
   if (!adapter?.send) throw new Error("Email sending is not available");
   const { creds } = await getCredentials("GMAIL");
-  await adapter.send(creds, { threadId: `new:digest:${Date.now()}`, contactHandle: to, subject, exactSubject: true, html }, body);
+  await adapter.send(creds, { threadId: `new:digest:${Date.now()}`, contactHandle: to, subject, exactSubject: true, html, ...extras }, body);
 }
 
 export async function sendDigest(kind: "morning" | "evening", runKey: string, jobId?: string) {

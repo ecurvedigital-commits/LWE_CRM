@@ -86,7 +86,23 @@ export async function ensureAutomationDefaults() {
       }).catch((err) => logger.warn({ error: (err as Error).message, name }, "Could not seed automation template"));
     }
   }
+  await replaceNamaste();
   invalidateRules();
+}
+
+/**
+ * Automation messages that still start with "Namaste" start with "Hello" instead; every other word, staff edits included,
+ * stays. It is a new version, so the old text is kept. Text that Meta has must not change and is left alone.
+ */
+async function replaceNamaste() {
+  const rows = await prisma.messageTemplate.findMany({ where: { automationKey: { in: TOUCHPOINTS.map((t) => t.key) }, metaStatus: "NOT_SUBMITTED", metaTemplateName: null }, include: { versions: true } });
+  for (const t of rows) {
+    const now = t.versions.find((v) => v.version === t.currentVersion);
+    const body = now?.body.replace(/^Namaste(\s+)/i, "Hello$1");
+    if (!now || !body || body === now.body) continue;
+    const version = Math.max(...t.versions.map((v) => v.version)) + 1;
+    await prisma.messageTemplate.update({ where: { id: t.id }, data: { currentVersion: version, versions: { create: { version, body, note: "Greeting changed from Namaste to Hello", createdById: now.createdById } } } });
+  }
 }
 
 // ───────────────────────── Cache & checks ─────────────────────────

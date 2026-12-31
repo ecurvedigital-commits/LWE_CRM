@@ -10,11 +10,13 @@ import { normalizePhone } from "../../../utils/phone.js";
 import { aiConfigured, aiModels, AiRefusalError, callClaude, describeAiError, matches, textOf } from "../../ai-client.service.js";
 import { emergencyNotice, looksLikeEmergency, SAFETY_RULES } from "../../ai-assistant.service.js";
 import { contextMessage, firstName, knowledgeBase, leadContext } from "../../ai-context.service.js";
-import { PermanentJobError } from "../../job-queue.service.js";
+import { DeferJobError, PermanentJobError } from "../../job-queue.service.js";
 import { findDuplicatePatient, leadInclude, logActivity } from "../../lead.service.js";
 import { createApproval, registerApprovalKind } from "../approvals.js";
 import { onAutomationEvent } from "../events.js";
+import { enquirySoFar } from "../enquiry.js";
 import { defineAutomationJob } from "../jobs.js";
+import { GREETING_RULE, TOPIC_RULES } from "../message-topic.js";
 import { PLAN_TIERS, TIER_LABELS, basePrice, priceForTier, type PlanTier } from "../plan-pricing.js";
 import { scheduleAutomation } from "../queue.js";
 import { ruleAllows } from "../rules.js";
@@ -324,6 +326,8 @@ const SuggestionsSchema = z4.object({
 
 const SUGGEST_SYSTEM = `You suggest 2 or 3 alternative replies for a patient care coordinator of a medical CRM. A person reads, edits and sends them; nothing is sent automatically.
 Each suggestion is complete, warm and under 100 words, with a different tone (friendly, concise, detailed). Ask at most one question per reply.
+${TOPIC_RULES}
+${GREETING_RULE}
 ${SAFETY_RULES}`;
 
 export async function suggestReplies(conversationId: string, language: "patient" | "en") {
@@ -471,10 +475,15 @@ export function registerAiWorkflows() {
 
   defineAutomationJob<LeadPayload>("contact_ask", false, async (p, job) => {
     const base = { key: job.idempotencyKey, trigger: "LEAD_CREATED", jobId: job.id, entityType: "Lead", entityId: p.leadId, leadId: p.leadId };
-    const lead = await prisma.lead.findUnique({ where: { id: p.leadId }, select: { channel: true, contactRequestedAt: true, patient: { select: { phone: true, whatsappNumber: true } } } });
+    const lead = await prisma.lead.findUnique({ where: { id: p.leadId }, select: { channel: true, createdAt: true, contactRequestedAt: true, patient: { select: { phone: true, whatsappNumber: true } } } });
     if (!lead) return recordRun({ ...base, status: "SKIPPED", reason: "STALE", summary: "Lead not found" });
     if (lead.patient.phone || lead.patient.whatsappNumber) return recordRun({ ...base, status: "SKIPPED", reason: "ALREADY_DONE", summary: "Number not requested – the patient already has one" });
     if (lead.contactRequestedAt) return recordRun({ ...base, status: "SKIPPED", reason: "ALREADY_DONE", summary: "Number already requested" });
+    // Only "Hi" so far: a person answers that. Ask once the patient has said what they need.
+    if ((await enquirySoFar(p.leadId)).onlyGreeting) {
+      if (Date.now() - lead.createdAt.getTime() < 86_400_000) throw new DeferJobError(new Date(Date.now() + 3_600_000), "Only a greeting so far");
+      return recordRun({ ...base, status: "SKIPPED", reason: "PERSONAL_GREETING", summary: "Number not requested – personal greeting left for admin to reply" });
+    }
     const preferChannel = lead.channel === "WEBSITE" ? "GMAIL" : lead.channel;
     const r = await sendAutomated({ leadId: p.leadId, key: "ask_whatsapp_number", ruleKey: "contact_ask", runKey: job.idempotencyKey, jobId: job.id, trigger: "LEAD_CREATED", preferChannel: ["INSTAGRAM", "FACEBOOK", "GMAIL"].includes(preferChannel) ? preferChannel : undefined });
     if (r.status === "SENT" || r.status === "DRY_RUN") await prisma.lead.update({ where: { id: p.leadId }, data: { contactRequestedAt: new Date() } });

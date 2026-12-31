@@ -51,7 +51,25 @@ export function timeAgo(d) {
   return fmtDate(d);
 }
 
-export const initials = (name = "") => name.replace(/^Dr\.?\s*/i, "").split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join("").toUpperCase() || "?";
+/** Names channels and forms put in when they do not know the person. */
+const PLACEHOLDER_NAMES = new Set(["whatsapp contact", "instagram contact", "facebook contact", "messenger contact", "website visitor", "unknown", "unknown contact", "customer", "guest", "lead", "no name", "-", "–", "—"]);
+export function isPlaceholderName(name) {
+  const n = (name ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return !n || PLACEHOLDER_NAMES.has(n) || /^whatsapp user \w{1,4}$/.test(n);
+}
+/** What to call a patient on screen: their name, or how to reach them when no real name is known. */
+export function customerDisplayName(customer, fallback = "Unknown") {
+  const name = customer?.name ?? customer?.fullName;
+  if (!isPlaceholderName(name)) return name.trim();
+  return customer?.whatsapp || customer?.whatsappNumber || customer?.phone || customer?.email || fallback;
+}
+
+/** "SR" for Sushmita Rao, "#" for a phone number. */
+export function initials(name) {
+  const n = (name ?? "").trim();
+  if (/^[+\d]/.test(n) && !/\p{L}/u.test(n)) return "#";
+  return n.replace(/^Dr\.?\s*/i, "").split(/\s+/).filter(Boolean).slice(0, 2).map((p) => [...p][0]).join("").toUpperCase() || "?";
+}
 
 export const monthKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 export function monthLabel(key) {

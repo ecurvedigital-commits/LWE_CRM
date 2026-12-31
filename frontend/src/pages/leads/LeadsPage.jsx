@@ -11,11 +11,12 @@ import { CHANNELS, LEAD_STATUSES, STATUS_MAP, TONES } from "../../constants/crm"
 import { useAuth } from "../../contexts/AuthContext";
 import { useRealtime, useRealtimeEvent } from "../../contexts/RealtimeContext";
 import { useToast } from "../../contexts/ToastContext";
-import { useApi, useDebounce } from "../../hooks/useApi";
+import { useApi } from "../../hooks/useApi";
 import { useLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
-import { DATE_PRESETS, datePreset, fmtDate, fmtDateTime, fmtNum, timeAgo } from "../../utils/format";
+import { customerDisplayName, DATE_PRESETS, datePreset, fmtDate, fmtDateTime, fmtNum, timeAgo } from "../../utils/format";
 import LeadFormModal from "./LeadFormModal";
+import LeadSearchInput from "./LeadSearchInput";
 import ImportLeadsModal from "./ImportLeadsModal";
 import { AssignHospitalModal, AssignModal, FollowUpModal, NoteModal, StatusModal, useStartConversation } from "./LeadActions";
 
@@ -52,7 +53,8 @@ export default function LeadsPage() {
   const [modal, setModal] = useState(null); // { type, lead }
   const [refresh, setRefresh] = useState(0);
   const [showFilters, setShowFilters] = useState(true);
-  const search = useDebounce(filters.search, 350);
+  // A new key clears what is typed but not searched yet, when all filters are replaced.
+  const [searchKey, setSearchKey] = useState(0);
   const { sources = [], treatments = [], hospitals = [], campaigns = [], users = [], countries = [] } = useLookups("sources", "treatments", "hospitals", "campaigns", "users", "countries");
   const categories = useMemo(() => [...new Set(treatments.map((t) => t.category))].sort(), [treatments]);
   const connected = (c) => channels.find((x) => x.channel === c)?.status === "CONNECTED";
@@ -61,7 +63,7 @@ export default function LeadsPage() {
 
   const query = {
     from: filters.from, to: filters.to, sourceId: filters.sourceId, country: filters.country, ownerId: filters.ownerId, hospitalId: filters.hospitalId,
-    category: filters.category, campaignId: filters.campaignId, search, status: chip || filters.status, channel: channelParam || undefined, _r: refresh,
+    category: filters.category, campaignId: filters.campaignId, search: filters.search, status: chip || filters.status, channel: channelParam || undefined, _r: refresh,
   };
   const listQ = { ...query, page, pageSize, ...sort };
   const { data: rows, meta, loading, error, reload } = useApi("/leads", listQ);
@@ -88,7 +90,7 @@ export default function LeadsPage() {
     const s = saved?.find((x) => x.id === id);
     if (!s) return;
     const { chip: c = "", ...f } = s.filters;
-    setFilters({ ...initialFilters(), ...f }); setChip(c);
+    setFilters({ ...initialFilters(), ...f }); setChip(c); setSearchKey((k) => k + 1);
   };
   const toggleStar = async (lead) => {
     try { await api.put(`/leads/${lead.id}`, { isStarred: !lead.isStarred }); setRefresh((r) => r + 1); } catch (e) { toast.error(e); }
@@ -154,7 +156,7 @@ export default function LeadsPage() {
                 <option value="">Saved filters…</option>{saved.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </Select>
             )}
-            <Button size="sm" variant="ghost" icon={RotateCcw} className="text-indigo-600" onClick={() => { setFilters(initialFilters()); setChip(""); }}>Reset Filters</Button>
+            <Button size="sm" variant="ghost" icon={RotateCcw} className="text-indigo-600" onClick={() => { setFilters(initialFilters()); setChip(""); setSearchKey((k) => k + 1); }}>Reset Filters</Button>
             <Button size="sm" icon={Bookmark} className="text-indigo-600" onClick={() => setModal({ type: "saveFilter" })}>Save Filter</Button>
           </div>
         </div>
@@ -170,7 +172,7 @@ export default function LeadsPage() {
             <Field label="Hospital"><Select value={filters.hospitalId} onChange={setF("hospitalId")}><option value="">All Hospitals</option>{hospitals.map((hospital) => <option key={hospital.id} value={hospital.id}>{hospital.name}</option>)}</Select></Field>
             <Field label="Treatment Category"><Select value={filters.category} onChange={setF("category")}><option value="">All Categories</option>{categories.map((c) => <option key={c}>{c}</option>)}</Select></Field>
             <Field label="Campaign"><Select value={filters.campaignId} onChange={setF("campaignId")}><option value="">All Campaigns</option>{campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>
-            <Field label="Search"><Input value={filters.search} onChange={setF("search")} placeholder="Name, phone, email, lead ID…" /></Field>
+            <LeadSearchInput key={searchKey} value={filters.search} onSearch={(s) => { setPage(1); setFilters((f) => ({ ...f, search: s })); }} onOpen={(l) => navigate(`/leads/${l.id}`)} />
           </div>
         )}
       </Card>
@@ -226,10 +228,10 @@ export default function LeadsPage() {
                   const overdue = l.nextFollowUpAt && new Date(l.nextFollowUpAt) < new Date();
                   return (
                     <tr key={l.id} className={cx("hover:bg-slate-50/70", selected.has(l.id) && "bg-indigo-50/40")}>
-                      <td className="px-4 py-3"><input type="checkbox" className="accent-indigo-600" checked={selected.has(l.id)} onChange={() => setSelected((s) => { const n = new Set(s); n.has(l.id) ? n.delete(l.id) : n.add(l.id); return n; })} aria-label={`Select ${l.patient.fullName}`} /></td>
+                      <td className="px-4 py-3"><input type="checkbox" className="accent-indigo-600" checked={selected.has(l.id)} onChange={() => setSelected((s) => { const n = new Set(s); n.has(l.id) ? n.delete(l.id) : n.add(l.id); return n; })} aria-label={`Select ${customerDisplayName(l.patient)}`} /></td>
                       <td><button onClick={() => toggleStar(l)} aria-label="Star"><Star className={cx("h-4 w-4", l.isStarred ? "fill-amber-400 text-amber-400" : "text-slate-300 hover:text-slate-400")} /></button></td>
                       <td className="px-3 py-3">
-                        <Link to={`/leads/${l.id}`} className="whitespace-nowrap font-bold text-indigo-700 hover:underline">{l.patient.fullName}</Link>
+                        <Link to={`/leads/${l.id}`} className="whitespace-nowrap font-bold text-indigo-700 hover:underline">{customerDisplayName(l.patient)}</Link>
                         <div className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-400">{l.code}{l.isDemo && <span className="rounded bg-amber-100 px-1 font-semibold text-amber-700">DEMO</span>}</div>
                       </td>
                       <td className="whitespace-nowrap px-3 py-3 text-slate-700">{l.patient.country ? <>{FLAGS[l.patient.country] ?? "🌍"} {l.patient.country}</> : "—"}</td>
@@ -278,7 +280,7 @@ export default function LeadsPage() {
       <NoteModal open={modal?.type === "note"} lead={modal?.lead} onClose={() => setModal(null)} onSaved={done} />
       <FollowUpModal open={modal?.type === "followup"} lead={modal?.lead} onClose={() => setModal(null)} onSaved={done} />
       <ConfirmDialog open={modal?.type === "delete"} onClose={() => setModal(null)} onConfirm={remove} danger title="Delete lead?" confirmLabel="Delete lead"
-        message={<>This removes <b>{modal?.lead?.patient.fullName}</b> ({modal?.lead?.code}) from all lists and cancels its pending follow-ups. The action is recorded in the audit log.</>} />
+        message={<>This removes <b>{customerDisplayName(modal?.lead?.patient)}</b> ({modal?.lead?.code}) from all lists and cancels its pending follow-ups. The action is recorded in the audit log.</>} />
       <ConfirmDialog open={modal?.type === "bulkDelete"} onClose={() => { if (!bulkBusy) setModal(null); }} loading={bulkBusy} danger
         title={`Delete ${selected.size} lead${selected.size === 1 ? "" : "s"}?`} confirmLabel={`Delete ${selected.size} lead${selected.size === 1 ? "" : "s"}`}
         onConfirm={() => bulk((id) => api.del(`/leads/${id}`), "Deleted")}

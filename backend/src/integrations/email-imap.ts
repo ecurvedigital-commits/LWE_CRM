@@ -1,7 +1,7 @@
 import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser, type AddressObject } from "mailparser";
 import nodemailer from "nodemailer";
-import { BRAND_LOGO_NAME, type Credentials, type InboundMessage, type OutboundAttachment, type OutboundTarget } from "./types.js";
+import { AUTO_SUBMITTED_HEADER, BRAND_LOGO_NAME, type Credentials, type InboundMessage, type OutboundAttachment, type OutboundTarget } from "./types.js";
 import { textToEmailHtml } from "./email-content.js";
 import { automatedReason, formVisitor, isStaffMailSubject } from "./email-filter.js";
 import { parseFormLeadEmail, type FormLead } from "./form-lead-email.js";
@@ -218,6 +218,7 @@ export async function sendSmtp(c: Credentials, to: OutboundTarget, body: string,
   const info = await smtpTransport(c).sendMail({
     from: c.address!, to: to.contactHandle, subject, text: body, html: to.html ?? textToEmailHtml(body),
     ...(replyTo ? { inReplyTo: replyTo, references: [replyTo] } : {}),
+    ...(to.autoSubmitted ? { headers: AUTO_SUBMITTED_HEADER } : {}),
     attachments: [
       ...files.map((f) => ({ filename: f.name, path: f.path, contentType: f.mimeType })),
       ...(to.inlineImages ?? []).map((i) => ({ filename: i.filename, content: i.content, cid: i.cid, contentType: i.contentType, contentDisposition: "inline" as const })),

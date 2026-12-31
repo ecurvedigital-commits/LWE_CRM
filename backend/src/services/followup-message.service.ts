@@ -158,7 +158,7 @@ export async function sendFollowUpMessage(followUpId: string, actorUserId: strin
     if (!actorUserId && fu.sendChannel === "WHATSAPP" && !approved(template) && (!conv.lastInboundAt || Date.now() - conv.lastInboundAt.getTime() > WHATSAPP_WINDOW_MS)) {
       const { pickAutomationTemplate } = await import("./template.service.js");
       const { patientLanguage } = await import("./template-language.service.js");
-      template = fu.source === PATIENT_REQUEST ? await pickAutomationTemplate("requested_message", "WHATSAPP", await patientLanguage(fu.leadId, fu.lead.patient.preferredLanguage), true) : null;
+      template = fu.source === PATIENT_REQUEST ? await pickAutomationTemplate("requested_message", "WHATSAPP", await patientLanguage(fu.leadId, fu.lead.patient.preferredLanguage, "WHATSAPP"), true) : null;
       if (!template) throw new Error("The patient's last WhatsApp message is more than 24 hours old, so WhatsApp only allows a template approved by Meta. Use email, or approve a template in Templates.");
     }
     if (template && fu.sendChannel === "WHATSAPP" && approved(template)) {

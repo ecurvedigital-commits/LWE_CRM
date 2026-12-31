@@ -29,6 +29,22 @@ export const TOUCHPOINTS: Touchpoint[] = [
   { key: "welcome_lead", label: "welcome message", when: "A new lead arrives and the AI has not already replied", purpose: "WELCOME", consent: "REPLY",
     body: "Hello {firstName}, thank you for contacting LWE.\n\nWe have received your enquiry ({leadCode}). Please share your medical reports here if you have them, and tell us which treatment you are looking for.",
     email: "Thank you for contacting LWE. We have received your enquiry ({leadCode}).\n\nTo help you faster, please reply to this email with:\n- the treatment you are looking for\n- your medical reports, if you have them\n- the country you will travel from" },
+  // The same welcome for people who asked about something other than treatment: each asks only what its topic needs.
+  { key: "welcome_visa", label: "welcome message (visa question)", when: "A new enquiry is about a visa and the AI has not already replied", purpose: "WELCOME", consent: "REPLY",
+    body: "Hello {firstName}, thank you for contacting LWE.\n\nWe have received your visa enquiry ({leadCode}). Please tell us the country, the visa type, your travel month, the number of applicants and their passport nationality. Our team will confirm the requirements and cost.",
+    email: "Thank you for contacting LWE.\n\nWe have received your visa enquiry ({leadCode}). To help you, please reply with:\n- the country and visa type\n- your travel month\n- the number of applicants and their passport nationality\n\nOur team will confirm the requirements and cost." },
+  { key: "welcome_flight", label: "welcome message (flight or train question)", when: "A new enquiry is about a flight or train and the AI has not already replied", purpose: "WELCOME", consent: "REPLY",
+    body: "Hello {firstName}, thank you for contacting LWE.\n\nWe have received your travel enquiry ({leadCode}). Please tell us where you will travel from and to, your travel dates and the number of passengers. Our team will confirm the options.",
+    email: "Thank you for contacting LWE.\n\nWe have received your travel enquiry ({leadCode}). To help you, please reply with:\n- where you will travel from and to\n- your travel dates\n- the number of passengers\n\nOur team will confirm the options." },
+  { key: "welcome_hotel", label: "welcome message (hotel question)", when: "A new enquiry is about a hotel or stay and the AI has not already replied", purpose: "WELCOME", consent: "REPLY",
+    body: "Hello {firstName}, thank you for contacting LWE.\n\nWe have received your enquiry about a stay ({leadCode}). Please tell us the city or area, your check-in and check-out dates, and the number of rooms and guests. Our team will confirm the options.",
+    email: "Thank you for contacting LWE.\n\nWe have received your enquiry about a stay ({leadCode}). To help you, please reply with:\n- the city or area\n- your check-in and check-out dates\n- the number of rooms and guests\n\nOur team will confirm the options." },
+  { key: "welcome_cab", label: "welcome message (cab question)", when: "A new enquiry is about a cab or pickup and the AI has not already replied", purpose: "WELCOME", consent: "REPLY",
+    body: "Hello {firstName}, thank you for contacting LWE.\n\nWe have received your enquiry about a cab ({leadCode}). Please tell us the pickup and drop places, the travel date and the number of passengers. Our team will confirm the details.",
+    email: "Thank you for contacting LWE.\n\nWe have received your enquiry about a cab ({leadCode}). To help you, please reply with:\n- the pickup and drop places\n- the travel date\n- the number of passengers\n\nOur team will confirm the details." },
+  { key: "welcome_general", label: "welcome message (general question)", when: "A new enquiry is a general question, not about treatment or travel, and the AI has not already replied", purpose: "WELCOME", consent: "REPLY",
+    body: "Hello {firstName}, thank you for contacting LWE.\n\nWe have received your message ({leadCode}). A member of our team will read it and reply to you here.",
+    email: "Thank you for contacting LWE.\n\nWe have received your message ({leadCode}). A member of our team will read it and reply to you by email." },
   { key: "ask_whatsapp_number", label: "WhatsApp number request", when: "A patient who wrote by email, Instagram or Facebook has no WhatsApp number", purpose: "WELCOME", consent: "REPLY",
     body: "Hello {firstName}, could you please send us your WhatsApp number with the country code (for example +971 50 123 4567)? We can then share updates about your enquiry quickly.",
     email: "Could you please send us your WhatsApp number with the country code (for example +971 50 123 4567)? We can then share updates about your enquiry quickly." },
@@ -108,7 +124,7 @@ export const TOUCHPOINTS: Touchpoint[] = [
 export const TOUCHPOINT_CHANNELS = ["WHATSAPP", "INSTAGRAM", "FACEBOOK", "GMAIL"] as const satisfies readonly Channel[];
 
 export const touchpointBody = (t: Touchpoint, channel: Channel) =>
-  channel === "GMAIL" ? `Dear {firstName},\n\n${t.email}\n\nWarm regards,\nPatient Care Team\nLWE` : t.body;
+  channel === "GMAIL" ? `Hello {firstName},\n\n${t.email}\n\nWarm regards,\nPatient Care Team\nLWE` : t.body;
 
 export const TOUCHPOINT = new Map(TOUCHPOINTS.map((t) => [t.key, t]));
 export const touchpoint = (key: string) => {

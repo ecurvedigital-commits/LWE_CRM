@@ -16,7 +16,7 @@ import { useApi, useDebounce } from "../../hooks/useApi";
 import { useLookups } from "../../hooks/useLookups";
 import { api } from "../../services/api";
 import { isFilePlaceholder, previewText } from "../../utils/messageText";
-import { fmtDate, fmtDateTime, fmtTime, timeAgo } from "../../utils/format";
+import { customerDisplayName, fmtDate, fmtDateTime, fmtTime, isPlaceholderName, timeAgo } from "../../utils/format";
 import { FollowUpModal } from "../leads/LeadActions";
 
 /** Meta only delivers free text within 24 hours of the patient's last message. */
@@ -75,7 +75,12 @@ function ComposeEmailModal({ open, onClose, onSent }) {
   );
 }
 
-const hasName = (name) => /\p{L}/u.test(name ?? "") && !/^WhatsApp user \w{1,4}$/.test(name ?? "");
+const hasName = (name) => /\p{L}/u.test(name ?? "") && !isPlaceholderName(name);
+/** The contact's real name, else the number or address to reach them. */
+const contactLabel = (c) => customerDisplayName({ name: c.contactName, whatsapp: c.channel === "WHATSAPP" ? c.contactHandle : c.patient?.whatsappNumber, phone: c.patient?.phone, email: c.patient?.email }, c.contactName || c.contactHandle || "Unknown");
+const sameContact = (a, b) => a === b || ((a ?? "").replace(/\D/g, "").length > 6 && a.replace(/\D/g, "") === (b ?? "").replace(/\D/g, ""));
+/** Must match DELETED_MESSAGE in the backend's conversation controller. */
+const isDeleted = (m) => m.body === "Message deleted from CRM";
 const isWithheld = (body) => /^\[(Unsupported message|Message hidden by WhatsApp)[^\]\n]*\]$/.test(body ?? "");
 
 /** Names a contact WhatsApp sent without a profile name (or corrects one). Saved on the patient, so it shows everywhere. */
@@ -101,18 +106,17 @@ function NameModal({ conv, onClose, onSaved }) {
   );
 }
 
-function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
+function ConversationList({ channel, filterChannel = "", selectedId, onSelect, refreshKey }) {
   // "All" is the default: imported earlier chats are filed as resolved and must still be visible.
   const [filter, setFilter] = useState("everything");
-  const [chan, setChan] = useState(channel ?? "");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const search = useDebounce(q, 300);
   const { inboxCounts } = useRealtime();
   const { can } = useAuth();
   const [composing, setComposing] = useState(false);
-  useEffect(() => { setPage(1); }, [filter, chan, search]);
-  const params = { channel: channel ?? chan, search, page, pageSize: 100, _r: refreshKey, ...(filter === "unread" ? { unread: true } : filter === "mine" ? { assigned: "me" } : filter === "unassigned" ? { assigned: "unassigned" } : filter === "resolved" ? { status: "RESOLVED" } : filter === "all" ? { status: "ACTIVE" } : {}) };
+  useEffect(() => { setPage(1); }, [filter, filterChannel, search]);
+  const params = { channel: channel ?? filterChannel, search, page, pageSize: 100, _r: refreshKey, ...(filter === "unread" ? { unread: true } : filter === "mine" ? { assigned: "me" } : filter === "unassigned" ? { assigned: "unassigned" } : filter === "resolved" ? { status: "RESOLVED" } : filter === "all" ? { status: "ACTIVE" } : {}) };
   const { data, meta, loading, error, reload } = useApi("/conversations", params);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -126,31 +130,22 @@ function ConversationList({ channel, selectedId, onSelect, refreshKey }) {
           { key: "everything", label: "All" }, { key: "all", label: "Active" }, { key: "unread", label: "Unread", count: channel ? undefined : inboxCounts?.unreadConversations },
           { key: "mine", label: "Mine" }, { key: "unassigned", label: "Unassigned" }, { key: "resolved", label: "Resolved" },
         ]} />
-        {!channel && (
-          <div className="flex gap-1.5 overflow-x-auto scroll-thin">
-            <button onClick={() => setChan("")} className={cx("rounded-full border px-2.5 py-1 text-xs font-semibold", !chan ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-200 text-slate-600")}>All</button>
-            {DASHBOARD_CHANNELS.map((c) => (
-              <button key={c} onClick={() => setChan(chan === c ? "" : c)} title={CHANNELS[c].label} className={cx("flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold", chan === c ? "border-indigo-300 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-600")}>
-                <ChannelIcon channel={c} className="h-3.5 w-3.5" />{inboxCounts?.channels?.[c]?.unread > 0 && <span>{inboxCounts.channels[c].unread}</span>}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
+      {/* On a phone the round CRM Assistant button floats over the end of the list. */}
+      <div className="min-h-0 flex-1 overflow-y-auto pb-14 scroll-thin lg:pb-0">
         {loading && !data ? <div className="space-y-2 p-3">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-14" />)}</div>
           : error ? <ErrorState error={error} onRetry={reload} />
           : !data?.length ? <EmptyState icon={MessageSquare} title="No conversations" message={channel ? `No ${CHANNELS[channel].label} conversations match.` : "Conversations from connected channels will appear here."} />
           : data.map((c) => (
-            <button key={c.id} onClick={() => onSelect(c.id)} className={cx("flex w-full items-start gap-3 border-b border-slate-50 px-3 py-3 text-left transition", selectedId === c.id ? "bg-indigo-50/70 shadow-[inset_3px_0_0_#4F46E5]" : "hover:bg-slate-50")}>
+            <button key={c.id} onClick={() => onSelect(c.id)} className={cx("flex w-full items-start gap-3 border-b border-slate-50 px-3 py-3 text-left transition", selectedId === c.id ? "bg-indigo-50/70 shadow-[inset_3px_0_0_#4F46E5]" : c.unreadCount ? "bg-emerald-50/50 hover:bg-emerald-50" : "hover:bg-slate-50")}>
               <span className="relative">
-                <Avatar name={c.contactName} className="h-10 w-10" tone={c.channel === "WHATSAPP" ? "emerald" : c.channel === "INSTAGRAM" ? "rose" : c.channel === "GMAIL" ? "amber" : "indigo"} />
+                <Avatar name={contactLabel(c)} className="h-10 w-10" tone={c.channel === "WHATSAPP" ? "emerald" : c.channel === "INSTAGRAM" ? "rose" : c.channel === "GMAIL" ? "amber" : "indigo"} />
                 <span className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-white"><ChannelIcon channel={c.channel} className="h-3.5 w-3.5" /></span>
               </span>
               <span className="min-w-0 flex-1">
                 <span className="flex items-center justify-between gap-2">
-                  <b className={cx("truncate text-sm", c.unreadCount ? "text-slate-900" : "text-slate-700")}>{c.contactName}</b>
-                  <span className="shrink-0 text-[11px] text-slate-400">{timeAgo(c.lastMessageAt)}</span>
+                  <span className={cx("truncate text-sm", c.unreadCount ? "font-extrabold text-slate-900" : "font-semibold text-slate-700")}>{contactLabel(c)}</span>
+                  <span className={cx("shrink-0 text-[11px]", c.unreadCount ? "font-bold text-indigo-600" : "text-slate-400")}>{timeAgo(c.lastMessageAt)}</span>
                 </span>
                 {!hasName(c.contactName) && <span className="block text-[11px] font-semibold text-amber-700">No name yet</span>}
                 {c.subject && <span className="block truncate text-xs font-semibold text-slate-600">{c.subject}</span>}
@@ -232,7 +227,7 @@ function WithheldMessage({ m, phone, canFill, onFilled }) {
   );
 }
 
-function MessageBubble({ m, channel, phone, onDelete, onFilled }) {
+function MessageBubble({ m, channel, phone, onDelete, onRemove, onFilled }) {
   const toast = useToast();
   const { can } = useAuth();
   if (m.kind === "SYSTEM") return <p className="my-3 text-center text-xs text-slate-400">{m.body} · {fmtTime(m.createdAt)}</p>;
@@ -241,13 +236,13 @@ function MessageBubble({ m, channel, phone, onDelete, onFilled }) {
   const call = m.kind === "CALL_LOG";
   const statusIcon = { SENT: <Check className="h-3 w-3" />, DELIVERED: <CheckCheck className="h-3 w-3" />, READ: <CheckCheck className="h-3 w-3 text-sky-500" />, QUEUED: <Clock className="h-3 w-3" />, FAILED: <AlertCircle className="h-3 w-3 text-rose-500" /> }[m.status];
   return (
-    <div className={cx("mb-3 flex", inbound ? "justify-start" : "justify-end")}>
+    <div className={cx("mb-2 flex", inbound ? "justify-start" : "justify-end")}>
       <div className={cx("max-w-[85%]", !inbound && "items-end text-right")}>
-        <div className={cx("rounded-2xl px-3.5 py-2.5 text-left text-sm leading-relaxed",
+        <div className={cx("rounded-2xl px-3 py-2 text-left text-sm leading-relaxed",
           note ? "border border-amber-200 bg-amber-50 text-amber-900" : call ? "border border-violet-200 bg-violet-50 text-violet-900"
             : inbound ? "rounded-tl-md border border-slate-200 bg-white text-slate-800" : m.status === "FAILED" ? "rounded-tr-md border border-rose-200 bg-rose-50 text-rose-900" : "rounded-tr-md bg-indigo-600 text-white")}>
           {(note || call) && <p className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide opacity-70">{note ? <><Lock className="h-3 w-3" />Internal note</> : <><PhoneCall className="h-3 w-3" />Call log</>}</p>}
-          {inbound && channel === "WHATSAPP" && isWithheld(m.body) ? <WithheldMessage m={m} phone={phone} canFill={can("inbox.reply")} onFilled={onFilled} /> : !(m.attachments?.length && isFilePlaceholder(m.body)) && <MessageText body={m.body} />}
+          {inbound && channel === "WHATSAPP" && isWithheld(m.body) ? <WithheldMessage m={m} phone={phone} canFill={can("inbox.reply")} onFilled={onFilled} /> : isDeleted(m) ? <p className="italic opacity-70">{m.body}</p> : !(m.attachments?.length && isFilePlaceholder(m.body)) && <MessageText body={m.body} />}
           {Array.isArray(m.attachments) && m.attachments.map((a, i) => (
             <div key={i}>
               <ChatAttachment a={a} channel={channel} externalId={m.externalId} toast={toast} />
@@ -259,6 +254,7 @@ function MessageBubble({ m, channel, phone, onDelete, onFilled }) {
           {!inbound && m.senderUser && <span>{m.senderUser.name} ·</span>}
           {fmtTime(m.createdAt)}{!inbound && !note && !call && statusIcon}
           {channel === "GMAIL" && inbound && <span>· email</span>}
+          {onRemove && !call && m.kind !== "EMAIL" && m.status !== "FAILED" && !isDeleted(m) && <button type="button" onClick={() => onRemove(m)} className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Delete message from CRM" title="Delete from CRM"><Trash2 className="h-3 w-3" /></button>}
         </p>
         {m.status === "FAILED" && (
           <p className="flex items-center justify-end gap-2 text-[11px] text-rose-600">
@@ -297,6 +293,9 @@ function Thread({ id, onBack, onChanged }) {
   // Email replies go to the conversation's address with its subject unless the user changes them.
   useEffect(() => { setEmailTo(conv?.contactHandle ?? ""); setEmailSubject(conv?.subject ?? ""); setSubjectEdited(false); }, [conv?.id, conv?.contactHandle, conv?.subject]);
   useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [messages]);
+  // Loading the messages marks them read: refresh the list and badges, so the chat leaves the unread ones on top.
+  const newest = messages?.at(-1)?.id;
+  useEffect(() => { if (newest) onChanged(); }, [newest, onChanged]);
   useRealtimeEvent(["message:new", "conversation:updated"], (p) => { if (p.conversationId === id) setRefreshKey((k) => k + 1); });
 
   if (error) return <ErrorState error={error} onRetry={reload} />;
@@ -304,6 +303,8 @@ function Thread({ id, onBack, onChanged }) {
 
   const replyBlocked = mode === "REPLY" && !conv.channelConnected;
   const isEmailReply = conv.channel === "GMAIL" && mode === "REPLY";
+  const shownName = contactLabel(conv);
+  const subtitle = [sameContact(shownName, conv.contactHandle) ? null : conv.contactHandle, conv.subject].filter(Boolean).join(" · ");
   const send = async () => {
     if (!text.trim() && !files.length) return;
     const fd = new FormData();
@@ -332,7 +333,7 @@ function Thread({ id, onBack, onChanged }) {
     setConfirmDelete(null);
     try {
       const r = await api.del(target?.one ? `/conversations/${id}/messages/${target.one.id}` : `/conversations/${id}/messages/failed`);
-      toast.success(r.deleted === 1 ? "Failed message deleted." : `${r.deleted} failed messages deleted.`);
+      toast.success(target?.remove ? "Message deleted from CRM." : r.deleted === 1 ? "Failed message deleted." : `${r.deleted} failed messages deleted.`);
       setRefreshKey((k) => k + 1);
       onChanged?.();
     } catch (e) { toast.error(e); }
@@ -366,18 +367,26 @@ function Thread({ id, onBack, onChanged }) {
     {naming && <NameModal conv={conv} onClose={() => setNaming(false)} onSaved={(name) => { setNaming(false); setConv((c) => ({ ...c, contactName: name, patient: { ...c.patient, fullName: name } })); onChanged(); }} />}
     <div className="grid h-full min-h-0 grid-cols-1 @min-[900px]:grid-cols-[minmax(0,1fr)_290px]">
       <div className="flex min-h-0 flex-col">
-        <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-1.5 @min-[640px]:flex-nowrap">
           <button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden" onClick={onBack} aria-label="Back"><ArrowLeft className="h-5 w-5" /></button>
-          <Avatar name={conv.contactName} />
-          <div className="min-w-0 flex-1">
-            <p className="flex items-center gap-2 truncate font-bold text-slate-900">{conv.contactName}<ChannelIcon channel={conv.channel} />
+          <Avatar name={shownName} className="h-8 w-8" />
+          {/* On a narrow screen the name gets the first line and the actions the second. */}
+          <div className="min-w-0 grow basis-[60%] @min-[640px]:min-w-40 @min-[640px]:basis-0">
+            <div className="flex min-w-0 items-center gap-1.5 text-sm font-bold text-slate-900"><span className="truncate" title={shownName}>{shownName}</span><ChannelIcon channel={conv.channel} className="h-4 w-4 shrink-0" />
               {conv.patient && can("patients.write") && (hasName(conv.contactName)
                 ? <button type="button" onClick={() => setNaming(true)} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Edit name" title="Edit name"><PenSquare className="h-3.5 w-3.5" /></button>
-                : <button type="button" onClick={() => setNaming(true)} className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">Add name</button>)}
-            </p>
-            <p className="truncate text-xs text-slate-500">{conv.contactHandle}{conv.subject ? ` · ${conv.subject}` : ""}</p>
+                : <button type="button" onClick={() => setNaming(true)} className="shrink-0 rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">Add name</button>)}
+              {subtitle && <span className="hidden min-w-0 truncate text-xs font-normal text-slate-500 @min-[520px]:inline" title={subtitle}>{subtitle}</span>}
+            </div>
           </div>
-          <Select className="h-8 w-32 text-xs" value={conv.status} onChange={(e) => update("status", { status: e.target.value }, "Conversation status updated.")} disabled={!can("inbox.reply")} aria-label="Status">
+          {conv.lead && (
+            <div className="hidden min-w-0 shrink items-center gap-1.5 overflow-x-auto whitespace-nowrap scroll-thin @min-[760px]:flex">
+              <Link to={`/leads/${conv.lead.id}`} className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100" title="Open the lead">{conv.lead.code}</Link>
+              <LeadStatusBadge status={conv.lead.status} />
+              {conv.lead.treatment?.name && <span className="hidden max-w-44 truncate @min-[1000px]:inline-block rounded-full border border-slate-200 px-2 py-0.5 text-xs text-slate-600">{conv.lead.treatment.name}</span>}
+            </div>
+          )}
+          <Select className="h-8! w-28 text-xs" value={conv.status} onChange={(e) => update("status", { status: e.target.value }, "Conversation status updated.")} disabled={!can("inbox.reply")} aria-label="Status">
             {["OPEN", "PENDING", "RESOLVED", "CLOSED"].map((s) => <option key={s} value={s}>{s.charAt(0) + s.slice(1).toLowerCase()}</option>)}
           </Select>
           {conv.channel === "PHONE" && conv.callEnabled && can("inbox.reply") ? (
@@ -387,21 +396,21 @@ function Thread({ id, onBack, onChanged }) {
             <a href={`tel:${conv.patient.phone}`} title={`Call ${conv.patient.phone}`} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"><PhoneCall className="h-3.5 w-3.5" />Call patient</a>
           ) : null}
           {can("inbox.assign") && (
-            <Select className="h-8 w-40 text-xs" value={conv.assignedToId ?? ""} onChange={(e) => update("assign", { assignedToId: e.target.value || null }, "Conversation reassigned.")} aria-label="Assignee">
+            <Select className="h-8! w-32 text-xs" value={conv.assignedToId ?? ""} onChange={(e) => update("assign", { assignedToId: e.target.value || null }, "Conversation reassigned.")} aria-label="Assignee">
               <option value="">Unassigned</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
             </Select>
           )}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/60 px-3 py-3 scroll-thin sm:px-4">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-slate-50/60 px-3 py-2 scroll-thin">
           {conv.channel === "GMAIL" && conv.subject && <h2 className="mb-4 break-words text-xl text-slate-900">{conv.subject}</h2>}
           {conv.isDemo && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-center text-xs text-amber-700">Demo conversation – sample data, not received from a real account.</p>}
           {loading && !messages ? <Skeleton className="h-40" /> : !messages?.length ? <EmptyState icon={MessageSquare} title="No messages yet" message="Start the conversation below." /> : messages.map((m, i) => (
             <div key={m.id}>
-              {conv.channel !== "GMAIL" && (i === 0 || fmtDate(m.createdAt) !== fmtDate(messages[i - 1].createdAt)) && <p className="my-4 text-center text-[11px] font-semibold text-slate-400">{fmtDate(m.createdAt, { weekday: "short" })}</p>}
+              {conv.channel !== "GMAIL" && (i === 0 || fmtDate(m.createdAt) !== fmtDate(messages[i - 1].createdAt)) && <p className="my-2.5 text-center text-[11px] font-semibold text-slate-400">{fmtDate(m.createdAt, { weekday: "short" })}</p>}
               {conv.channel === "GMAIL" && m.kind === "EMAIL" ? <EmailMessage m={m} conv={conv} startOpen={i === messages.length - 1 || (m.direction === "INBOUND" && !m.readAt)} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined}
                 renderAttachment={(a, n) => <div key={n}><ChatAttachment a={a} channel="GMAIL" externalId={m.externalId} toast={toast} />{m.direction === "INBOUND" && can("ai.review") && a.providerMediaId && (isImage(a) || a.mimeType === "application/pdf") && <ReadWithAi m={m} index={n} a={a} toast={toast} />}</div>} />
-              : <MessageBubble m={m} channel={conv.channel} phone={conv.patient?.phone ?? conv.contactHandle} onFilled={(u) => { setMessages((ms) => ms.map((x) => (x.id === u.id ? { ...x, ...u } : x))); onChanged(); }} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined} />}
+              : <MessageBubble m={m} channel={conv.channel} phone={conv.patient?.phone ?? conv.contactHandle} onFilled={(u) => { setMessages((ms) => ms.map((x) => (x.id === u.id ? { ...x, ...u } : x))); onChanged(); }} onDelete={can("inbox.reply") ? (msg) => setConfirmDelete({ one: msg }) : undefined} onRemove={can("inbox.reply") && can("leads.delete") ? (msg) => setConfirmDelete({ one: msg, remove: true }) : undefined} />}
             </div>
           ))}
           {failedMessages.length > 0 && can("inbox.reply") && (
@@ -413,13 +422,13 @@ function Thread({ id, onBack, onChanged }) {
           {failedCalls.length > 0 && can("inbox.reply") && <div className="text-right"><Button size="sm" variant="ghost" icon={RotateCw} loading={calling} disabled={!conv.callEnabled} onClick={() => retryCall(failedCalls[failedCalls.length - 1].id)}>Retry last failed call</Button></div>}
           <div ref={endRef} />
           <ConfirmDialog open={!!confirmDelete} danger confirmLabel="Delete" onClose={() => setConfirmDelete(null)} onConfirm={deleteFailed}
-            title={confirmDelete?.one ? "Delete this failed message?" : `Delete ${failedMessages.length === 1 ? "the failed message" : `all ${failedMessages.length} failed messages`}?`}
-            message="It was never delivered to the patient, so they will not notice anything. It is removed from this chat; a record stays in the audit log." />
+            title={confirmDelete?.remove ? "Delete this message from the CRM?" : confirmDelete?.one ? "Delete this failed message?" : `Delete ${failedMessages.length === 1 ? "the failed message" : `all ${failedMessages.length} failed messages`}?`}
+            message={confirmDelete?.remove ? "Its text and files are removed from this chat for the whole team and cannot be restored. It is not deleted from the other person's phone." : "It was never delivered to the patient, so they will not notice anything. It is removed from this chat; a record stays in the audit log."} />
         </div>
 
         {can("inbox.reply") && (
-          <div className="border-t border-slate-100 bg-white px-3 py-2">
-            <div className="mb-1.5 flex flex-wrap items-center gap-2">
+          <div className="shrink-0 border-t border-slate-100 bg-white px-3 py-1.5">
+            <div className="mb-1 flex flex-wrap items-center gap-2">
               <Tabs value={mode} onChange={setMode} tabs={[
                 { key: "REPLY", label: conv.channel === "PHONE" ? "Log call" : conv.channel === "FACEBOOK" ? "Reply on Messenger" : `Reply via ${CHANNELS[conv.channel]?.label}`, icon: conv.channel === "PHONE" ? PhoneCall : Send },
                 { key: "NOTE", label: "Internal note", icon: StickyNote },
@@ -454,10 +463,10 @@ function Thread({ id, onBack, onChanged }) {
                 )}
                 {conv.channel === "WHATSAPP" && files.length > 0 && <p className="mb-1 text-xs text-slate-500">WhatsApp supports one image or document per message.</p>}
                 <Textarea value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
-                  placeholder={mode === "NOTE" ? "Write an internal note (only your team sees this)…" : conv.channel === "PHONE" ? "Summarise the call…" : "Type a message… (Enter to send, Shift+Enter for new line)"}
+                  placeholder={mode === "NOTE" ? "Write an internal note (only your team sees this)…" : conv.channel === "PHONE" ? "Summarise the call…" : "Type a message…"}
                   className={cx("max-h-40 min-h-[44px]! w-full resize-none field-sizing-content", mode === "NOTE" && "border-amber-200 bg-amber-50/40")} rows={1} />
                 {/* Room on the right for the round CRM Assistant button; with the side panel open that button sits over the panel. */}
-                <div className="mt-1.5 flex flex-wrap items-center gap-2 pr-12 @min-[900px]:pr-0">
+                <div className="mt-1 flex flex-wrap items-center gap-2 pr-12 @min-[900px]:pr-0">
                   {(mode === "NOTE" || ["WHATSAPP", "GMAIL", "FACEBOOK", "INSTAGRAM", "PHONE"].includes(conv.channel)) && can("documents.write") && (
                     <>
                       <input ref={fileRef} type="file" multiple hidden onChange={(e) => { setFiles((fs) => [...fs, ...e.target.files].slice(0, 5)); e.target.value = ""; }} />
@@ -465,7 +474,7 @@ function Thread({ id, onBack, onChanged }) {
                     </>
                   )}
                   {mode === "REPLY" && conv.lead && can("ai.review") && <ReplySuggestions conversationId={conv.id} onPick={setText} />}
-                  <Button className="ml-auto" variant={mode === "NOTE" ? "solid" : "primary"} size="icon" icon={Send} loading={sending} onClick={send} disabled={!text.trim() && !files.length} aria-label="Send" />
+                  <Button className="ml-auto" variant={mode === "NOTE" ? "solid" : "primary"} size="icon" icon={Send} loading={sending} onClick={send} disabled={!text.trim() && !files.length} aria-label="Send" title="Send (Enter). Shift + Enter starts a new line." />
                 </div>
               </>
             )}
@@ -475,8 +484,8 @@ function Thread({ id, onBack, onChanged }) {
 
       <aside className="hidden min-h-0 overflow-y-auto border-l border-slate-100 p-4 scroll-thin @min-[900px]:block">
         <div className="text-center">
-          <Avatar name={conv.patient?.fullName ?? conv.contactName} className="mx-auto h-14 w-14 text-base" />
-          <p className="mt-2 font-bold text-slate-900">{conv.patient?.fullName ?? conv.contactName}</p>
+          <Avatar name={shownName} className="mx-auto h-14 w-14 text-base" />
+          <p className="mt-2 font-bold text-slate-900">{shownName}</p>
           <p className="text-xs text-slate-500">{conv.patient?.country ?? ""}</p>
           <Badge tone={STATUS_TONE[conv.status]} className="mt-2">{conv.status.toLowerCase()}</Badge>
         </div>
@@ -501,8 +510,11 @@ function Thread({ id, onBack, onChanged }) {
   );
 }
 
-/** Unified inbox. When `channel` is given the list is locked to that channel (used by channel pages). */
-export function InboxWorkspace({ channel, height = "h-[calc(100dvh-152px)]" }) {
+/**
+ * Unified inbox. When `channel` is given the list is locked to that channel (used by channel pages, as a card of the
+ * given `height`). Without a height it fills the space it is in, edge to edge.
+ */
+export function InboxWorkspace({ channel, filterChannel, height }) {
   const [params, setParams] = useSearchParams();
   const selected = params.get("c");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -510,36 +522,54 @@ export function InboxWorkspace({ channel, height = "h-[calc(100dvh-152px)]" }) {
   const select = (cid) => setParams((p) => { const n = new URLSearchParams(p); cid ? n.set("c", cid) : n.delete("c"); return n; });
   useRealtimeEvent(["conversation:new", "message:new", "conversation:updated"], () => setRefreshKey((k) => k + 1), { debounce: 700 });
   const changed = useMemo(() => () => { setRefreshKey((k) => k + 1); reloadInbox(); }, [reloadInbox]);
+  const Frame = height ? Card : "div";
 
   return (
-    <Card className={cx("grid min-h-[560px] overflow-hidden lg:grid-cols-[320px_minmax(0,1fr)]", height)}>
+    <Frame className={cx("grid overflow-hidden", height ? cx("min-h-[560px] lg:grid-cols-[320px_minmax(0,1fr)]", height) : "min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] bg-white lg:grid-cols-[290px_minmax(0,1fr)] xl:grid-cols-[310px_minmax(0,1fr)]")}>
       <div className={cx("min-h-0 border-r border-slate-100", selected && "hidden lg:block")}>
-        <ConversationList channel={channel} selectedId={selected} onSelect={select} refreshKey={refreshKey} />
+        <ConversationList channel={channel} filterChannel={filterChannel} selectedId={selected} onSelect={select} refreshKey={refreshKey} />
       </div>
       <div className={cx("min-h-0", !selected && "hidden lg:block")}>
         {selected ? <Thread key={selected} id={selected} onBack={() => select(null)} onChanged={changed} /> : <EmptyState icon={MessageSquare} title="Select a conversation" message="Choose a conversation on the left to read and reply." className="h-full" />}
       </div>
-    </Card>
+    </Frame>
   );
 }
 
 export default function InboxPage() {
-  const { channels } = useRealtime();
+  const { channels, inboxCounts } = useRealtime();
+  const [params] = useSearchParams();
+  const [chan, setChan] = useState("");
   const connected = channels.filter((c) => c.status === "CONNECTED").length;
+  const pill = "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition";
   return (
-    <div>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Unified Inbox</h1>
-        <div className="flex flex-wrap gap-1.5">
+    <div className="flex min-h-0 flex-1 flex-col bg-white">
+      {/* On a phone an open chat needs the whole screen; the filters belong to the list. */}
+      <div className={cx("shrink-0 items-center gap-3 border-b border-slate-200 px-3 py-1.5", params.get("c") ? "hidden lg:flex" : "flex")}>
+        <h1 className="shrink-0 text-base font-extrabold tracking-tight text-slate-900">Inbox</h1>
+        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto scroll-thin" role="group" aria-label="Channel">
+          <button type="button" aria-pressed={!chan} onClick={() => setChan("")} title="All channels" className={cx(pill, !chan ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-200 text-slate-600 hover:bg-slate-50")}>All</button>
           {DASHBOARD_CHANNELS.map((c) => {
             // Phone leads are logged by hand, so there is nothing to connect.
-            const st = c === "PHONE" ? "CONNECTED" : channels.find((x) => x.channel === c)?.status;
-            return <span key={c} className={cx("flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold", st === "CONNECTED" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-white text-slate-500")}><ChannelIcon channel={c} className="h-3.5 w-3.5" />{st === "CONNECTED" ? "Live" : "Pending setup"}</span>;
+            const live = c === "PHONE" || channels.find((x) => x.channel === c)?.status === "CONNECTED";
+            const unread = inboxCounts?.channels?.[c]?.unread ?? 0;
+            const about = `${CHANNELS[c].label}: ${live ? "live" : "pending setup"}${unread ? `, ${unread} unread` : ""}`;
+            return (
+              <button key={c} type="button" aria-pressed={chan === c} aria-label={about} title={about} onClick={() => setChan(chan === c ? "" : c)} className={cx(pill, chan === c ? "border-indigo-300 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-600 hover:bg-slate-50")}>
+                <ChannelIcon channel={c} className="h-3.5 w-3.5" /><span className="hidden xl:inline">{CHANNELS[c].label}</span>
+                <span className={cx("h-1.5 w-1.5 rounded-full", live ? "bg-emerald-500" : "bg-slate-300")} />
+                {unread > 0 && <span className="rounded-full bg-indigo-600 px-1.5 text-[10px] font-bold leading-4 text-white">{unread}</span>}
+              </button>
+            );
           })}
         </div>
       </div>
-      {connected === 0 && <p className="mb-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-600">No channel is connected yet, so no new messages are being received. Internal notes and call logs still work. Connect channels in <Link to="/settings?tab=channels" className="font-semibold text-indigo-600">Settings › Channels</Link>.</p>}
-      <InboxWorkspace />
+      {connected === 0 && (
+        <p className="shrink-0 truncate border-b border-amber-200 bg-amber-50 px-3 py-1 text-xs text-amber-800" title="No channel is connected, so no new messages are received. Internal notes and call logs still work.">
+          No channel is connected, so no new messages are received. <Link to="/settings?tab=channels" className="font-semibold underline">Connect channels</Link>
+        </p>
+      )}
+      <InboxWorkspace filterChannel={chan} />
     </div>
   );
 }

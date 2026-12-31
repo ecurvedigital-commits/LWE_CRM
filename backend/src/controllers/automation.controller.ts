@@ -359,6 +359,15 @@ export async function digestSendNow(req: Request, res: Response) {
   ok(res, out);
 }
 
+export const monthlyReportSchema = z.object({ preview: z.boolean().default(false), month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Use YYYY-MM").optional() }).strict();
+
+export async function monthlyReportSendNow(req: Request, res: Response) {
+  const { monthlyReportNow } = await import("../services/automation/workflows/monthly-report.js");
+  const out = await monthlyReportNow(res.locals.body);
+  if (!out.preview) await audit(req, "automation.monthly_report_send", "System", `monthly_report:${out.month}`, { recipients: out.results.length, failed: out.results.filter((r) => !r.ok).length });
+  ok(res, out);
+}
+
 export async function leadAlertTest(req: Request, res: Response) {
   const { sendTestLeadAlert } = await import("../services/automation/workflows/lead-alert.js");
   const results = await sendTestLeadAlert();

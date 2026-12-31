@@ -87,7 +87,7 @@ describe("automations: welcome", () => {
     clearAutomationSettingsCache();
     try {
       const phone = phoneNo();
-      await inbound(phone, "Hello");
+      await inbound(phone, "Hello, I need a heart checkup");
       await settle();
       const lead = await leadForPhone(phone);
       const run = await prisma.automationRun.findUniqueOrThrow({ where: { idempotencyKey: `auto:welcome:${lead.id}` } });
@@ -102,11 +102,39 @@ describe("automations: welcome", () => {
 
   it("does not add a welcome when the AI has already answered", async () => {
     const phone = phoneNo();
-    const { conversationId, leadId } = (await inbound(phone, "Hello")) as { conversationId: string; leadId: string };
+    const { conversationId, leadId } = (await inbound(phone, "Hello, I need a heart checkup")) as { conversationId: string; leadId: string };
     await prisma.aiDraft.create({ data: { leadId, conversationId, kind: "reply", body: "Hi!", language: "en", riskLevel: "LOW", status: "SENT", autoSent: true, model: "test" } });
     await settle();
     const run = await prisma.automationRun.findUniqueOrThrow({ where: { idempotencyKey: `auto:welcome:${leadId}` } });
     expect(run).toMatchObject({ status: "SKIPPED", reason: "ALREADY_DONE" });
+  });
+
+  const welcomeRun = (id: string, suffix = "") => prisma.automationRun.findUnique({ where: { idempotencyKey: `auto:welcome:${id}${suffix}` } });
+
+  it("leaves a bare greeting for a person, and welcomes once the patient says what they need", async () => {
+    const phone = phoneNo();
+    await inbound(phone, "Hello Priya ji");
+    await settle();
+    const lead = await leadForPhone(phone);
+    expect(await welcomeRun(lead.id)).toMatchObject({ status: "SKIPPED", reason: "PERSONAL_GREETING", summary: "Personal greeting – left for admin to reply" });
+    expect(await prisma.message.count({ where: { direction: "OUTBOUND", conversation: { leadId: lead.id } } })).toBe(0);
+    await inbound(phone, "Good morning");
+    await settle();
+    expect(await welcomeRun(lead.id, ":after_greeting")).toBeNull();
+    await inbound(phone, "I need a Dubai tourist visa, what is the cost?");
+    await settle();
+    const later = await welcomeRun(lead.id, ":after_greeting");
+    expect(later?.status).toBe("DRY_RUN");
+    expect(JSON.stringify(later?.details)).toMatch(/visa enquiry/);
+  });
+
+  it.each([["Dubai tourist visa cost?", /visa enquiry/, /treatment|reports|hotel|cab/i], ["Do you have a hotel near the hospital?", /check-in/, /medical reports/i], ["Are you open on Sunday?", /member of our team/, /medical reports/i], ["I need knee surgery details", /medical reports/, /passport/i]])("acknowledges only the topic: %s", async (text, has, hasNot) => {
+    const phone = phoneNo();
+    await inbound(phone, text);
+    await settle();
+    const preview = ((await welcomeRun((await leadForPhone(phone)).id))?.details as { preview: string }).preview;
+    expect(preview).toMatch(has);
+    expect(preview).not.toMatch(hasNot);
   });
 
   it("does not welcome leads created by staff", async () => {
@@ -119,7 +147,7 @@ describe("automations: welcome", () => {
     const rule = await prisma.automationRule.findUniqueOrThrow({ where: { key: "welcome" } });
     await request(app).patch(`/api/automations/rules/${rule.id}`).set(admin.auth).send({ isActive: false }).expect(200);
     const phone = phoneNo();
-    await inbound(phone, "Hi");
+    await inbound(phone, "Hi, I need a heart checkup");
     await settle();
     const lead = await leadForPhone(phone);
     const run = await prisma.automationRun.findUnique({ where: { idempotencyKey: `auto:welcome:${lead.id}` } });

@@ -37,3 +37,34 @@ export function withScript(code: string, recentTexts: string[]) {
   const text = recentTexts.join(" ").replace(/https?:\S+|\S+@\S+|\[[^\]]*\]/g, "");
   return /\p{Script=Latin}/u.test(text) && !/[^\P{L}\p{Script=Latin}]/u.test(text) ? `${code}-latn` : code;
 }
+
+/** Scripts used by one language, or by one far more often than the others. */
+const SCRIPTS: [RegExp, (t: string) => string][] = [
+  [/\p{Script=Devanagari}/gu, (t) => (/(?:^|\s)(?:आहे|आहेत|मला|नाही|काय|माझ्या|माझे|पाहिजे)(?=\s|$|[?.,!।])/u.test(t) ? "mr" : /(?:^|\s)(?:छ|हुन्छ|मलाई|छैन|तपाईं|गर्नु)(?=\s|$|[?.,!।])/u.test(t) ? "ne" : "hi")],
+  [/\p{Script=Bengali}/gu, (t) => (/[ৰৱ]/u.test(t) ? "as" : "bn")],
+  [/\p{Script=Arabic}/gu, (t) => (/[ٹڈڑںے]/u.test(t) ? "ur" : /[ڕڵێۆ]/u.test(t) ? "ku" : /[پچژگ]/u.test(t) ? "fa" : "ar")],
+  [/\p{Script=Cyrillic}/gu, (t) => (/[їєґ]/iu.test(t) ? "uk" : /[әғқңұһ]/iu.test(t) ? "kk" : "ru")],
+  [/[\p{Script=Hiragana}\p{Script=Katakana}]/gu, () => "ja"],
+  ...([["Gujarati", "gu"], ["Tamil", "ta"], ["Telugu", "te"], ["Kannada", "kn"], ["Malayalam", "ml"], ["Gurmukhi", "pa"], ["Oriya", "or"], ["Sinhala", "si"], ["Hebrew", "he"], ["Greek", "el"],
+    ["Ethiopic", "am"], ["Thai", "th"], ["Khmer", "km"], ["Myanmar", "my"], ["Lao", "lo"], ["Hangul", "ko"], ["Han", "zh"], ["Georgian", "ka"], ["Armenian", "hy"], ["Thaana", "dv"]] as const)
+    .map(([script, code]): [RegExp, () => string] => [new RegExp(`\\p{Script=${script}}`, "gu"), () => code]),
+];
+/** Words that only occur in Hinglish, and everyday English words. Words that exist in both are in neither list. */
+const HINGLISH = new Set("mujhe muje mujhko mera meri mere hame hume humko hamara hamare aap aapka aapki aapke apka apki tum tumhara kya kab kaha kahan kaise kaisa kitna kitne kitni kyu kyun kyon kaun hai hain hun hoon tha thi hoga hogi honge raha rahi rahe chahiye chaiye chahie karna karo karwana karana karein krna batao bataye bataiye bata dena dijiye bhejo bhejiye baat madad dard ilaaj ilaj bimari dawa dawai kharcha paisa paise jaldi abhi aaj kal ka ki ke ko se liye mein aur nahi nahin haan acha accha theek thik wala wali beti beta pita mata papa mummy".split(" "));
+const ENGLISH = new Set("the is are was were am and or for with what when where which who how why can could would should will please need want looking my your our you we they this that there have has had do does did not from about much many any some know tell send share get book help i im thanks thank cost price quote treatment surgery replacement tourist available details information interested".split(" "));
+
+/**
+ * The language a message is written in, worked out from its letters and most common words: other scripts, English and
+ * Hinglish. Null when it cannot be told ("Hi", "ok", a name, or another language in Latin letters).
+ */
+export function detectTextLanguage(raw: string | null | undefined): string | null {
+  const text = (raw ?? "").normalize("NFKC").replace(/https?:\S+|\S+@\S+|\[[^\]]*\]/g, " ").slice(0, 2000);
+  const letters = text.match(/\p{L}/gu)?.length ?? 0;
+  if (!letters) return null;
+  for (const [re, code] of SCRIPTS) if ((text.match(re)?.length ?? 0) > letters / 3) return code(text);
+  const words = text.toLowerCase().replace(/['’]/g, "").match(/\p{L}+/gu) ?? [];
+  const share = (set: Set<string>) => words.filter((w) => set.has(w)).length;
+  const [hindi, english] = [share(HINGLISH), share(ENGLISH)];
+  if (hindi >= 2 && hindi >= english) return "hi-latn";
+  return english >= 2 && english > hindi && english * 5 >= words.length ? "en" : null;
+}

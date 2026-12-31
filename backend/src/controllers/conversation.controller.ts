@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { conversationForLead } from "../services/followup-message.service.js";
 import { prisma } from "../config/prisma.js";
 import { can } from "../middleware/auth.js";
@@ -39,7 +39,7 @@ const HIDE_GMAIL_NON_LEADS: Prisma.ConversationWhereInput = {
 
 const convInclude = {
   assignedTo: { select: { id: true, name: true } },
-  patient: { select: { id: true, code: true, fullName: true, country: true, phone: true, email: true } },
+  patient: { select: { id: true, code: true, fullName: true, country: true, phone: true, whatsappNumber: true, email: true } },
   lead: { select: { id: true, code: true, status: true, ownerId: true, treatment: { select: { name: true } } } },
 } satisfies Prisma.ConversationInclude;
 
@@ -74,11 +74,16 @@ export async function list(req: Request, res: Response) {
       ],
     });
   }
-  const where = { AND: and };
-  const [total, rows] = await Promise.all([
-    prisma.conversation.count({ where }),
-    prisma.conversation.findMany({ where, orderBy: { lastMessageAt: "desc" }, include: convInclude, ...skipTake(q.page, q.pageSize) }),
-  ]);
+  // Unread chats come first on every page, however old they are; inside each group the newest activity is on top.
+  const part = (unreadCount: Prisma.IntFilter) => ({ AND: [...and, { unreadCount }] });
+  const [unread, read] = [part({ gt: 0 }), part({ lte: 0 })];
+  const find = (where: Prisma.ConversationWhereInput, skip: number, take: number) =>
+    prisma.conversation.findMany({ where, orderBy: [{ lastMessageAt: "desc" }, { id: "desc" }], include: convInclude, skip, take });
+  const [unreadTotal, readTotal] = await Promise.all([prisma.conversation.count({ where: unread }), prisma.conversation.count({ where: read })]);
+  const total = unreadTotal + readTotal;
+  const { skip, take } = skipTake(q.page, q.pageSize);
+  const top = skip < unreadTotal ? await find(unread, skip, take) : [];
+  const rows = top.length < take ? [...top, ...await find(read, Math.max(0, skip - unreadTotal), take - top.length)] : top;
   ok(res, rows.map(withName), paginationMeta(q.page, q.pageSize, total));
 }
 
@@ -229,7 +234,7 @@ export async function retryMessage(req: Request, res: Response) {
 
 /**
  * Deletes outbound messages that were never delivered (status FAILED): one message, or all of them in
- * the thread when no message id is given. Received and delivered messages can never be deleted here.
+ * the thread when no message id is given. Received and delivered messages go through deleteMessage.
  */
 export async function deleteFailedMessages(req: Request, res: Response) {
   const conv = await getConversation(req.user!, req.params.id as string);
@@ -245,6 +250,35 @@ export async function deleteFailedMessages(req: Request, res: Response) {
     realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { messageStatus: true });
   }
   ok(res, { deleted: failed.length });
+}
+
+/** Left in place of a deleted message. Not in [brackets]: imports fill in bracketed placeholders with the original text. */
+export const DELETED_MESSAGE = "Message deleted from CRM";
+
+/**
+ * Deletes one message from the CRM only; the other person's copy is not affected. Undelivered messages are removed
+ * completely. For the rest the content is erased but the row stays, because its provider id stops the next channel
+ * sync or a repeated webhook from bringing the message back.
+ */
+export async function deleteMessage(req: Request, res: Response) {
+  const conv = await getConversation(req.user!, req.params.id as string);
+  const m = await prisma.message.findFirst({ where: { id: req.params.messageId as string, conversationId: conv.id }, select: { id: true, direction: true, status: true, kind: true, body: true, createdAt: true } });
+  if (!m) throw ApiError.notFound("Message");
+  if (m.direction === "OUTBOUND" && m.status === "FAILED") return deleteFailedMessages(req, res);
+  if (!can(req.user, "leads.delete")) throw ApiError.forbidden("Only admins and directors can delete messages");
+  if (["SYSTEM", "CALL_LOG", "EMAIL"].includes(m.kind)) throw ApiError.badRequest("Emails, call logs and system entries cannot be deleted");
+  if (m.body !== DELETED_MESSAGE) {
+    await prisma.$transaction([
+      prisma.message.update({ where: { id: m.id }, data: { body: DELETED_MESSAGE, attachments: Prisma.DbNull, email: Prisma.DbNull, ...(m.kind === "MEDIA" ? { kind: "TEXT" as const } : {}) } }),
+      prisma.aiAnalysis.updateMany({ where: { messageId: m.id }, data: { summary: DELETED_MESSAGE } }),
+    ]);
+    const last = await prisma.message.findFirst({ where: { conversationId: conv.id, kind: { not: "SYSTEM" } }, orderBy: { createdAt: "desc" }, select: { id: true } });
+    if (last?.id === m.id || conv.lastMessagePreview === m.body.slice(0, 160)) await prisma.conversation.update({ where: { id: conv.id }, data: { lastMessagePreview: DELETED_MESSAGE } });
+    // The deleted text is deliberately not copied into the audit log.
+    await audit(req, "conversation.message.delete", "Message", m.id, { conversationId: conv.id, direction: m.direction, kind: m.kind, sentAt: m.createdAt.toISOString() });
+    realtime.conversationEvent("conversation:updated", { id: conv.id, assignedToId: conv.assignedToId, leadOwnerId: conv.lead?.ownerId }, { messageStatus: true });
+  }
+  ok(res, { deleted: 1 });
 }
 
 async function emailMessage(req: Request) {

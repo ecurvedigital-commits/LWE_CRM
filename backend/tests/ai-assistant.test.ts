@@ -288,7 +288,7 @@ describe("AI reading and replies", () => {
 
   it("answers every ordinary message by itself on leads in Auto mode, price and unclear ones included", async () => {
     const { lead, phone } = await makeLead({ aiMode: "AUTO" });
-    await reply(phone, "Hello");
+    await reply(phone, "Hello, do you treat children?");
     await drain(); // analyze → draft → send (dry-run)
     await drain();
     const [draft] = await draftsFor(lead.id);
@@ -426,12 +426,22 @@ describe("AI reading and replies", () => {
     expect(await prisma.notification.count({ where: { userId: exec.user.id, type: "ai.emergency" } })).toBeGreaterThan(0);
   });
 
+  it("does not read or answer a bare greeting", async () => {
+    const { lead, phone } = await makeLead({ aiMode: "AUTO" });
+    await reply(phone, "Namaste Deepak bhai");
+    await drain();
+    await drain();
+    expect(await draftsFor(lead.id)).toHaveLength(0);
+    expect(await prisma.aiAnalysis.count({ where: { leadId: lead.id } })).toBe(0);
+    expect(await prisma.automationRun.findFirst({ where: { leadId: lead.id, reason: "PERSONAL_GREETING" } })).toMatchObject({ status: "SKIPPED", summary: "Personal greeting – left for admin to reply" });
+  });
+
   it("does nothing for a lead with the AI turned off or paused", async () => {
     const off = await makeLead({ aiMode: "OFF" });
-    await reply(off.phone, "Hello");
+    await reply(off.phone, "Hello, I need help");
     const paused = await makeLead();
     await prisma.lead.update({ where: { id: paused.lead.id }, data: { aiPausedAt: new Date() } });
-    await reply(paused.phone, "Hello");
+    await reply(paused.phone, "Hello, I need help");
     await drain();
     expect(await prisma.aiAnalysis.count({ where: { leadId: { in: [off.lead.id, paused.lead.id] } } })).toBe(0);
   });

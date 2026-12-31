@@ -7,6 +7,7 @@ import { registerAiWorkflows } from "./workflows/ai.js";
 import { registerCareWorkflows, scanPreVisit } from "./workflows/care.js";
 import { registerDocumentWorkflows } from "./workflows/documents.js";
 import { registerLeadAlertWorkflow } from "./workflows/lead-alert.js";
+import { registerMonthlyReportWorkflow, scanMonthlyReport } from "./workflows/monthly-report.js";
 import { registerRetentionWorkflows, scanDigest, scanFeedback, scanWishes } from "./workflows/retention.js";
 import { registerSalesWorkflows, scanPlanExpiry, scanUntouchedLeads } from "./workflows/sales.js";
 
@@ -34,6 +35,7 @@ export function registerAutomations() {
   registerCareWorkflows();
   registerAccountsWorkflows();
   registerRetentionWorkflows();
+  registerMonthlyReportWorkflow();
   registerDocumentWorkflows();
   registerWhatsAppMediaJob();
   registerContactNameJob();
@@ -47,6 +49,7 @@ export function registerAutomations() {
   registerScanner("feedback", 60 * 60_000, () => scanFeedback());
   registerScanner("wishes", 60 * 60_000, () => scanWishes());
   registerScanner("digest", 10 * 60_000, () => scanDigest());
+  registerScanner("monthly_report", 10 * 60_000, () => scanMonthlyReport());
 }
 
 /** One timer ticks every minute and runs each scanner when it is due (first run 30 s after boot). */

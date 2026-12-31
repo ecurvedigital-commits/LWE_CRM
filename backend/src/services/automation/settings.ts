@@ -163,6 +163,13 @@ export const automationConfigSchema = z.object({
     whatsappTemplate: z.string().trim().max(512).regex(/^[a-z0-9_]*$/, "Small letters, digits and _ only").default(""),
     whatsappTemplateLanguage: z.string().trim().min(2).max(10).default("en"),
   }).default({}),
+  /** The full CRM report for the previous month, emailed on the 1st. Not stopped by pause, dry-run or `enabled` above. */
+  monthlyReport: z.object({
+    enabled: z.boolean().default(true),
+    time: time.default("09:00"),
+    /** Empty = the addresses of the owner's other reports (leadAlert.emails and digest.extraEmails). */
+    emails: z.array(z.string().trim().toLowerCase().email()).max(10).default([]),
+  }).default({}),
 });
 
 export type AutomationConfig = z.infer<typeof automationConfigSchema>;

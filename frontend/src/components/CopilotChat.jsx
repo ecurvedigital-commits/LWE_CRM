@@ -82,7 +82,9 @@ const errorMessage = (e) =>
 
 export default function CopilotChat() {
   // Over an open conversation the button shrinks to its icon, so it does not cover the reply box.
-  const small = new URLSearchParams(useLocation().search).has("c");
+  const { pathname, search } = useLocation();
+  const inbox = /^\/inbox(\/|$)/.test(pathname); // full screen: the composer is at the very bottom
+  const small = inbox || new URLSearchParams(search).has("c");
   const { user, can } = useAuth();
   const storeKey = `lwe.copilot.${user?.id}`;
   const [open, setOpen] = useState(false);
@@ -232,7 +234,7 @@ export default function CopilotChat() {
     <>
       {!open && (
         <button onClick={() => setOpen(true)} aria-label="Open CRM Assistant"
-          className={cx("fixed z-40 flex items-center gap-2 rounded-full bg-indigo-600 font-bold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-700", small ? "bottom-4 right-4 h-11 w-11 justify-center" : "bottom-5 right-5 h-14 px-5")}>
+          className={cx("fixed z-40 flex items-center gap-2 rounded-full bg-indigo-600 font-bold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-700", inbox ? "bottom-1 right-3 h-10 w-10 justify-center" : small ? "bottom-4 right-4 h-11 w-11 justify-center" : "bottom-5 right-5 h-14 px-5")}>
           <Bot className="h-5 w-5" />{!small && <span className="hidden sm:inline">Ask CRM</span>}
         </button>
       )}
@@ -278,7 +280,7 @@ export default function CopilotChat() {
           <div className={cx("flex-1 space-y-3 overflow-y-auto px-4 py-4", history && "hidden")}>
             {!items.length && !optimistic && (
               <div className="pt-4 text-center">
-                <p className="text-sm font-semibold text-slate-800">Namaste{user?.name ? `, ${user.name.split(" ")[0]}` : ""}! Kya madad karun?</p>
+                <p className="text-sm font-semibold text-slate-800">Hello{user?.name ? `, ${user.name.split(" ")[0]}` : ""}! Kya madad karun?</p>
                 <p className="mt-1 text-xs text-slate-500">Hindi, English ya Hinglish mein likhein. Image, PDF ya document bhi bhej sakte hain (📎). Koi bhi change karne se pehle main aapse confirm karwaunga.</p>
                 <div className="mt-4 flex flex-col gap-2">
                   {SUGGESTIONS.map((s) => (

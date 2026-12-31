@@ -87,6 +87,37 @@ export function officeHoursBetween(from: Date, to: Date, oh: OfficeHours) {
   return open / 3_600_000;
 }
 
+/** Did `to` come within `hours` of office time after `from`? Stops as soon as the answer is known. */
+export function officeTimeWithin(from: Date, to: Date, hours: number, oh: OfficeHours) {
+  const limit = hours * 3_600_000;
+  if (to.getTime() - from.getTime() <= limit) return true;
+  const end = Math.min(to.getTime(), from.getTime() + 30 * 86_400_000);
+  let open = 0;
+  for (let t = from.getTime(); t < end; t += STEP_MS) {
+    if (isOfficeOpen(new Date(t), oh)) open += Math.min(STEP_MS, end - t);
+    if (open > limit) return false;
+  }
+  return true;
+}
+
+export type MonthWindow = { key: string; label: string; startKey: string; endKey: string; from: Date; to: Date };
+
+/** The previous complete calendar month in `tz`, or the month given as "YYYY-MM". `from` is included, `to` is not. */
+export function resolveMonthWindow(now: Date, tz: string, monthOverride?: string): MonthWindow {
+  if (monthOverride !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthOverride)) throw new RangeError("Use YYYY-MM");
+  const today = zonedParts(now, tz);
+  // Months are counted from year 0, so stepping over a year end needs no special case.
+  const index = monthOverride ? Number(monthOverride.slice(0, 4)) * 12 + Number(monthOverride.slice(5)) - 1 : today.year * 12 + today.month - 2;
+  const keyOf = (i: number) => `${String(Math.floor(i / 12)).padStart(4, "0")}-${String((i % 12) + 1).padStart(2, "0")}`;
+  const key = keyOf(index);
+  const lastDay = new Date(Date.parse(`${keyOf(index + 1)}-01T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  return {
+    key, startKey: `${key}-01`, endKey: lastDay,
+    label: new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" }).format(new Date(`${key}-15T00:00:00Z`)),
+    from: zonedToUtc(`${key}-01`, 0, tz), to: zonedToUtc(`${keyOf(index + 1)}-01`, 0, tz),
+  };
+}
+
 /** "Mon 09:30" style text for messages (e.g. when the team will reply). */
 export function describeOpening(date: Date, tz: string) {
   return new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
